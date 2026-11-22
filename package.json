@@ -10,8 +10,9 @@
   "workspaces": ["packages/*", "examples/*", "sites/*"],
   "trustedDependencies": ["esbuild", "workerd"],
   "devDependencies": {
-    "@leostera/poneglyph": "workspace:*",
     "@cloudflare/workers-types": "5.20261011.1",
+    "@leostera/poneglyph": "workspace:*",
+    "@tsmodel/tsmodel": "0.17.0",
     "@types/node": "25.6.0",
     "esbuild": "0.28.2",
     "miniflare": "5.20261006.1-alpha",

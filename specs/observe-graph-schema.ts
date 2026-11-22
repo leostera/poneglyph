@@ -1,11 +1,20 @@
-import { defineSpec, message } from "@leostera/feynman";
+// getSchema: a graph has no registered field schema. A write publishes typed facts into
+// active_facts; getSchema leases a read snapshot and derives the sorted field/value-tag inventory
+// from those facts. This slice models one tree root, one unsplit shard, and the single-shard write
+// path; production schema reads fan out across all 16 roots and every leaf.
+import { atMost, defineActor, defineLimit, defineMessage, defineProperty, defineScenario, defineSpec, defineZone, input, listOf, oneOf } from "@tsmodel/tsmodel";
 
-type ValueTag = "null" | "text" | "number" | "boolean" | "bytes" | "reference" | "date" | "date_time" | "list" | "map";
+const valueTags = ["null", "text", "number", "boolean", "bytes", "reference", "date", "date_time", "list", "map"] as const;
+type ValueTag = (typeof valueTags)[number];
 type StoredFact = { field: string; valueTag: ValueTag; validFrom: number; validTo: number | null };
-type Pair = { field: string; valueTag: ValueTag };
 type ObservedField = { field: string; valueTags: ValueTag[] };
 
-function observedFields(facts: StoredFact[], snapshotSeq: number): ObservedField[] {
+const Tag = oneOf(...valueTags);
+const PairSchema = { field: String, valueTag: Tag };
+const FieldSchema = { field: String, valueTags: listOf(Tag) };
+const Cut = { readId: String, snapshotSeq: Number, directoryEpoch: Number };
+
+function observedFields(facts: readonly StoredFact[], snapshotSeq: number): ObservedField[] {
   const byField = new Map<string, Set<ValueTag>>();
   for (const fact of facts) {
     if (fact.validFrom > snapshotSeq || (fact.validTo !== null && fact.validTo <= snapshotSeq)) continue;
@@ -18,254 +27,347 @@ function observedFields(facts: StoredFact[], snapshotSeq: number): ObservedField
     .map(([field, tags]) => ({ field, valueTags: [...tags].sort() }));
 }
 
-export default defineSpec(
-  "Observe the fields present in a Poneglyph graph",
-  {
-    description:
-      "A graph has no registered field schema. A successful write publishes typed facts into active_facts; getSchema leases a read snapshot and derives the sorted field/value-tag inventory from those facts. This executable slice models one tree root, one unsplit shard, and the single-shard write boundary; production schema reads fan out across all 16 roots and every leaf.",
-    messages: {
-      WriteFact: message<{ field: string; valueTag: ValueTag; retraction: boolean }>({ name: "transact one fact", over: "https" }),
-      AtomicWrite: message<{ field: string; valueTag: ValueTag; retraction: boolean; commitSeq: number }>({ name: "single-shard atomic write", over: "rpc" }),
-      Applied: message<{ commitSeq: number }>({ name: "fact projection applied", over: "rpc", tone: "reply" }),
-      Publish: message<{ commitSeq: number }>({ name: "publish the committed sequence", over: "rpc" }),
-      Published: message<{ commitSeq: number }>({ name: "sequence visible", over: "rpc", tone: "reply" }),
-      WriteReceipt: message<{ commitSeq: number }>({ name: "write committed", over: "https", tone: "reply" }),
-      GetSchema: message<{}>({ name: "getSchema", over: "https" }),
-      SchemaCall: message<{}>({ name: "POST /v1/graphs/:graph/schema", over: "http" }),
-      AcquireRead: message<{}>({ name: "acquire subtree read lease", over: "rpc" }),
-      ReadLease: message<{ readId: string; snapshotSeq: number; directoryEpoch: number }>({ name: "leased snapshot", over: "rpc", tone: "reply" }),
-      ListLeaves: message<{ readId: string; snapshotSeq: number; directoryEpoch: number }>({ name: "list leaves at the leased directory epoch", over: "rpc" }),
-      LeafList: message<{ readId: string; snapshotSeq: number; directoryEpoch: number; leaves: string[] }>({ name: "leaf addresses", over: "rpc", tone: "reply" }),
-      ReadShardSchema: message<{ readId: string; snapshotSeq: number; directoryEpoch: number }>({ name: "read active field/tag pairs at snapshot", over: "rpc" }),
-      ShardSchema: message<{ readId: string; snapshotSeq: number; directoryEpoch: number; pairs: Pair[] }>({ name: "distinct active field/tag pairs", over: "rpc", tone: "reply" }),
-      ReleaseRead: message<{ readId: string }>({ name: "release subtree read lease", over: "rpc" }),
-      Released: message<{ readId: string }>({ name: "read lease released", over: "rpc", tone: "reply" }),
-      SchemaObservation: message<{ snapshotSeq: number; snapshotVector: { prefix: string; sequence: number; epoch: number }[]; fields: ObservedField[] }>({ name: "observed graph schema", over: "http", tone: "reply" }),
+const WriteFact = defineMessage("WriteFact", { field: String, valueTag: Tag, retraction: Boolean }, { name: "transact one fact", over: "https" });
+const AtomicWrite = defineMessage("AtomicWrite", { field: String, valueTag: Tag, retraction: Boolean, commitSeq: Number }, { name: "single-shard atomic write", over: "DO RPC" });
+const Applied = defineMessage("Applied", { commitSeq: Number }, { name: "fact projection applied", over: "DO RPC", tone: "reply" });
+const Publish = defineMessage("Publish", { commitSeq: Number }, { name: "publish the committed sequence", over: "DO RPC" });
+const Published = defineMessage("Published", { commitSeq: Number }, { name: "sequence visible", over: "DO RPC", tone: "reply" });
+const WriteReceipt = defineMessage("WriteReceipt", { commitSeq: Number }, { name: "write committed", over: "https", tone: "reply" });
+const GetSchema = defineMessage("GetSchema", {}, { name: "getSchema", over: "https" });
+const SchemaCall = defineMessage("SchemaCall", {}, { name: "POST /v1/graphs/:graph/schema", over: "http" });
+const AcquireRead = defineMessage("AcquireRead", {}, { name: "acquire subtree read lease", over: "DO RPC" });
+const ReadLease = defineMessage("ReadLease", Cut, { name: "leased snapshot", over: "DO RPC", tone: "reply" });
+const ListLeaves = defineMessage("ListLeaves", Cut, { name: "list leaves at the leased directory epoch", over: "DO RPC" });
+const LeafList = defineMessage("LeafList", { ...Cut, leaves: listOf(String) }, { name: "leaf addresses", over: "DO RPC", tone: "reply" });
+const ReadShardSchema = defineMessage("ReadShardSchema", Cut, { name: "read active field/tag pairs at snapshot", over: "DO RPC" });
+const ShardSchema = defineMessage("ShardSchema", { ...Cut, pairs: listOf(PairSchema) }, { name: "distinct active field/tag pairs", over: "DO RPC", tone: "reply" });
+const ReleaseRead = defineMessage("ReleaseRead", { readId: String }, { name: "release subtree read lease", over: "DO RPC" });
+const Released = defineMessage("Released", { readId: String }, { name: "read lease released", over: "DO RPC", tone: "reply" });
+const SchemaObservation = defineMessage(
+  "SchemaObservation",
+  { snapshotSeq: Number, snapshotVector: listOf({ prefix: String, sequence: Number, epoch: Number }), fields: listOf(FieldSchema) },
+  { name: "observed graph schema", over: "http", tone: "reply" },
+);
+
+const roots = defineLimit({ name: "Independent tree roots in a graph", value: 16, unit: "roots", sources: ["packages/poneglyph/src/storage/forest.ts#TREE_PREFIXES"] });
+const fanout = defineLimit({ name: "Leaf fan-out per root", value: 256, unit: "leaves", sources: ["packages/poneglyph/src/storage/constants.ts#MAX_QUERY_SHARD_FANOUT"] });
+const scanTimeout = defineLimit({ name: "Per-leaf schema scan phase timeout", value: 20_000, unit: "milliseconds", sources: ["packages/poneglyph/src/storage/constants.ts#QUERY_TIMEOUT_MS"] });
+const leaseLifetime = defineLimit({ name: "Read snapshot lease lifetime", value: 30_000, unit: "milliseconds", sources: ["packages/poneglyph/src/storage/constants.ts#READ_LEASE_TTL_MS"] });
+const maxPairs = defineLimit({ name: "Distinct field/tag pairs", value: 2_000, unit: "pairs", sources: ["packages/poneglyph/src/storage/constants.ts#MAX_QUERY_RESULTS"] });
+const maxResponse = defineLimit({ name: "Serialized response", value: 2_000_000, unit: "bytes", sources: ["packages/poneglyph/src/storage/constants.ts#MAX_QUERY_RESPONSE_BYTES"] });
+
+const outside = defineZone({ name: "Application", description: "writes typed facts and asks what fields currently have data" });
+const service = defineZone({ name: "Poneglyph Worker", description: "routes graph requests to its Durable Objects" });
+const storage = defineZone({ name: "Graph Durable Objects", description: "ledger, snapshot owner, and shard projections" });
+
+export const Application = defineActor({
+  name: "Application",
+  description: "A typed Poneglyph client. It can write a field without registering it first, then ask which fields are present.",
+  zone: outside,
+  singleton: true,
+  initialState: () => ({ waitingForSchema: false, writing: false, lastSchema: null as null | { snapshotSeq: number; fields: ObservedField[] } }),
+  display: {
+    icon: "browser",
+    status: (s) => (s.waitingForSchema ? "observing fields" : s.lastSchema ? `${s.lastSchema.fields.length} observed field(s)` : "connected"),
+    mood: (s) => (s.waitingForSchema || s.writing ? "busy" : "ok"),
+  },
+  actions: {
+    write: {
+      with: [atMost(2)],
+      label: "Write a fact",
+      description: "Adds or retracts a typed assertion. A new field name is just data; it needs no schema registration.",
+      inputs: {
+        field: input(String, { examples: ["wiki:page:crew", "wiki:page:title"] }),
+        valueTag: input(Tag, { examples: ["text", "reference"] }),
+        retraction: input(Boolean, { examples: [false, true] }),
+      },
+      sources: ["packages/poneglyph/src/client.ts#HttpGraphClient.transact"],
+      sends: [WriteFact],
+      when: (s) => !s.writing,
+      run(s, inputs, ctx) {
+        s.writing = true;
+        ctx.send(ctx.the(Worker), WriteFact, inputs);
+      },
+    },
+    getSchema: {
+      with: [atMost(2)],
+      label: "Get observed fields",
+      description: "Asks for the field/value-tag inventory at one leased subtree snapshot.",
+      when: (s) => !s.waitingForSchema,
+      sources: ["packages/poneglyph/src/client.ts#HttpGraphClient.getSchema"],
+      sends: [GetSchema],
+      run(s, _inputs, ctx) {
+        s.waitingForSchema = true;
+        s.lastSchema = null;
+        ctx.send(ctx.the(Worker), GetSchema, {});
+      },
     },
   },
-  (spec) => {
-    const {
-      WriteFact, AtomicWrite, Applied, Publish, Published, WriteReceipt,
-      GetSchema, SchemaCall, AcquireRead, ReadLease, ListLeaves, LeafList,
-      ReadShardSchema, ShardSchema, ReleaseRead, Released, SchemaObservation,
-    } = spec.messages;
-
-    spec.defineLimit({ name: "Independent tree roots in a graph", value: 16, unit: "roots", sources: ["packages/poneglyph/src/storage/forest.ts#TREE_PREFIXES"] });
-    spec.defineLimit({ name: "Leaf fan-out per root", value: 256, unit: "leaves", sources: ["packages/poneglyph/src/storage/constants.ts#MAX_QUERY_SHARD_FANOUT"] });
-    spec.defineLimit({ name: "Concurrent schema leaf readers", value: 16, unit: "readers", sources: ["packages/poneglyph/src/storage/coordinator-facade.ts:250-306"] });
-    spec.defineLimit({ name: "Per-leaf schema scan phase timeout", value: 20_000, unit: "milliseconds", sources: ["packages/poneglyph/src/storage/constants.ts#QUERY_TIMEOUT_MS"] });
-    spec.defineLimit({ name: "Read snapshot lease lifetime", value: 30_000, unit: "milliseconds", sources: ["packages/poneglyph/src/storage/constants.ts#READ_LEASE_TTL_MS"] });
-    spec.defineLimit({ name: "Distinct field/tag pairs", value: 2_000, unit: "pairs", sources: ["packages/poneglyph/src/storage/constants.ts#MAX_QUERY_RESULTS"] });
-    spec.defineLimit({ name: "Serialized response", value: 2_000_000, unit: "bytes", sources: ["packages/poneglyph/src/storage/constants.ts#MAX_QUERY_RESPONSE_BYTES"] });
-
-    const outside = spec.defineZone({ name: "Application", description: "writes typed facts and asks what fields currently have data" });
-    const service = spec.defineZone({ name: "Poneglyph Worker", description: "routes graph requests to its Durable Objects" });
-    const storage = spec.defineZone({ name: "Graph Durable Objects", description: "ledger, snapshot owner, and shard projections" });
-
-    const Application = spec.defineActor({
-      name: "Application",
-      description: "A typed Poneglyph client. It can write a field without registering that field first, then ask which fields are present.",
-      zone: outside,
-      singleton: true,
-      initialState: () => ({ waitingForSchema: false, writing: false, lastSchema: null as null | { snapshotSeq: number; fields: ObservedField[] } }),
-      display: { icon: "browser", status: (s) => s.waitingForSchema ? "observing fields" : s.lastSchema ? `${s.lastSchema.fields.length} observed field(s)` : "connected" },
-      actions: {
-        write: {
-          label: "Write a fact",
-          description: "Adds or retracts a typed assertion. A new field name is just data; it does not require schema registration.",
-          inputs: {
-            field: spec.defineInput(String, { examples: ["wiki:page:crew", "wiki:page:title"] }),
-            valueTag: spec.defineInput(String, { examples: ["text", "reference"] }),
-            retraction: spec.defineInput(Boolean, { examples: [false, true] }),
-          },
-          sources: ["packages/poneglyph/src/client.ts#HttpGraphClient.transact"],
-          sends: [WriteFact],
-          when: (s) => !s.writing,
-          run: (s, input, ctx) => { s.writing = true; ctx.send(ctx.the(Worker), WriteFact, input as { field: string; valueTag: ValueTag; retraction: boolean }); },
-        },
-        getSchema: {
-          label: "Get observed fields",
-          description: "Requests the field/value-tag inventory at one leased subtree snapshot.",
-          when: (s) => !s.waitingForSchema,
-          sources: ["packages/poneglyph/src/client.ts#HttpGraphClient.getSchema"],
-          sends: [GetSchema],
-          run(s, _input, ctx) { s.waitingForSchema = true; s.lastSchema = null; ctx.send(ctx.the(Worker), GetSchema, {}); },
-        },
+  transitions: {
+    writeReceipt: {
+      on: WriteReceipt,
+      description: "Gets a receipt only after the single-shard write is published.",
+      sources: ["packages/poneglyph/src/client.ts#HttpGraphClient.transact"],
+      run: (s) => void (s.writing = false),
+    },
+    schemaObservation: {
+      on: SchemaObservation,
+      description: "Checks the complete observation and its snapshot vector before showing it.",
+      sources: ["packages/poneglyph/src/client.ts#HttpGraphClient.getSchema", "packages/poneglyph/src/domain/schema-observation.ts#parseGraphSchemaObservation"],
+      say: (s) => `Sees ${s.lastSchema?.fields.length ?? 0} field(s) at snapshot ${s.lastSchema?.snapshotSeq ?? 0}`,
+      run(s, msg) {
+        s.waitingForSchema = false;
+        s.lastSchema = { snapshotSeq: msg.snapshotSeq, fields: msg.fields };
       },
-      transitions: {
-        [WriteReceipt]: { description: "The application receives a receipt only after the single-shard write is published.", sources: ["packages/poneglyph/src/client.ts#HttpGraphClient.transact"], run(s) { s.writing = false; } },
-        [SchemaObservation]: {
-          description: "The client validates the complete observation and its snapshot vector before exposing it.",
-          sources: ["packages/poneglyph/src/client.ts#HttpGraphClient.getSchema", "packages/poneglyph/src/domain/schema-observation.ts#parseGraphSchemaObservation"],
-          run(s, message) { s.waitingForSchema = false; s.lastSchema = { snapshotSeq: message.snapshotSeq, fields: message.fields }; },
-        },
-      },
-    });
-
-    const Worker = spec.defineActor({
-      name: "Poneglyph Worker",
-      description: "Validates the graph route and dispatches the HTTP request to the graph coordinator facade.",
-      zone: service,
-      singleton: true,
-      initialState: () => ({}),
-      display: { icon: "cloud", status: () => "routing graph requests" },
-      transitions: {
-        [WriteFact]: { description: "Routes the transaction to the graph facade.", sources: ["packages/poneglyph/src/worker.ts:10-21"], sends: [WriteFact], run: (_s, m, ctx) => ctx.send(ctx.the(Facade), WriteFact, m) },
-        [WriteReceipt]: { description: "Returns the successful transaction receipt to the typed client.", sources: ["packages/poneglyph/src/worker.ts:10-21"], sends: [WriteReceipt], run: (_s, m, ctx) => ctx.send(ctx.the(Application), WriteReceipt, m) },
-        [GetSchema]: { description: "Routes the schema request to the graph facade.", sources: ["packages/poneglyph/src/worker.ts:10-21"], sends: [SchemaCall], run: (_s, _m, ctx) => ctx.send(ctx.the(Facade), SchemaCall, {}) },
-        [SchemaObservation]: { description: "Returns the complete schema observation to the client.", sources: ["packages/poneglyph/src/worker.ts:10-21"], sends: [SchemaObservation], run: (_s, m, ctx) => ctx.send(ctx.the(Application), SchemaObservation, m) },
-      },
-    });
-
-    const Facade = spec.defineActor({
-      name: "GraphCoordinatorDO",
-      description: "The per-graph facade. It reads a safe owner vector, leases a cut, traverses shard routing, scans every leaf, merges results, and releases the cut.",
-      zone: storage,
-      singleton: true,
-      initialState: () => ({ readId: null as string | null, snapshotSeq: 0, directoryEpoch: 0, pairs: [] as Pair[] }),
-      display: { icon: "cloud", status: (s) => s.readId ? "schema scan in progress" : "stateless facade" },
-      transitions: {
-        [WriteFact]: { description: "Delegates the public transaction to the graph's transaction ledger.", sources: ["packages/poneglyph/src/storage/coordinator-facade.ts:51-89"], sends: [WriteFact], run: (_s, m, ctx) => ctx.send(ctx.the(Ledger), WriteFact, m) },
-        [WriteReceipt]: { description: "Returns the ledger's terminal write receipt.", sources: ["packages/poneglyph/src/storage/coordinator-facade.ts:51-89"], sends: [WriteReceipt], run: (_s, m, ctx) => ctx.send(ctx.the(Worker), WriteReceipt, m) },
-        [SchemaCall]: {
-          description: "Accepts only an empty schema request, captures the safe vector, and asks the tree owner for a read lease.",
-          sources: ["packages/poneglyph/src/storage/coordinator-facade.ts:233-318"],
-          sends: [AcquireRead],
-          run(_s, _m, ctx) { ctx.send(ctx.the(Tree), AcquireRead, {}); },
-        },
-        [ReadLease]: {
-          description: "Pins the exact sequence and directory epoch before looking up shard leaves.",
-          sources: ["packages/poneglyph/src/storage/coordinator-facade.ts:446-479"],
-          sends: [ListLeaves],
-          run(s, m, ctx) { s.readId = m.readId; s.snapshotSeq = m.snapshotSeq; s.directoryEpoch = m.directoryEpoch; ctx.send(ctx.the(Shard), ListLeaves, m); },
-        },
-        [LeafList]: {
-          description: "Starts the leaf scan using the identities from the leased snapshot.",
-          sources: ["packages/poneglyph/src/storage/routing.ts#listShardLeaves"],
-          sends: [ReadShardSchema],
-          run(s, m, ctx) { ctx.send(ctx.the(Shard), ReadShardSchema, { readId: m.readId, snapshotSeq: s.snapshotSeq, directoryEpoch: s.directoryEpoch }); },
-        },
-        [ShardSchema]: {
-          description: "Deduplicates field/tag pairs returned by the leaf, then releases the read lease before responding.",
-          sources: ["packages/poneglyph/src/storage/coordinator-facade.ts:233-318"],
-          sends: [ReleaseRead],
-          run(s, m, ctx) { s.pairs = m.pairs; ctx.send(ctx.the(Tree), ReleaseRead, { readId: m.readId }); },
-        },
-        [Released]: {
-          description: "Sorts the complete field and value-tag inventory, attaches the exact snapshot vector, and returns one response.",
-          sources: ["packages/poneglyph/src/storage/coordinator-facade.ts:299-318"],
-          sends: [SchemaObservation],
-          run(s, _m, ctx) {
-            const fields = observedFields(s.pairs.map((pair) => ({ ...pair, validFrom: 0, validTo: null })), s.snapshotSeq);
-            ctx.send(ctx.the(Worker), SchemaObservation, { snapshotSeq: s.snapshotSeq, snapshotVector: [{ prefix: "0111", sequence: s.snapshotSeq, epoch: s.directoryEpoch }], fields });
-            s.readId = null;
-            s.pairs = [];
-          },
-        },
-      },
-    });
-
-    const Ledger = spec.defineActor({
-      name: "GraphLedgerDO",
-      description: "For this model, the ledger has already planned and reserved a single-shard write; it asks the shard for an atomic decision, then publishes that decision through the tree owner.",
-      zone: storage,
-      singleton: true,
-      initialState: () => ({ nextSeq: 1 }),
-      display: { icon: "database", status: (s) => `next write at ${s.nextSeq}` },
-      transitions: {
-        [WriteFact]: { description: "Delegates the admitted single-participant batch to the shard's atomic path.", sources: ["packages/poneglyph/src/storage/transaction.ts:342-383"], sends: [AtomicWrite], run(s, m, ctx) { ctx.send(ctx.the(Shard), AtomicWrite, { ...m, commitSeq: s.nextSeq }); } },
-        [Applied]: { description: "Publishes the shard's committed sequence only after the atomic witness is durable.", sources: ["packages/poneglyph/src/storage/transaction.ts:342-396"], sends: [Publish], run: (_s, m, ctx) => ctx.send(ctx.the(Tree), Publish, m) },
-        [Published]: { description: "Returns success only after the owner sequence is visible.", sources: ["packages/poneglyph/src/storage/transaction.ts:342-383"], sends: [WriteReceipt], run(s, m, ctx) { s.nextSeq = m.commitSeq + 1; ctx.send(ctx.the(Facade), WriteReceipt, m); } },
-      },
-    });
-
-    const Tree = spec.defineActor({
-      name: "GraphTreeDO",
-      description: "This representative owner supplies the visible sequence, directory epoch, and temporary MVCC read lease.",
-      zone: storage,
-      singleton: true,
-      initialState: () => ({ visibleSeq: 0, directoryEpoch: 0, leases: [] as string[] }),
-      durable: ["visibleSeq", "directoryEpoch", "leases"],
-      display: { icon: "database", status: (s) => `visible ${s.visibleSeq}; ${s.leases.length} read lease(s)` },
-      transitions: {
-        [Publish]: { description: "Makes the applied single-shard commit visible to later snapshots.", sources: ["packages/poneglyph/src/storage/coordinator.ts:519-526"], sends: [Published], run(s, m, ctx) { s.visibleSeq = Math.max(s.visibleSeq, m.commitSeq); ctx.reply(Published, m); } },
-        [AcquireRead]: { description: "Pins the current visible sequence and directory epoch with a read lease.", sources: ["packages/poneglyph/src/storage/coordinator.ts:329-353"], sends: [ReadLease], run(s, _m, ctx) { const readId = ctx.fresh("read"); s.leases.push(readId); ctx.reply(ReadLease, { readId, snapshotSeq: s.visibleSeq, directoryEpoch: s.directoryEpoch }); } },
-        [ReleaseRead]: { description: "Releases the exact lease identity after the schema scan finishes.", sources: ["packages/poneglyph/src/storage/coordinator.ts:354-365"], sends: [Released], run(s, m, ctx) { s.leases = s.leases.filter((id) => id !== m.readId); ctx.reply(Released, m); } },
-      },
-    });
-
-    const Shard = spec.defineActor({
-      name: "GraphShardDO",
-      description: "A representative unsplit leaf. Its active_facts projection is the schema observation's source; fact fields and value tags are not pre-registered.",
-      zone: storage,
-      singleton: true,
-      initialState: () => ({ prefix: "0111", generation: 0, directoryEpoch: 0, activeFacts: [] as StoredFact[] }),
-      durable: ["activeFacts"],
-      display: { icon: "database", status: (s) => `${s.activeFacts.filter((fact) => fact.validTo === null).length} active fact(s)` },
-      transitions: {
-        [AtomicWrite]: { description: "Applies the committed assertion to active_facts; a retraction closes the matching active version instead of deleting history.", sources: ["packages/poneglyph/src/storage/shard.ts:143-190", "packages/poneglyph/src/storage/shard.ts:712-793"], sends: [Applied], run(s, m, ctx) {
-          const current = s.activeFacts.find((fact) => fact.field === m.field && fact.valueTag === m.valueTag && fact.validTo === null);
-          if (current) current.validTo = m.commitSeq;
-          if (!m.retraction) s.activeFacts.push({ field: m.field, valueTag: m.valueTag, validFrom: m.commitSeq, validTo: null });
-          ctx.reply(Applied, { commitSeq: m.commitSeq });
-        } },
-        [ListLeaves]: { description: "Returns the current leaf address at the captured directory epoch; this model has no split router.", sources: ["packages/poneglyph/src/storage/routing.ts#listShardLeaves"], sends: [LeafList], run(s, m, ctx) { ctx.reply(LeafList, { readId: m.readId, snapshotSeq: m.snapshotSeq, directoryEpoch: m.directoryEpoch, leaves: [s.prefix] }); } },
-        [ReadShardSchema]: { description: "Groups active_facts by field and root FactValue tag at the requested sequence, excluding facts outside that MVCC interval.", sources: ["packages/poneglyph/src/storage/shard.ts:466-503"], sends: [ShardSchema], run(s, m, ctx) {
-          const pairs = [...new Map(s.activeFacts
-            .filter((fact) => fact.validFrom <= m.snapshotSeq && (fact.validTo === null || fact.validTo > m.snapshotSeq))
-            .map((fact) => [`${fact.field}\u0000${fact.valueTag}`, { field: fact.field, valueTag: fact.valueTag }])).values()];
-          ctx.reply(ShardSchema, { readId: m.readId, snapshotSeq: m.snapshotSeq, directoryEpoch: m.directoryEpoch, pairs });
-        } },
-      },
-    });
-
-    spec.defineProperties({
-      schemaMatchesItsSnapshot: {
-        description: "The returned inventory is exactly the distinct field/value-tag pairs active at the returned sequence, not a global or latest-after-the-fact schema.",
-        always: (w) => {
-          const result = w.the(Application).state.lastSchema;
-          if (!result) return true;
-          return JSON.stringify(result.fields) === JSON.stringify(observedFields(w.the(Shard).state.activeFacts, result.snapshotSeq));
-        },
-      },
-      responseFollowsLeaseRelease: {
-        description: "A completed observation is not returned while its snapshot lease remains held.",
-        always: (w) => !w.the(Application).state.lastSchema || w.the(Tree).state.leases.length === 0,
-      },
-      noUnpublishedFactIsObserved: {
-        description: "A field from an applied-but-not-yet-published fact cannot appear in a snapshot whose sequence is older than that fact.",
-        always: (w) => {
-          const result = w.the(Application).state.lastSchema;
-          return !result || result.fields.every((field) => w.the(Shard).state.activeFacts.some((fact) => fact.field === field.field && fact.validFrom <= result.snapshotSeq));
-        },
-      },
-    });
-
-    spec.defineScenario({
-      name: "Write a new field, then observe it",
-      description: "A producer adds a field/value tag by writing a fact. Poneglyph has no pack loader or schema registry in this flow; the next getSchema derives the inventory from active_facts at a leased snapshot.",
-      run(s) {
-        const app = s.the(Application);
-        s.act(app, "write", { field: "wiki:page:crew", valueTag: "reference", retraction: false });
-        s.settle();
-        s.act(app, "getSchema");
-        s.settle();
-      },
-    });
-    spec.defineScenario({
-      name: "A retraction removes the last observed type",
-      description: "Retracting the only active assertion closes its MVCC interval. A later snapshot no longer reports that field/tag pair, while the historical fact is not deleted.",
-      run(s) {
-        const app = s.the(Application);
-        s.act(app, "write", { field: "wiki:page:crew", valueTag: "reference", retraction: false });
-        s.settle();
-        s.act(app, "write", { field: "wiki:page:crew", valueTag: "reference", retraction: true });
-        s.settle();
-        s.act(app, "getSchema");
-        s.settle();
-      },
-    });
-
-    return { Application, Worker, Facade, Ledger, Tree, Shard };
+    },
   },
-);
+});
+
+export const Worker = defineActor({
+  name: "Poneglyph Worker",
+  description: "Checks the graph route and hands the HTTP request to the graph's coordinator facade.",
+  zone: service,
+  singleton: true,
+  initialState: () => ({}),
+  display: { icon: "cloud", status: () => "routing graph requests" },
+  transitions: {
+    writeFact: { on: WriteFact, description: "Routes the transaction to the graph facade.", sources: ["packages/poneglyph/src/worker.ts:10-21"], sends: [WriteFact], run: (_s, m, ctx) => ctx.send(ctx.the(Facade), WriteFact, m) },
+    writeReceipt: { on: WriteReceipt, description: "Returns the transaction receipt to the client.", sources: ["packages/poneglyph/src/worker.ts:10-21"], sends: [WriteReceipt], run: (_s, m, ctx) => ctx.send(ctx.the(Application), WriteReceipt, m) },
+    getSchema: { on: GetSchema, description: "Routes the schema request to the graph facade.", sources: ["packages/poneglyph/src/worker.ts:10-21"], sends: [SchemaCall], run: (_s, _m, ctx) => ctx.send(ctx.the(Facade), SchemaCall, {}) },
+    schemaObservation: { on: SchemaObservation, description: "Returns the complete schema observation to the client.", sources: ["packages/poneglyph/src/worker.ts:10-21"], sends: [SchemaObservation], run: (_s, m, ctx) => ctx.send(ctx.the(Application), SchemaObservation, m) },
+  },
+});
+
+export const Facade = defineActor({
+  name: "GraphCoordinatorDO",
+  description: "The graph's facade: it leases a cut, lists the shard leaves, scans each, merges the results, and releases the cut.",
+  zone: storage,
+  singleton: true,
+  initialState: () => ({ readId: null as string | null, snapshotSeq: 0, directoryEpoch: 0, pairs: [] as { field: string; valueTag: ValueTag }[] }),
+  display: { icon: "cloud", status: (s) => (s.readId ? "schema scan in progress" : "idle"), mood: (s) => (s.readId ? "busy" : "off") },
+  transitions: {
+    writeFact: { on: WriteFact, description: "Hands the transaction to the graph's ledger.", sources: ["packages/poneglyph/src/storage/coordinator-facade.ts:51-89"], sends: [WriteFact], run: (_s, m, ctx) => ctx.send(ctx.the(Ledger), WriteFact, m) },
+    writeReceipt: { on: WriteReceipt, description: "Returns the ledger's write receipt.", sources: ["packages/poneglyph/src/storage/coordinator-facade.ts:51-89"], sends: [WriteReceipt], run: (_s, m, ctx) => ctx.send(ctx.the(Worker), WriteReceipt, m) },
+    schemaCall: {
+      on: SchemaCall,
+      description: "Takes only an empty schema request and asks the tree owner for a read lease.",
+      sources: ["packages/poneglyph/src/storage/coordinator-facade.ts#GraphCoordinatorDO.observeGraphSchema"],
+      sends: [AcquireRead],
+      run: (_s, _m, ctx) => ctx.send(ctx.the(Tree), AcquireRead, {}),
+    },
+    readLease: {
+      on: ReadLease,
+      description: "Pins the exact sequence and directory epoch before looking up shard leaves.",
+      sources: ["packages/poneglyph/src/storage/coordinator-facade.ts#GraphCoordinatorDO.acquireReadCut"],
+      sends: [ListLeaves],
+      run(s, m, ctx) {
+        s.readId = m.readId;
+        s.snapshotSeq = m.snapshotSeq;
+        s.directoryEpoch = m.directoryEpoch;
+        ctx.send(ctx.the(Shard), ListLeaves, m);
+      },
+    },
+    leafList: {
+      on: LeafList,
+      description: "Scans each leaf at the leased snapshot.",
+      sources: ["packages/poneglyph/src/storage/routing.ts#listShardLeaves"],
+      sends: [ReadShardSchema],
+      run: (s, m, ctx) => ctx.send(ctx.the(Shard), ReadShardSchema, { readId: m.readId, snapshotSeq: s.snapshotSeq, directoryEpoch: s.directoryEpoch }),
+    },
+    shardSchema: {
+      on: ShardSchema,
+      description: "Deduplicates the leaf's field/tag pairs, then releases the read lease before answering.",
+      sources: ["packages/poneglyph/src/storage/coordinator-facade.ts#GraphCoordinatorDO.observeGraphSchema"],
+      sends: [ReleaseRead],
+      run(s, m, ctx) {
+        s.pairs = m.pairs;
+        ctx.send(ctx.the(Tree), ReleaseRead, { readId: m.readId });
+      },
+    },
+    released: {
+      on: Released,
+      description: "Sorts the field and value-tag inventory, attaches the exact snapshot vector, and answers once.",
+      sources: ["packages/poneglyph/src/storage/coordinator-facade.ts#GraphCoordinatorDO.observeGraphSchema"],
+      sends: [SchemaObservation],
+      run(s, _m, ctx) {
+        const fields = observedFields(s.pairs.map((pair) => ({ ...pair, validFrom: 0, validTo: null })), s.snapshotSeq);
+        ctx.send(ctx.the(Worker), SchemaObservation, { snapshotSeq: s.snapshotSeq, snapshotVector: [{ prefix: "0111", sequence: s.snapshotSeq, epoch: s.directoryEpoch }], fields });
+        s.readId = null;
+        s.pairs = [];
+      },
+    },
+  },
+});
+
+export const Ledger = defineActor({
+  name: "GraphLedgerDO",
+  description: "Here the write is already planned and reserved on one shard: it asks the shard to decide, then publishes the decision through the tree owner.",
+  zone: storage,
+  singleton: true,
+  initialState: () => ({ nextSeq: 1 }),
+  display: { icon: "database", status: (s) => `next write at ${s.nextSeq}` },
+  transitions: {
+    writeFact: {
+      on: WriteFact,
+      description: "Delegates the single-participant batch to the shard's atomic path.",
+      sources: ["packages/poneglyph/src/storage/transaction.ts#DistributedTransaction.finishAtomic"],
+      sends: [AtomicWrite],
+      run: (s, m, ctx) => ctx.send(ctx.the(Shard), AtomicWrite, { ...m, commitSeq: s.nextSeq }),
+    },
+    applied: {
+      on: Applied,
+      description: "Publishes the shard's sequence only once its decision is stored.",
+      sources: ["packages/poneglyph/src/storage/transaction.ts#DistributedTransaction.finishAtomic", "packages/poneglyph/src/storage/transaction.ts#DistributedTransaction.publish"],
+      sends: [Publish],
+      run: (_s, m, ctx) => ctx.send(ctx.the(Tree), Publish, m),
+    },
+    published: {
+      on: Published,
+      description: "Answers success only once the owner's sequence is visible.",
+      sources: ["packages/poneglyph/src/storage/transaction.ts#DistributedTransaction.finishAtomic"],
+      sends: [WriteReceipt],
+      run(s, m, ctx) {
+        s.nextSeq = m.commitSeq + 1;
+        ctx.send(ctx.the(Facade), WriteReceipt, m);
+      },
+    },
+  },
+});
+
+export const Tree = defineActor({
+  name: "GraphTreeDO",
+  description: "One owner root: it holds the visible sequence, the directory epoch and the read leases.",
+  zone: storage,
+  singleton: true,
+  initialState: () => ({ visibleSeq: 0, directoryEpoch: 0, leases: [] as string[] }),
+  display: { icon: "database", status: (s) => `visible ${s.visibleSeq}; ${s.leases.length} read lease(s)` },
+  transitions: {
+    publish: {
+      on: Publish,
+      description: "Makes the applied commit visible to later snapshots.",
+      sources: ["packages/poneglyph/src/storage/owner-writes.ts#OwnerWrites.publish"],
+      sends: [Published],
+      run(s, m, ctx) {
+        s.visibleSeq = Math.max(s.visibleSeq, m.commitSeq);
+        ctx.reply(Published, m);
+      },
+    },
+    acquireRead: {
+      on: AcquireRead,
+      description: "Pins the visible sequence and directory epoch with a read lease.",
+      sources: ["packages/poneglyph/src/storage/coordinator.ts#GraphTreeDO.beginReadLease"],
+      sends: [ReadLease],
+      run(s, _m, ctx) {
+        const readId = ctx.fresh("read");
+        s.leases.push(readId);
+        ctx.reply(ReadLease, { readId, snapshotSeq: s.visibleSeq, directoryEpoch: s.directoryEpoch });
+      },
+    },
+    releaseRead: {
+      on: ReleaseRead,
+      description: "Releases the lease once the schema scan is done.",
+      sources: ["packages/poneglyph/src/storage/coordinator.ts#GraphTreeDO.releaseReadLease"],
+      sends: [Released],
+      run(s, m, ctx) {
+        s.leases = s.leases.filter((id) => id !== m.readId);
+        ctx.reply(Released, m);
+      },
+    },
+  },
+});
+
+export const Shard = defineActor({
+  name: "GraphShardDO",
+  description: "One unsplit leaf. Its active_facts are what the schema is read from; fields and value tags are not registered beforehand.",
+  zone: storage,
+  singleton: true,
+  initialState: () => ({ prefix: "0111", activeFacts: [] as StoredFact[] }),
+  display: { icon: "database", status: (s) => `${s.activeFacts.filter((fact) => fact.validTo === null).length} active fact(s)` },
+  transitions: {
+    atomicWrite: {
+      on: AtomicWrite,
+      description: "Applies the assertion to active_facts; a retraction closes the matching version rather than deleting it.",
+      sources: ["packages/poneglyph/src/storage/shard.ts:143-190", "packages/poneglyph/src/storage/shard.ts:712-793"],
+      sends: [Applied],
+      run(s, m, ctx) {
+        const current = s.activeFacts.find((fact) => fact.field === m.field && fact.valueTag === m.valueTag && fact.validTo === null);
+        if (current) current.validTo = m.commitSeq;
+        if (!m.retraction) s.activeFacts.push({ field: m.field, valueTag: m.valueTag, validFrom: m.commitSeq, validTo: null });
+        ctx.reply(Applied, { commitSeq: m.commitSeq });
+      },
+    },
+    listLeaves: {
+      on: ListLeaves,
+      description: "Returns the leaf address at the leased directory epoch; there are no splits here.",
+      sources: ["packages/poneglyph/src/storage/routing.ts#listShardLeaves"],
+      sends: [LeafList],
+      run: (s, m, ctx) => ctx.reply(LeafList, { ...m, leaves: [s.prefix] }),
+    },
+    readShardSchema: {
+      on: ReadShardSchema,
+      description: "Groups active_facts by field and value tag at the requested sequence, leaving out facts outside it.",
+      sources: ["packages/poneglyph/src/storage/shard.ts:466-503"],
+      sends: [ShardSchema],
+      run(s, m, ctx) {
+        const visible = s.activeFacts.filter((fact) => fact.validFrom <= m.snapshotSeq && (fact.validTo === null || fact.validTo > m.snapshotSeq));
+        const pairs = [...new Map(visible.map((fact) => [`${fact.field}\u0000${fact.valueTag}`, { field: fact.field, valueTag: fact.valueTag }])).values()];
+        ctx.reply(ShardSchema, { ...m, pairs });
+      },
+    },
+  },
+});
+
+const schemaMatchesItsSnapshot = defineProperty("schemaMatchesItsSnapshot", {
+  description: "The inventory is exactly the field/value-tag pairs active at the returned sequence, not the latest schema.",
+  always: (w) => {
+    const result = w.the(Application).state.lastSchema;
+    return !result || JSON.stringify(result.fields) === JSON.stringify(observedFields(w.the(Shard).state.activeFacts, result.snapshotSeq));
+  },
+});
+const responseFollowsLeaseRelease = defineProperty("responseFollowsLeaseRelease", {
+  description: "An observation is not returned while its snapshot lease is still held.",
+  always: (w) => !w.the(Application).state.lastSchema || w.the(Tree).state.leases.length === 0,
+});
+const noUnpublishedFactIsObserved = defineProperty("noUnpublishedFactIsObserved", {
+  description: "A field written after the snapshot's sequence does not appear in it.",
+  always: (w) => {
+    const result = w.the(Application).state.lastSchema;
+    return !result || result.fields.every((field) => w.the(Shard).state.activeFacts.some((fact) => fact.field === field.field && fact.validFrom <= result.snapshotSeq));
+  },
+});
+const aFieldIsObserved = defineProperty("aFieldIsObserved", {
+  description: "A written field can be observed.",
+  reachable: (w) => (w.the(Application).state.lastSchema?.fields.length ?? 0) > 0,
+});
+
+const writeThenObserve = defineScenario("Write a new field, then observe it", {
+  description: "Writing a fact adds its field and value tag; the next getSchema derives the inventory from active_facts at a leased snapshot.",
+  run(s) {
+    const app = s.the(Application);
+    s.act(app, "write", { field: "wiki:page:crew", valueTag: "reference", retraction: false });
+    s.settle();
+    s.act(app, "getSchema");
+    s.settle();
+  },
+});
+const retractLastType = defineScenario("A retraction removes the last observed type", {
+  description: "Retracting the only active assertion closes its version: a later snapshot no longer reports that field/tag pair, and the old fact stays.",
+  run(s) {
+    const app = s.the(Application);
+    s.act(app, "write", { field: "wiki:page:crew", valueTag: "reference", retraction: false });
+    s.settle();
+    s.act(app, "write", { field: "wiki:page:crew", valueTag: "reference", retraction: true });
+    s.settle();
+    s.act(app, "getSchema");
+    s.settle();
+  },
+});
+
+export default defineSpec({
+  name: "Observe the fields present in a Poneglyph graph",
+  description: "A graph has no registered schema: getSchema derives its fields and value tags from the active facts at one leased snapshot.",
+  actors: [Application, Worker, Facade, Ledger, Tree, Shard],
+  limits: [roots, fanout, scanTimeout, leaseLifetime, maxPairs, maxResponse],
+  properties: [schemaMatchesItsSnapshot, responseFollowsLeaseRelease, noUnpublishedFactIsObserved, aFieldIsObserved],
+  scenarios: [writeThenObserve, retractLastType],
+});
