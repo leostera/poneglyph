@@ -1,3 +1,12 @@
+[install]
+# Every dependency resolves from public npm, so a fresh clone and CI install
+# without credentials. A home `.npmrc` that maps a scope elsewhere would
+# otherwise write that registry's URLs into bun.lock.
+registry = "https://registry.npmjs.org/"
+
+[install.scopes]
+"@cloudflare" = "https://registry.npmjs.org/"
+
 [test]
 root = "./tests/runner"
 timeout = 1800000

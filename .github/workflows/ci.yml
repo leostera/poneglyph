@@ -23,6 +23,13 @@ jobs:
         with:
           node-version: 26
 
+      - name: Lockfile resolves from public npm only
+        run: |
+          if grep -oE '"https?://[^"]+\.tgz"' bun.lock | grep -v '^"https://registry.npmjs.org/'; then
+            echo "bun.lock has packages from a registry other than public npm" >&2
+            exit 1
+          fi
+
       - name: Install workspace dependencies
         run: bun install --frozen-lockfile
 
