@@ -34,6 +34,6 @@
     "test:small": "vitest run --config vitest.config.ts --project=node tests/conformance/small-run.test.ts",
     "test:traffic": "PONEGLYPH_RUN_TRAFFIC=1 vitest run --config vitest.config.ts --project=worker packages/poneglyph/tests/traffic-correctness.test.ts",
     "test:capacity": "bun run --cwd examples/capacity-simulation run",
-    "specs:check": "tsmodel check specs/observe-graph-schema.ts && tsmodel check specs/write-publication.ts --only queryIsAtomic,answeredWritesAreSeen,safeVectorIsClosed,factsAppliedOnce,safeVectorOnlyGrows,independentOwnersPublishTogether,queryDuringCrossOwnerWrite,everythingAnswered && tsmodel check specs/write-publication.ts --only writesAreAnswered --set faults=0"
+    "specs:check": "tsmodel check specs/observe-graph-schema.ts && tsmodel check specs/partitioned-writes.ts && tsmodel check specs/write-publication.ts --only queryIsAtomic,answeredWritesAreSeen,safeVectorIsClosed,factsAppliedOnce,safeVectorOnlyGrows,independentOwnersPublishTogether,queryDuringCrossOwnerWrite,everythingAnswered && tsmodel check specs/write-publication.ts --only writesAreAnswered --set faults=0"
   }
 }

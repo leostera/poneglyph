@@ -8,6 +8,7 @@ explores every interleaving within its bounds, faults included, and checks them.
 | --- | --- |
 | [`write-publication.ts`](write-publication.ts) | How a committed write becomes visible on every owner at once: publication gates, owner revisions, the facade's safe vector, and queries that read one cut. Ledger crashes and lost calls included. |
 | [`observe-graph-schema.ts`](observe-graph-schema.ts) | How `getSchema` derives fields and value tags from the active facts at one leased snapshot. |
+| [`partitioned-writes.ts`](partitioned-writes.ts) | Design, not built yet ([RFD0008](../docs/rfds/RFD0008-fast-state-facts.md)): a `stateFacts` call commits in one partition's log, epochs close, the indexer moves the watermark in R2, and queries add the caller's own writes from a read-your-writes token. Partition restarts and lost answers included. |
 
 ```sh
 bunx tsmodel check            # every spec, every property and rule
@@ -23,6 +24,10 @@ reachability properties hold about 4 GB. So CI runs `bun run specs:check`: every
 exhaustively with one fault except `writesAreAnswered`, which it checks without faults. Run
 `bunx tsmodel check` on a machine with the memory to check it with one fault too. CI fails when
 any search stops at a limit, since tsmodel reports such results as "~" and exits 0.
+
+`partitioned-writes` explores about 375,000 states in full with one client (about 2 s). With two
+clients (`--instances Client=2`) it does not fit in memory: no property breaks on any path of up to
+22 events with one fault, or 30 without.
 
 The TLA+/PlusCal models, TLAPS proofs and their results that came before these specs are in Git
 history at `f938848` (`specs/`); see RFD0004.
