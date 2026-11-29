@@ -57,7 +57,7 @@ try {
         await checkAllLookups(session); await session.verify(); result.warm = "pass";
       } catch (error) {result.warm = "fail"; Object.assign(result, {error: String(error)}); execution.stop(stage, error);}
       result.facts = session.model.log.length;
-      console.log(`${implementation.name} ${result.warm} ${test.name}`); await save();
+      console.log(`${implementation.name} ${result.warm} ${test.name}${"error" in result ? `: ${result.error}` : ""}`); await save();
       execution.requireRunning(); // No next case or cold phase after a failure.
     }
     stage = {implementation: implementation.name, phase: "restart"};
@@ -78,7 +78,7 @@ try {
         results[index]!.cold = "pass";
       } catch (error) {results[index]!.cold = "fail"; results[index]!.coldError = String(error); execution.stop(stage, error);}
       Object.assign(results[index]!, {coldOutcomes});
-      console.log(`${implementation.name} cold-${results[index]!.cold} ${results[index]!.name}`); await save();
+      console.log(`${implementation.name} cold-${results[index]!.cold} ${results[index]!.name}${results[index]!.coldError ? `: ${results[index]!.coldError}` : ""}`); await save();
       execution.requireRunning();
     }
   } finally {
