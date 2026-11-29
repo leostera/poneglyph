@@ -8,7 +8,7 @@ explores every interleaving within its bounds, faults included, and checks them.
 | --- | --- |
 | [`write-publication.ts`](write-publication.ts) | How a committed write becomes visible on every owner at once: publication gates, owner revisions, the facade's safe vector, and queries that read one cut. Ledger crashes and lost calls included. |
 | [`observe-graph-schema.ts`](observe-graph-schema.ts) | How `getSchema` derives fields and value tags from the active facts at one leased snapshot. |
-| [`partitioned-writes.ts`](partitioned-writes.ts) | Design, not built yet ([RFD0008](../docs/rfds/RFD0008-fast-state-facts.md)): a `stateFacts` call commits in one partition's log, epochs close, the indexer moves the watermark in R2, and queries add the caller's own writes from a read-your-writes token. Partition restarts and lost answers included. |
+| [`partitioned-writes.ts`](partitioned-writes.ts) | Design, not built yet ([RFD0008](../docs/rfds/RFD0008-fast-state-facts.md)): a write commits in one partition's log, epochs close, the indexer moves the watermark in R2, and queries add the caller's own writes from a read-your-writes token. Partition restarts and lost answers included. |
 
 ```sh
 bunx tsmodel check            # every spec, every property and rule

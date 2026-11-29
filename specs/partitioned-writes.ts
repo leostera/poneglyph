@@ -1,21 +1,22 @@
-// A stateFacts call is one entry in one partition's log. Queries read R2 at a watermark and add
-// the caller's own writes that the watermark does not cover yet. RFD0008; none of it is built,
-// so no step has sources.
+// A write (`transact`, which earlier RFDs call stateFacts) is one entry in one partition's log.
+// Queries read R2 at a watermark and add the caller's own writes that the watermark does not cover
+// yet. RFD0008; none of it is built, so no step has sources.
 //
-// The Worker hashes a transaction's id to one of the graph's partitions and forwards the call.
-// The partition stamps it with its current epoch and the next offset, stores it, and answers with
-// its key: (epoch, partition, offset). Keys put every transaction of the graph in one order. A
-// partition closes an epoch when its clock moves past it (every 50 ms in the design) and never
-// stamps a closed epoch again; closing it sends the epoch's entries to the indexer. Once every
-// partition has closed epoch e, the indexer writes e to R2 and moves the manifest's watermark to
-// e, then tells the partitions to drop their copies. A query reads R2 at the watermark, then asks the partitions for the writes its
-// caller's read-your-writes token names above it; the SDK keeps that token. A fact is active when
-// its last write in key order asserts it: retracting an inactive fact does nothing.
+// The Worker hashes the call's client request token to one of the graph's partitions and forwards
+// the call. The partition stamps it with its current epoch and the next offset, stores it, and
+// answers with its key: (epoch, partition, offset). Keys put every transaction of the graph in one
+// order. A partition closes an epoch when its clock moves past it (every 50 ms in the design) and
+// never stamps a closed epoch again; closing it sends the epoch's entries to the indexer. Once
+// every partition has closed epoch e, the indexer writes e to R2 and moves the manifest's
+// watermark to e, then tells the partitions to drop their copies. A query reads R2 at the
+// watermark, then asks the partitions for the writes its caller's read-your-writes token names
+// above it; the SDK keeps that token. A fact is active when its last write in key order asserts
+// it: retracting an inactive fact does nothing.
 //
 // Two partitions (P1, P2) and one fact (x), which each write toggles. The Worker only forwards
-// writes, so clients call the partition directly. One indexer stands for the index shards; each runs this protocol over its
-// own key range. Compaction of R2 segments, partition resizes and the change feed are left out
-// and get their own specs.
+// writes, so clients call the partition directly. One indexer stands for the index shards; each
+// runs this protocol over its own key range. Compaction of R2 segments, partition resizes and the
+// change feed are left out and get their own specs.
 import { atMost, budget, crash, defineActor, defineCall, defineGroup, defineMessage, defineProperty, defineRule, defineScenario, defineSpec, defineZone, failed, input, listOf, lose, oneOf, type Ctx, type WorldView } from "@tsmodel/tsmodel";
 
 const faults = budget("faults", 1);
@@ -60,7 +61,7 @@ const closedEpochsStayClosed = defineRule("closedEpochsStayClosed", {
   description: "A partition stores the highest epoch it has reported closed and never stamps a write at or below it, even after a restart on a machine whose clock is behind.",
 });
 const appendsAreIdempotent = defineRule("appendsAreIdempotent", {
-  description: "A partition keeps the key of every transaction id it stored, and answers a retry with it instead of storing the write again.",
+  description: "A partition keeps the key of every client request token it stored, and answers a retry with it instead of storing the write again.",
 });
 const trimmedTailsRestartReads = defineRule("trimmedTailsRestartReads", {
   description: "A partition answers a tail read with the epoch it has trimmed up to; a query whose watermark is below it reads R2 again.",
@@ -68,7 +69,7 @@ const trimmedTailsRestartReads = defineRule("trimmedTailsRestartReads", {
 
 // --- Messages ----------------------------------------------------------------------------------
 
-const Append = defineCall("Append", { tx: String, client: String, op: OpS, after: Number }, { name: "stateFacts", over: "https, then DO fetch" });
+const Append = defineCall("Append", { tx: String, client: String, op: OpS, after: Number }, { name: "POST transactions", over: "https, then DO fetch" });
 const Appended = defineMessage("Appended", { tx: String, key: KeyS }, { name: "stored, with its key", tone: "reply" });
 
 const Query = defineMessage("Query", { client: String, token: listOf(KeyS) }, { name: "query, with the token", over: "https" });
@@ -107,7 +108,7 @@ function partition(name: Part) {
       next: 0,
       log: [] as Entry[],
       floor: 0, // epochs up to here are in R2 and dropped from the log
-      stored: {} as Record<string, Key>, // transaction id to key, kept for the retry window
+      stored: {} as Record<string, Key>, // client request token to key, kept for the retry window
     }),
     display: {
       icon: "queue",
@@ -334,7 +335,7 @@ type Read = { watermark: number; txs: string[]; overlaid: number; x: boolean; ex
 
 export const Client = defineActor({
   name: "Client",
-  description: "An application calling stateFacts and query through the Poneglyph SDK.",
+  description: "An application calling transact and query through the Poneglyph SDK.",
   zone: apps,
   symmetric: true,
   initialState: () => ({
@@ -354,10 +355,10 @@ export const Client = defineActor({
     rows: (s) => (s.read ? [{ label: `read at watermark ${s.read.watermark}`, detail: `x ${s.read.x ? "active" : "inactive"} · ${s.read.txs.join(", ") || "nothing"}`, mood: s.read.expected.every((tx) => s.read!.txs.includes(tx)) ? ("ok" as const) : ("bad" as const) }] : []),
   },
   actions: {
-    stateFacts: {
+    transact: {
       with: [atMost(2)],
       label: "Toggle x",
-      description: "Asserts x, or retracts it if its last write asserted it, in one transaction whose id hashes to a partition.",
+      description: "Asserts x, or retracts it if its last write asserted it, in one transaction whose client request token hashes to a partition.",
       inputs: { partition: input(PartId, { examples: ["P1", "P2"] }) },
       when: (s) => s.pending === null && s.asking === null,
       sends: [Append],
@@ -394,7 +395,7 @@ export const Client = defineActor({
     },
     appendFailed: {
       on: failed(Append),
-      description: "No answer: the SDK retries with the same transaction id, to the same partition.",
+      description: "No answer: the caller retries with the same client request token, which hashes to the same partition.",
       sends: [Append],
       run(s, _f, ctx) {
         if (s.pending) send(s.pending, ctx);
@@ -491,7 +492,7 @@ const readBeforeIndexed = defineScenario("Read a write back before it is indexed
   description: "Alice asserts x and queries at once: R2 is still at watermark 0, so the Worker adds her write from P1.",
   run(s) {
     const alice = s.spawn(Client, "Alice");
-    s.act(alice, "stateFacts", { partition: "P1" });
+    s.act(alice, "transact", { partition: "P1" });
     s.deliver(s.the(P1), Append);
     s.deliver(alice, Appended);
     s.act(alice, "query");
@@ -503,10 +504,10 @@ const dependentAcrossPartitions = defineScenario("A retraction in another partit
   description: "Alice asserts x in P2, then retracts it through P1. P1 is still in epoch 1, so it stamps the retraction in epoch 2, after the assertion, and every read agrees x is gone.",
   run(s) {
     const alice = s.spawn(Client, "Alice");
-    s.act(alice, "stateFacts", { partition: "P2" });
+    s.act(alice, "transact", { partition: "P2" });
     s.deliver(s.the(P2), Append);
     s.deliver(alice, Appended);
-    s.act(alice, "stateFacts", { partition: "P1" });
+    s.act(alice, "transact", { partition: "P1" });
     s.deliver(s.the(P1), Append);
     s.deliver(alice, Appended);
     s.act(alice, "query");
@@ -517,7 +518,7 @@ const raceWithTrim = defineScenario("A query races a trim", {
   description: "Alice's query reads R2 at watermark 0; the indexer then moves to 1 and P1 drops her write. P1's answer says so, and the query reads R2 again.",
   run(s) {
     const alice = s.spawn(Client, "Alice");
-    s.act(alice, "stateFacts", { partition: "P1" });
+    s.act(alice, "transact", { partition: "P1" });
     s.deliver(s.the(P1), Append);
     s.deliver(alice, Appended);
     s.act(alice, "query");
@@ -540,7 +541,7 @@ const partitionRestarts = defineScenario("A partition restarts behind", {
     const alice = s.spawn(Client, "Alice");
     s.step(s.the(P1), "tick");
     s.step(s.the(P1), "crash");
-    s.act(alice, "stateFacts", { partition: "P1" });
+    s.act(alice, "transact", { partition: "P1" });
     s.deliver(s.the(P1), Append);
     s.settle();
     s.act(alice, "query");
@@ -552,11 +553,11 @@ const twoCallers = defineScenario("Two callers, each sees its own write", {
   run(s) {
     const alice = s.spawn(Client, "Alice");
     const bob = s.spawn(Client, "Bob");
-    s.act(bob, "stateFacts", { partition: "P2" });
+    s.act(bob, "transact", { partition: "P2" });
     s.deliver(s.the(P2), Append);
     s.deliver(bob, Appended);
-    s.act(alice, "stateFacts", { partition: "P1" });
-    s.act(bob, "stateFacts", { partition: "P2" });
+    s.act(alice, "transact", { partition: "P1" });
+    s.act(bob, "transact", { partition: "P2" });
     s.deliver(s.the(P1), Append);
     s.deliver(s.the(P2), Append);
     s.deliver(alice, Appended);
@@ -570,7 +571,7 @@ const twoCallers = defineScenario("Two callers, each sees its own write", {
 
 export default defineSpec({
   name: "Partitioned writes",
-  description: "How a stateFacts call commits in one partition and becomes visible: epochs, the watermark in R2, and the read-your-writes token (RFD0008).",
+  description: "How a write commits in one partition and becomes visible: epochs, the watermark in R2, and the read-your-writes token (RFD0008).",
   actors: [Client, Worker, P1, P2, Indexer, R2],
   groups: [defineGroup({ name: "Partitions", actors: [P1, P2], icon: "queue", collapsed: false })],
   properties: [readYourWrites, watermarksAreFinal, writesFollowWhatTheirCallerSaw, noAcknowledgedWriteIsLost, storedOnce, callsAreAnswered, readSeesUnindexedWrite, readRestartsAfterTrim, writeIsIndexed],
