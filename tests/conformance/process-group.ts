@@ -5,7 +5,9 @@ export function parseProcessMembers(text: string): readonly ProcessMember[] {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(line);
     if (!match) throw new Error("malformed native process membership");
     const numbers = match.slice(1, 4).map(Number);
-    if (!numbers.every(n => Number.isSafeInteger(n) && n >= 0) || numbers[0]! < 1 || numbers[2]! < 1) throw new Error("invalid native process identity");
+    // Linux lists kernel threads (kthreadd and its children) in process group 0; a target group
+    // is always at least 1 (membersOfGroup), so they are parsed and never matched.
+    if (!numbers.every(n => Number.isSafeInteger(n) && n >= 0) || numbers[0]! < 1) throw new Error("invalid native process identity");
     return Object.freeze({pid: numbers[0]!, parent: numbers[1]!, group: numbers[2]!, state: match[4]!, command: match[5]!});
   });
 }
