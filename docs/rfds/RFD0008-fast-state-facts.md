@@ -2,11 +2,11 @@
 
 ## Status
 
-Proposal (2026-11-29). A design: nothing in it is built or measured. Its protocol is checked in [`specs/partitioned-writes.ts`](../../specs/partitioned-writes.ts). It needs three decisions before code is written ([before acceptance](#before-acceptance)): whether to drop the two per-entity 413 limits, how long a client request token is honoured, and what a read with a token promises. If accepted, it supersedes RFD0007 (branch `docs/rfd0007-do-kit`, not merged), and question 4 asks what to do with that branch.
+Proposal (2026-11-29). A design: nothing in it is built or measured. Its protocol is checked in [`specs/partitioned-writes.ts`](../../specs/partitioned-writes.ts). It needs two decisions before code is written ([before acceptance](#before-acceptance)): how long a client request token is honoured, and what a read with a token promises. If accepted, it supersedes RFD0007 (branch `docs/rfd0007-do-kit`, not merged), and question 3 asks what to do with that branch.
 
 ## Summary
 
-Make a write one Durable Object commit. A graph gets a fixed set of **partitions**, each a Durable Object holding a short log. The Worker hashes a write to one partition, which stamps it with a **key** (epoch, partition, offset), stores the whole transaction in one SQLite commit, and answers. Nothing else is on the write path: no ledger, owner roots, entity reservations, publication gates or two-phase commit, because a write no longer reads the graph. Retracting an inactive fact does nothing (decided 2026-11-29), and the two per-entity limits go (question 1), so no write depends on another and the order of independent writes does not matter. Keys give every write in the graph one order. Partitions close an **epoch** every 50 ms. Once every partition has closed epoch e, **index shards** merge e into immutable sorted segments in R2 and move the graph's **watermark** to e. A default query reads R2 at the watermark: a consistent snapshot one to two seconds old (estimate). A query with the caller's **read-your-writes token**, which the SDK carries and HTTP and MCP callers pass back, also reads the caller's newer writes from their partitions. At 200 partitions of 500 calls/s each this is 100,000 calls/s per graph, with one Durable Object call per write against about 16 rounds today. Recommended: accept, then build in six slices, starting with the contract changes on today's storage and a measured spike of the append path.
+Make a write one Durable Object commit. A graph gets a fixed set of **partitions**, each a Durable Object holding a short log. The Worker hashes a write to one partition, which stamps it with a **key** (epoch, partition, offset), stores the whole transaction in one SQLite commit, and answers. Nothing else is on the write path: no ledger, owner roots, entity reservations, publication gates or two-phase commit, because a write no longer reads the graph. Retracting an inactive fact does nothing (decided 2026-11-29), and the two per-entity limits go (decided the same day), so no write depends on another and the order of independent writes does not matter. Keys give every write in the graph one order. Partitions close an **epoch** every 50 ms. Once every partition has closed epoch e, **index shards** merge e into immutable sorted segments in R2 and move the graph's **watermark** to e. A default query reads R2 at the watermark: a consistent snapshot one to two seconds old (estimate). A query with the caller's **read-your-writes token**, which the SDK carries and HTTP and MCP callers pass back, also reads the caller's newer writes from their partitions. At 200 partitions of 500 calls/s each this is 100,000 calls/s per graph, with one Durable Object call per write against about 16 rounds today. Recommended: accept, then build in six slices, starting with the contract changes on today's storage and a measured spike of the append path.
 
 ## Context
 
@@ -14,9 +14,10 @@ Make a write one Durable Object commit. A graph gets a fixed set of **partitions
 
 1. Default reads may lag behind writes behind a watermark, as long as a caller always reads its own writes. Everything else is open.
 2. Retracting an inactive fact becomes a no-op, not a 422.
-3. A write's p99 must be under 100 ms.
-4. The target is about 100,000 writes (`transact` calls; earlier RFDs call it `stateFacts`) per second per graph.
-5. Spikes may deploy throwaway Workers and R2 buckets, to the `lostera-individual-account` Cloudflare account (`776b37f0f2474156eb01cf93c764b2e9`) only.
+3. `MAX_ACTIVE_FACTS_PER_ENTITY` and `MAX_ENTITY_FIELDS` and their 413s go: this design cannot check them when a write commits.
+4. A write's p99 must be under 100 ms.
+5. The target is about 100,000 writes (`transact` calls; earlier RFDs call it `stateFacts`) per second per graph.
+6. Spikes may deploy throwaway Workers and R2 buckets, to the `lostera-individual-account` Cloudflare account (`776b37f0f2474156eb01cf93c764b2e9`) only.
 
 ### What a write does today
 
@@ -245,10 +246,9 @@ Writes stay at their measured local p99 of about 1.1–1.3 s and a few hundred p
 
 ### Before acceptance
 
-1. **Drop `MAX_ACTIVE_FACTS_PER_ENTITY` and `MAX_ENTITY_FIELDS`?** This design cannot check them when a write commits. (a) Drop them. (b) Enforce them in the index shards as a report, not a refusal. Recommended: (a).
-2. **How long is a client request token honoured?** Today seven days. Each tokened write costs two more rows, whatever the window, and the window decides storage (about 6 TB at seven days and 100,000 tokened calls/s). (a) Seven days. (b) 24 hours. (c) As long as partitions keep their tails (minutes), after which a retry is a new write. Recommended: (b).
-3. **What does a read with a token promise?** (a) The snapshot plus the caller's writes on top, as described. (b) Wait until the watermark covers the caller's writes, a true snapshot about a second later. (c) (a) by default, and (b) when asked. Recommended: (c).
-4. **RFD0007.** (a) Merge it marked "Superseded by RFD0008", to keep the analysis. (b) Drop its branch. Recommended: (a).
+1. **How long is a client request token honoured?** Today seven days. Each tokened write costs two more rows, whatever the window, and the window decides storage (about 6 TB at seven days and 100,000 tokened calls/s). (a) Seven days. (b) 24 hours. (c) As long as partitions keep their tails (minutes), after which a retry is a new write. Recommended: (b).
+2. **What does a read with a token promise?** (a) The snapshot plus the caller's writes on top, as described. (b) Wait until the watermark covers the caller's writes, a true snapshot about a second later. (c) (a) by default, and (b) when asked. Recommended: (c).
+3. **RFD0007.** (a) Merge it marked "Superseded by RFD0008", to keep the analysis. (b) Drop its branch. Recommended: (a).
 
 ### During implementation
 
