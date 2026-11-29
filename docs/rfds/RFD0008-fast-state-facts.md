@@ -1,0 +1,284 @@
+# RFD0008: Fast writes on partitioned logs
+
+## Status
+
+Proposal (2026-11-29). A design: nothing in it is built or measured. Its protocol is checked in [`specs/partitioned-writes.ts`](../../specs/partitioned-writes.ts). It needs three decisions before code is written ([before acceptance](#before-acceptance)): whether to drop the two per-entity 413 limits, how long a client request token is honoured, and what a read with a token promises. If accepted, it supersedes RFD0007 (branch `docs/rfd0007-do-kit`, not merged), and question 4 asks what to do with that branch.
+
+## Summary
+
+Make a write one Durable Object commit. A graph gets a fixed set of **partitions**, each a Durable Object holding a short log. The Worker hashes a write to one partition, which stamps it with a **key** (epoch, partition, offset), stores the whole transaction in one SQLite commit, and answers. Nothing else is on the write path: no ledger, owner roots, entity reservations, publication gates or two-phase commit, because a write no longer reads the graph. Retracting an inactive fact does nothing (decided 2026-11-29), and the two per-entity limits go (question 1), so no write depends on another and the order of independent writes does not matter. Keys give every write in the graph one order. Partitions close an **epoch** every 50 ms. Once every partition has closed epoch e, **index shards** merge e into immutable sorted segments in R2 and move the graph's **watermark** to e. A default query reads R2 at the watermark: a consistent snapshot one to two seconds old (estimate). A query with the caller's **read-your-writes token**, which the SDK carries and HTTP and MCP callers pass back, also reads the caller's newer writes from their partitions. At 200 partitions of 500 calls/s each this is 100,000 calls/s per graph, with one Durable Object call per write against about 16 rounds today. Recommended: accept, then build in six slices, starting with the contract changes on today's storage and a measured spike of the append path.
+
+## Context
+
+### Decided so far (2026-11-29)
+
+1. Default reads may lag behind writes behind a watermark, as long as a caller always reads its own writes. Everything else is open.
+2. Retracting an inactive fact becomes a no-op, not a 422.
+3. A write's p99 must be under 100 ms.
+4. The target is about 100,000 writes (`transact` calls; earlier RFDs call it `stateFacts`) per second per graph.
+5. Spikes may deploy throwaway Workers and R2 buckets, to the `lostera-individual-account` Cloudflare account (`776b37f0f2474156eb01cf93c764b2e9`) only.
+
+### What a write does today
+
+`DistributedTransaction.advance` ([`transaction.ts`](../../packages/poneglyph/src/storage/transaction.ts)) waits on about 16 rounds of Durable Object calls for a write of two entities on two owners: owner directory, routing per distinct entity (sequential), capacity preflight, entity reservations, prepare, publication gates, apply, owner publication, the safe vector, gate release and finalize (RFD0007 has the table, verified against the source). A shard checks each write against the graph's current state before it commits: a retraction of an inactive tuple is refused with 422 (`shard.ts:680`), and an entity over 10,000 active tuples (`MAX_ACTIVE_FACTS_PER_ENTITY`) or 5,000 fields (`MAX_ENTITY_FIELDS`) with 413 (`shard.ts:689-693`). Every write and every query goes through the graph's one `GraphCoordinatorDO`, which holds the safe vector.
+
+The public write is `GraphClient.transact(facts, { clientRequestToken? })` ([`client.ts`](../../packages/poneglyph/src/client.ts)), `POST /graphs/:id/transactions`, answering `{ txId }`. A token is optional, at most 256 bytes, kept seven days (`TRANSACTION_IDEMPOTENCY_RETENTION_MS`), and binds to the canonical facts: a replay with the same facts gets the original outcome, with different facts a 409 (RFD0005, "Public transaction API amendment"). A call holds at most 1,000 facts and 1,000,000 bytes (`MAX_TRANSACTION_FACTS`, `MAX_TRANSACTION_BYTES`).
+
+Queries scan by field: all of a field, field and entity, field and value, field, entity and value, or a field and a set of values (`scanFilterCacheKey`, `shard.ts:63-71`).
+
+### Measured
+
+| | Value | Where |
+| --- | --- | --- |
+| Local writes, concurrency 32, two-fact transactions | p50 151–184 ms, p99 1,087–1,284 ms | RFD0004 |
+| Best local write rate, older design | 1,139 facts/s (100 facts × concurrency 10, about 11 calls/s) | RFD0005 |
+| Hosted reads, concurrency 128 | about 546 reads/s | RFD0004 |
+| One Durable Object, do-kit's runs | about 2,100–2,500 writes/s; a plain call 60–120 ms | do-kit `docs/performance.md` |
+| One partition of Durability PR #129's queue, call coalescing | about 12,000 small messages/s | Durability PR #129 (open) |
+| R2 PUT under load | about 130 ms p50 | r2facts |
+
+There is no hosted measurement of Poneglyph's write throughput. None of these were measured under the same conditions; they bound the design, they do not predict it.
+
+### Platform limits and prices
+
+From the Cloudflare docs, 2026-11-29: a Durable Object has a soft limit of 1,000 requests/s and 10 GB of SQLite. Durable Objects cost $0.15 per million requests, $12.50 per million GB-s, $1.00 per million rows written (deletes count as rows written) and $0.20 per GB-month. R2 costs $4.50 per million Class A and $0.36 per million Class B operations and $0.015 per GB-month, and allows one write per second to a key. Workers cost $0.30 per million requests and $0.02 per million CPU ms.
+
+## Goals
+
+- 100,000 writes/s per graph, sustained, with p99 under 100 ms from a Worker in the graph's region.
+- A write waits on one Durable Object call, whatever it touches.
+- A default query reads a consistent snapshot: every write up to its watermark and none after.
+- A caller always reads its own acknowledged writes.
+- Reads scale with the cache, not with one object per graph.
+- Keep the Datalog language, the fact model, append-only history, the per-call limits and token idempotency.
+
+## Non-goals
+
+- Reads at "now" across the graph. A default read is behind by the watermark's lag.
+- Conditional writes (assert if absent, compare and set). They need a read on the write path, which this design removes.
+- Moving existing graphs in place. The cutover uses new namespaces and reloads the corpus, as RFD0007 planned.
+- Growing and shrinking a graph's partitions. This RFD fixes the count per graph; resizing gets its own spec and RFD.
+- A change feed and live updates. Closed epochs are one, but delivering it is a later RFD.
+
+## Guide-level explanation
+
+### A write
+
+```ts
+const graph = createDatabase({ url: "https://your-worker.example" }).defineGraph({ id: "wiki" });
+const receipt = await graph.transact([
+  { source: "agent:a", entity: "person:ada", field: "name", value: { type: "text", value: "Ada" } },
+]);
+// { txId: "…", token: "rw1.…" }
+```
+
+The Worker hashes the call to one of the graph's partitions, by its client request token when it has one, so a retry reaches the same partition. The partition stores the whole transaction in one commit and answers. A write is never refused because of what the graph holds: retracting a tuple that is not active is stored, and does nothing when read. The receipt carries a read-your-writes token, and the `GraphClient` keeps it.
+
+### A query
+
+```ts
+const result = await graph.query('name("person:ada", N)');
+// { rows: [{ N: "Ada" }], watermark: 35919072000, token: "rw1.…" }
+```
+
+The SDK sends its token. The Worker reads the index in R2 at the current watermark, which covers every write in every partition up to a closed epoch, then asks each partition the token names for the caller's writes above it, and answers from both. `result.watermark` replaces today's `snapshotSeq`. Without a token, the answer is the snapshot at the watermark alone.
+
+Over HTTP and MCP the token is a field: `POST /graphs/wiki/transactions` answers `{ txId, token }`, and `POST /graphs/wiki/query` takes `{ query, token? }` and answers a pruned `token`. A caller that drops the token gets the snapshot, which may not have its last writes yet.
+
+### What a reader sees
+
+| Read | Sees | Lag |
+| --- | --- | --- |
+| No token | The snapshot at the watermark: a prefix of the graph's order | 1–2 s, estimate |
+| With a token | That snapshot, plus the caller's own later writes on top | None for the caller's writes |
+
+A read with a token may show the caller's new write next to another caller's older state, a combination that never existed at one moment. Two callers who each wrote in the last second each see their own write and not the other's ("Two callers, each sees its own write" in the spec). Once the watermark passes both, every reader sees both, in key order.
+
+## Reference-level explanation
+
+### Partitions
+
+A partition is a Durable Object named `graph/<id>/partition/<n>`, `n < N`, placed in the graph's region. Its SQLite holds:
+
+- `log(epoch, counter, seq, session, batch)`: the recent writes, one row per commit. A commit holds every call that arrived while the previous commit was in flight (group commit), so a row carries one or more transactions in `batch`.
+- `tokens(token, key, payload_hash, expires_at)`: the client request tokens of the retry window.
+- `state(closed_epoch, floor)`: the last epoch the partition closed, and how far it has trimmed.
+
+**Append.** Parse, check the per-call limits, then: if the token is in `tokens`, answer its key, or 409 if the payload hash differs (rule `appendsAreIdempotent`). Otherwise stamp the next key, add the transaction to the pending commit, and answer when that commit is durable. The partition reads nothing but its own `tokens` and `state`.
+
+**Key.** `(ts, partition, offset)`, ordered in that order. `ts` is a hybrid logical clock: `(epoch, counter)`, where `epoch` is the partition's wall clock in 50 ms slots and `counter` orders writes inside one. A partition stamps `ts = max(last ts, (wall epoch, 0), after + 1)`, where `after` is the highest `ts` the caller has seen (its token): a write that follows what its caller read or wrote is ordered after it (rule `dependentWritesAfter`). The counter keeps a chain of dependent writes across partitions from running the epoch ahead of the clock. Writes no caller has related, in different partitions, are ordered by partition number: an arbitrary order, and any order of them is correct, since neither depends on the other.
+
+**Closing an epoch.** An epoch is closed once the partition's clock has passed it: the partition never stamps a `ts` in it again.
+
+**Handing off.** Once per flush interval (1 s), a partition stores `closed_epoch`, the last epoch it has closed, and then sends the epochs closed since the last hand-off to the index shards, each the part in its key range. From then on it never stamps a `ts` at or below `closed_epoch`, even when it restarts on a machine whose clock is behind (rule `closedEpochsStayClosed`): its stored `closed_epoch` and last stamped `ts` bound the next stamp from below. Storing it once per hand-off, not once per epoch, costs one row written a second per partition.
+
+**Trim.** When the watermark passes epoch e plus a grace period (60 s), the partition deletes `log` rows up to e and sets `floor`.
+
+**Tail reads.** For a token read, the partition returns the session's transactions above the reader's watermark, with its `floor`.
+
+### Index shards and R2
+
+An index shard is a Durable Object that owns a range of index keys, in one of two sort orders: `(field, entity, value, source, ts)` and `(field, value, entity, source, ts)`. These cover every scan the engine makes today. Each holds the closed epochs its partitions have sent, and once every partition has sent epoch e, it may include e in its next segment.
+
+**Flush.** Once per interval, a shard writes a segment: an immutable R2 object of the entries for the epochs it now has from every partition, sorted, with the `ts` and `key` of each. Segments are named by content and never rewritten. Compaction merges small segments into larger ones in the background, and deletes the merged ones after every reader that could hold a manifest naming them has finished (a separate spec).
+
+**Watermark.** The graph's manifest is one R2 object, `graph/<id>/manifest`, rewritten at most once a second, the most R2 allows per key. It names each shard's segments and the watermark: the highest epoch every index shard has written. A manifest is written only after the segments it names.
+
+### A query
+
+1. Read the manifest, from the isolate's memory or the Cache API, at most about one second old.
+2. For each clause, read the segments of the shards whose ranges it touches. Segments are immutable, so they are cached for good.
+3. If the request has a token, ask each partition it names for the session's writes above the watermark. If a partition's `floor` is above the watermark, start again from step 1 (rule `trimmedTailsRestartReads`).
+4. Merge entries in key order and resolve each tuple: it is active if its last write in key order asserts it. Evaluate the Datalog over the result. `getSchema` reads the same way.
+
+### The read-your-writes token
+
+An opaque string, `rw1.` and base64url of `{ session, after, partitions }`:
+
+- `session`: a random id, chosen by the `GraphClient` (or by the Worker for a token-less HTTP caller), and stored with each write;
+- `after`: the highest `ts` the session has seen, from its writes and the watermarks it has read at;
+- `partitions`: the partitions holding the session's writes above the last watermark it read.
+
+Every response returns the token merged with what that call learned, and drops the partitions the new watermark covers. It holds at most N partitions. The spec models it as the list of the caller's keys above the watermark, which comes to the same thing when a partition returns exactly the session's writes.
+
+### Retraction and limits
+
+A tuple is active when its last write in key order asserts it. That is what the conformance oracle computes today (`Model.commit`, [`tests/conformance/model.ts`](../../tests/conformance/model.ts)), except that the oracle refuses the inactive retraction (`canCommit`) where this design stores it. Projections follow the same rule. No write is checked against the graph's state, so the two per-entity 413 limits cannot be enforced when a write commits. The per-call limits (1,000 facts, 1,000,000 bytes) and the query budgets (`MAX_QUERY_TUPLES` and the response byte budgets) stay.
+
+### Failures
+
+| Failure | What happens |
+| --- | --- |
+| The answer to a write is lost | The caller retries with the same token, which reaches the same partition and gets the same key. Without a token, a retry is a new write, as today. |
+| A partition restarts | It recomputes its clock from `closed_epoch` and its last `ts`; nothing it acknowledged is lost. |
+| A partition is stuck | No epoch after its last closed one can be indexed, so the watermark stops for the whole graph. Reads still answer, staler; writes to other partitions and token reads still work. This is the design's main availability risk (Consequences). |
+| An index shard restarts | It resumes from the manifest and the epochs its partitions still hold: a partition keeps an epoch until the watermark passes it. |
+| A query races a trim | The partition's `floor` is above the query's watermark, and the query reads the manifest again. |
+
+### The spec
+
+[`specs/partitioned-writes.ts`](../../specs/partitioned-writes.ts) models two partitions, the indexer standing for the index shards, R2 and its manifest, the Worker's query path and the clients, with lost write answers and partition restarts, at most one fault per path. It checks six properties:
+
+- a query includes every write its caller had acknowledged (`readYourWrites`);
+- a query includes every write stamped at or below its watermark, even one stamped after it answered (`watermarksAreFinal`);
+- a write is ordered after its caller's earlier writes and reads (`writesFollowWhatTheirCallerSaw`);
+- no acknowledged write is lost (`noAcknowledgedWriteIsLost`);
+- a transaction is stored under one key however often it is retried (`storedOnce`);
+- every write and every query is answered (`callsAreAnswered`).
+
+All hold over the complete state space with one client (375,113 states, about 2 s), and with two clients on every path of up to 22 events with one fault, or 30 without. Each of the four rules is needed: without `dependentWritesAfter` a retraction sent to another partition is ordered before the assertion it follows (6 events); without `closedEpochsStayClosed` a restarted partition stamps an acknowledged write into an epoch already indexed, and the trim deletes it (11 events); without `appendsAreIdempotent` a retry is stored twice (5 events); without `trimmedTailsRestartReads` a query misses its caller's write (17 events).
+
+### Sizing
+
+At 100,000 calls/s and 200 partitions, each partition takes 500 calls/s, half the platform's soft limit and a quarter of what do-kit measured for one object. With about 5 facts per call (an assumption), that is 500,000 facts/s for the graph and 2,500 per partition. A call waits for one Worker-to-Durable-Object round trip in the region, at most one commit already in flight, and its own commit. Whether that is under 100 ms at p99 is the first thing slice 2 measures.
+
+### Cost, estimated
+
+At 100,000 calls/s sustained, 8.64 billion calls a day. `c` is the number of calls per commit; the spike measures it.
+
+| Item | Formula | c = 1 | c = 5 |
+| --- | --- | --- | --- |
+| Worker requests | calls × $0.30/M | $2,592 | $2,592 |
+| Worker CPU, 2 ms per call | | $346 | $346 |
+| Durable Object requests | calls / c × $0.15/M | $1,296 | $259 |
+| `log` rows written | 2 per commit (insert, trim) | $17,280 | $3,456 |
+| Partitions to index shards | 200 × 32 calls/s | $83 | $83 |
+| R2 segments and manifests | about 200 PUTs/s, compaction included | $78 | $78 |
+| Duration, 232 objects always active | | $32 | $32 |
+| **Per day** | | **about $21,700** | **about $6,850** |
+
+A call with a client request token costs two more rows (insert, expiry): about $17,280 a day more if every call carries one. R2 storage grows by about 8.6 TB a day at 100 bytes per index entry (an assumption), about $130 a month more for each day of writes.
+
+## Validation
+
+- **Spec first.** `specs/partitioned-writes.ts` is in `bun run specs:check` and CI. Specs to write before their code: resizing a graph's partitions, compaction against readers that hold an old manifest, and index shards merging epochs across a restart.
+- **The oracle.** The model in `tests/conformance/model.ts` changes in three ways: an inactive retraction is stored, a write's position comes from its key, and a read is checked against the model at its watermark plus the caller's session. The tests that expect 422 `inactive-fact-retraction` (`packages/poneglyph/tests/integrated-storage.test.ts:502`, `packages/poneglyph/tests/transaction-diagnostics.test.ts:7`) change with it. The focused tier gates each slice and the small tier the cutover.
+- **Measurements.** Raw data and the scripts that produce it are kept for every run (leo-code-bench). Every result is compared with a hosted baseline of today's `main` taken on the same harness in the same account.
+
+## Slices
+
+1. **Contract changes on today's storage.** Inactive retractions become no-ops (`shard.ts:680`), the 413 limits go, and the oracle follows. Gate: the small tier.
+2. **Spike: the append path** (`exp/partitioned-append`, throwaway resources in `lostera-individual-account`). Partitions with group commit, no index. Measure p50/p99 write latency and calls/s per partition up to saturation, then at 16, 64 and 200 partitions, and `c`, against today's hosted baseline. Gate: p99 under 100 ms at 500 calls/s per partition, or this RFD changes.
+3. **Watermark and index.** Closing, hand-off, index shards, segments and the manifest. Measure the watermark's lag at p50 and p99 at 16 and 200 partitions, and the cost per million writes.
+4. **Queries on segments.** The engine reads the index through the manifest, plus tokens, and the SDK, HTTP and MCP surfaces carry them. Measure query latency cold and cached against today's hosted reads. Gate: the small tier against the new oracle.
+5. **Cutover.** New namespaces, the corpus reloaded, and the ledger, owner roots, gates, coordinator, shards and routing deleted.
+6. **Resizing.** Spec, then growing a graph's partitions (the epoch scheme of Durability PR #129).
+
+Slice 1 can land on its own. Slices 2 to 4 are each a branch, landed when its gate passes.
+
+## Alternatives
+
+### RFD0007: do-kit shards under today's protocol
+
+It keeps graph-wide snapshots at "now" and every check against current state. Its ceiling is the graph's one `GraphCoordinatorDO`, which every write and query calls: a few hundred writes/s per graph at comfortable headroom, two orders of magnitude short of the target. Rejected for this target; it stays the better design if snapshots at "now" matter more than throughput.
+
+### One writer per graph
+
+One sequencer Durable Object orders every write (Datomic's transactor) and indexes flush to R2. Snapshots are simple and exact, but one object caps the graph at its own rate, about 1,000–2,500 commits/s, or 5,000–12,500 calls/s if each commit groups five calls. Rejected: 8 to 20 times short of the target.
+
+### Partition by entity
+
+Route each write to the partition of its entities, so each partition owns its entities. A write of entities in two partitions then needs both to commit together, which brings back two-phase commit and its rounds. Rejected: what makes this design fast is that a write has one partition, whatever it touches.
+
+### The index in Durable Object SQLite
+
+Index shards could keep the index in SQLite instead of R2. At 500,000 facts/s and two sort orders, that is about a million rows written a second, $86,400 a day, before trims. Rejected on cost; R2 bills a segment, not a row.
+
+### Commit to R2
+
+R2 allows one write per second to a key, and a PUT took about 130 ms p50 under load in r2facts. A write acknowledged on the Durable Object commit is already replicated; R2 gets it a second later. Rejected.
+
+### Do nothing
+
+Writes stay at their measured local p99 of about 1.1–1.3 s and a few hundred per second per graph at best.
+
+## Consequences
+
+- **Default reads are one to two seconds behind** (estimate: an epoch of 50 ms, a flush of up to 1 s, an R2 PUT, and a manifest cached for up to 1 s). Callers who need their writes must keep the token. MCP tools must return and accept it.
+- **One stuck partition stops the watermark.** Durability PR #129 saw partitions in two regions hang for 3 to 8 minutes. Reads keep answering from an older snapshot, and writes to other partitions and token reads keep working, but nothing newer becomes visible to default reads. Detecting a stuck partition and what to do about it is an open question; skipping it would break `watermarksAreFinal`.
+- **Writes are blind.** No write can be refused for what the graph holds, no write can be conditional, and the 422 and the per-entity 413s go.
+- **Cost scales with calls**, about $6,850 a day at 100,000 calls/s if commits group five calls, and three times that if they do not (estimates).
+- **Less code.** The ledger, owner roots, gates, reservations, the safe vector, read leases and routing go: most of the 5,800 lines in `packages/poneglyph/src/storage/`. A segment format, compaction and the index shards come in.
+- **Concurrent writes are ordered by key, not by arrival.** Two writes no caller related come in partition order when they share a clock tick.
+
+## Open questions
+
+### Before acceptance
+
+1. **Drop `MAX_ACTIVE_FACTS_PER_ENTITY` and `MAX_ENTITY_FIELDS`?** This design cannot check them when a write commits. (a) Drop them. (b) Enforce them in the index shards as a report, not a refusal. Recommended: (a).
+2. **How long is a client request token honoured?** Today seven days. Each tokened write costs two more rows, whatever the window, and the window decides storage (about 6 TB at seven days and 100,000 tokened calls/s). (a) Seven days. (b) 24 hours. (c) As long as partitions keep their tails (minutes), after which a retry is a new write. Recommended: (b).
+3. **What does a read with a token promise?** (a) The snapshot plus the caller's writes on top, as described. (b) Wait until the watermark covers the caller's writes, a true snapshot about a second later. (c) (a) by default, and (b) when asked. Recommended: (c).
+4. **RFD0007.** (a) Merge it marked "Superseded by RFD0008", to keep the analysis. (b) Drop its branch. Recommended: (a).
+
+### During implementation
+
+- Epoch length and flush interval: lag against cost.
+- Partitions per graph, placement in one region or several, and whether writes from far regions pay the round trip.
+- What to do with a stuck partition, and whether it can be fenced from outside.
+- Index shard count, key ranges, and the transport from partitions to shards (Durable Object calls or R2 objects read by range).
+- The segment format, compaction policy and caches.
+- Whether `DROP TABLE` bills one row written per row, so trims could drop tables instead of rows.
+- The bounds on clock skew, and the counter's width.
+
+### Out of scope
+
+- A change feed and live updates from closed epochs.
+- Conditional writes.
+- Transactions across graphs.
+
+## Prior art
+
+- **Calvin** (Thomson et al., 2012) orders transactions in 10 ms epochs before running them, so partitions agree on one order without two-phase commit. Here a write has no logic to run, so the order is all there is.
+- **Datomic** keeps a log and covering indexes as immutable segments in storage, read by peers that cache them. Its single transactor is the second alternative above.
+- **Hybrid logical clocks** (Kulkarni et al., 2014), as in CockroachDB, order causally related events across nodes without synchronized clocks.
+- **Watermarks** in Flink and Kafka Streams mark how far every input has advanced; one idle input stalls them, the risk this design shares.
+- **Table formats on object stores** (Delta Lake, Iceberg) publish a manifest after the immutable files it names.
+- **Durability PR #129** partitions a queue by hash, coalesces calls per partition and resizes through epochs, measured at 100,000 sends/s; its stalls after large resizes are a warning for slice 6.
+
+## References
+
+- [`specs/partitioned-writes.ts`](../../specs/partitioned-writes.ts): the protocol and its rules.
+- [RFD0004](RFD0004-expandable-cloudflare-sharding.md) and [RFD0005](RFD0005-write-path-experiment.md): today's storage, its measurements, and the transaction API.
+- RFD0007, branch `docs/rfd0007-do-kit`: the do-kit alternative and today's write rounds.
+- Durability [PR #129](https://github.com/avenceslau/durability/pull/129), stacked on #124: the partitioned queue.
+- Cloudflare: [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [limits](https://developers.cloudflare.com/durable-objects/platform/limits/), [R2 pricing](https://developers.cloudflare.com/r2/pricing/), [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/).
