@@ -17,7 +17,12 @@ bunx tsmodel lock             # after changing a spec or the code its steps name
 ```
 
 `write-publication` explores about 8.3 million states in full (about 25 s), which is why
-`tsmodel.config.ts` raises the state limit.
+`tsmodel.config.ts` raises the state and time limits. Checking its liveness property,
+`writesAreAnswered`, with one fault holds about 16 GB, more than a CI runner has; its safety and
+reachability properties hold about 4 GB. So CI runs `bun run specs:check`: every property
+exhaustively with one fault except `writesAreAnswered`, which it checks without faults. Run
+`bunx tsmodel check` on a machine with the memory to check it with one fault too. CI fails when
+any search stops at a limit, since tsmodel reports such results as "~" and exits 0.
 
 The TLA+/PlusCal models, TLAPS proofs and their results that came before these specs are in Git
 history at `f938848` (`specs/`); see RFD0004.

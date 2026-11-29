@@ -58,7 +58,7 @@ jobs:
         # tsmodel exits 0 when a search stops at a limit, with "~" results that are not proofs.
         run: |
           set -o pipefail
-          bunx tsmodel check | tee tsmodel-check.txt
+          bun run specs:check | tee tsmodel-check.txt
           if grep -q "stopped at the" tsmodel-check.txt; then
             echo "a spec stopped at a limit before exploring everything" >&2
             exit 1
