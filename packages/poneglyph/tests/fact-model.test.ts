@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseFactBatch, parseFactDrafts } from "../src/domain/fact.js";
+import { parseFactDrafts } from "../src/domain/fact.js";
 import { parseFactValue } from "../src/domain/fact-value.js";
 import { parseTransactionId, parseUri } from "../src/domain/identifiers.js";
 
@@ -70,25 +70,6 @@ describe("strict fact and identifier parsing", () => {
     expect(parseUri("not-a-uri").ok).toBe(false);
     expect(parseUri(`wiki:${"x".repeat(2_045)}`).ok).toBe(false);
     expect(parseTransactionId(`poneglyph:tx:${"x".repeat(256)}`).ok).toBe(false);
-  });
-
-  it("parses non-empty batches as an all-or-nothing input value", () => {
-    const batch = value(parseFactBatch({
-      txId: "poneglyph:tx:7",
-      facts: [{
-        source: "agent:wiki-import",
-        entity: "wiki:crew:straw-hats",
-        field: "wiki:crew:name",
-        value: { type: "text", value: "Straw Hat Pirates" },
-        retraction: false,
-      }],
-    }));
-
-    expect(batch.txId).toBe("poneglyph:tx:7");
-    expect(batch.facts).toHaveLength(1);
-    expect(Object.isFrozen(batch.facts)).toBe(true);
-    expect(parseFactBatch({ txId: "poneglyph:tx:8", facts: [] }).ok).toBe(false);
-    expect(parseFactBatch({ txId: "relative", facts: [{}] }).ok).toBe(false);
   });
 
   it("parses a transaction's facts, where a missing retraction asserts", () => {

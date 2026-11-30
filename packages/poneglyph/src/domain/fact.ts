@@ -1,4 +1,4 @@
-import { parseTransactionId, parseUri, type TransactionId, type Uri } from "./identifiers.js";
+import { parseUri, type Uri } from "./identifiers.js";
 import { parseFactValue, type FactValue } from "./fact-value.js";
 import { isRecord, parsed, rejected, type ParseResult } from "./result.js";
 
@@ -11,11 +11,6 @@ export type FactDraft = Readonly<{
 }>;
 
 export type NonEmptyReadonlyArray<T> = readonly [T, ...T[]];
-
-export type FactBatch = Readonly<{
-  txId: TransactionId;
-  facts: NonEmptyReadonlyArray<FactDraft>;
-}>;
 
 export function parseFactDraft(input: unknown, path = "fact"): ParseResult<FactDraft> {
   if (!isRecord(input)) return rejected(path, "expected a fact object");
@@ -52,25 +47,4 @@ export function parseFactDrafts(input: unknown, path = "facts"): ParseResult<Non
     facts.push(fact.value);
   }
   return parsed(Object.freeze(facts) as NonEmptyReadonlyArray<FactDraft>);
-}
-
-export function parseFactBatch(input: unknown, path = "batch"): ParseResult<FactBatch> {
-  if (!isRecord(input)) return rejected(path, "expected a fact batch object");
-  const txId = parseTransactionId(input["txId"], `${path}.txId`);
-  if (!txId.ok) return txId;
-  if (!Array.isArray(input["facts"]) || input["facts"].length === 0) {
-    return rejected(`${path}.facts`, "expected a non-empty array of facts");
-  }
-
-  const facts: FactDraft[] = [];
-  for (const [index, inputFact] of input["facts"].entries()) {
-    const fact = parseFactDraft(inputFact, `${path}.facts[${index}]`);
-    if (!fact.ok) return fact;
-    facts.push(fact.value);
-  }
-
-  return parsed(Object.freeze({
-    txId: txId.value,
-    facts: Object.freeze(facts) as NonEmptyReadonlyArray<FactDraft>,
-  }));
 }
