@@ -19,9 +19,10 @@ const COMPATIBILITY_DATE = "2026-10-06";
 const LOCATION_HINT = "weur";
 /** The account's Access team domain, and the AUD of the Access application. Neither is secret. */
 const ACCESS_TEAM_DOMAIN = "cf-lostera-individual-account.cloudflareaccess.com";
-const ACCESS_AUD = process.env.PONEGLYPH_ACCESS_AUD ?? "";
-/** Client ids of the Access service tokens let in (the benchmark harness). Not secrets. */
-const ACCESS_SERVICE_CLIENTS = process.env.PONEGLYPH_ACCESS_CLIENTS ?? "";
+/** The "poneglyph-partitioned (exp/partitioned-writes)" Access application, on both hostnames. */
+const ACCESS_AUD = "c1e0e672a20c4b51b62998bc535a2715d53ae6ec75048c80de4b4fca014439fe";
+/** Client ids of the Access service tokens let in: "poneglyph-partitioned-bench", the harness's. Not secrets. */
+const ACCESS_SERVICE_CLIENTS = "44e284b7fffb31d9d9242401697a989c.access";
 const ACCESS_PEOPLE = "lostera@cloudflare.com";
 
 const commit = (() => {
