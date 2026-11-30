@@ -1,0 +1,26 @@
+{
+  "name": "@poneglyph/example-quickstart",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "deploy": "cf deploy",
+    "build": "cf workers types && cf build",
+    "typecheck": "cf workers types && tsc --noEmit",
+    "test": "bun run --cwd ../.. vitest run --config vitest.config.ts --project=node examples/quickstart/test",
+    "check": "bun run typecheck && bun run test",
+    "smoke": "node --import tsx scripts/smoke.ts"
+  },
+  "dependencies": {
+    "@leostera/poneglyph": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-beta.sha-91c870c02",
+    "@types/node": "25.6.0",
+    "cf": "1.0.0-beta.14",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vite": "8.3.4"
+  }
+}

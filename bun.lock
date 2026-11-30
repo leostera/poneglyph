@@ -16,47 +16,40 @@
         "vitest": "4.1.7",
       },
     },
-    "examples/client-quickstart": {
-      "name": "@poneglyph/example-client-quickstart",
+    "examples/quickstart": {
+      "name": "@poneglyph/example-quickstart",
       "dependencies": {
         "@leostera/poneglyph": "workspace:*",
       },
       "devDependencies": {
+        "@cloudflare/vite-plugin": "2.0.0-beta.sha-91c870c02",
         "@types/node": "25.6.0",
-        "esbuild": "0.28.2",
+        "cf": "1.0.0-beta.14",
         "tsx": "4.23.15",
         "typescript": "5.9.3",
+        "vite": "8.3.4",
       },
     },
-    "examples/deployed-smoke": {
-      "name": "@poneglyph/example-deployed-smoke",
+    "examples/shared-todo": {
+      "name": "@poneglyph/example-shared-todo",
       "dependencies": {
         "@leostera/poneglyph": "workspace:*",
-      },
-      "devDependencies": {
-        "@types/node": "25.6.0",
-        "esbuild": "0.28.2",
-        "tsx": "4.23.15",
-        "typescript": "5.9.3",
-      },
-    },
-    "examples/deployed-todo-smoke": {
-      "name": "@poneglyph/example-deployed-todo-smoke",
-      "dependencies": {
         "ws": "8.21.0",
       },
       "devDependencies": {
+        "@cloudflare/vite-plugin": "2.0.0-beta.sha-91c870c02",
         "@types/node": "25.6.0",
-        "esbuild": "0.28.2",
+        "cf": "1.0.0-beta.14",
         "tsx": "4.23.15",
         "typescript": "5.9.3",
+        "vite": "8.3.4",
       },
     },
     "packages/poneglyph": {
       "name": "@leostera/poneglyph",
       "version": "0.1.0",
       "bin": {
-        "poneglyph": "./dist/bin.js",
+        "poneglyph": "dist/bin.js",
       },
       "devDependencies": {
         "@cloudflare/vite-plugin": "2.0.0-beta.sha-91c870c02",
@@ -383,11 +376,9 @@
 
     "@phosphor-icons/react": ["@phosphor-icons/react@2.1.10", "", { "peerDependencies": { "react": ">= 16.8", "react-dom": ">= 16.8" } }, "sha512-vt8Tvq8GLjheAZZYa+YG/pW7HDbov8El/MANW8pOAz4eGxrwhnbfrQZq0Cp4q8zBEu8NIhHdnr+r8thnfRSNYA=="],
 
-    "@poneglyph/example-client-quickstart": ["@poneglyph/example-client-quickstart@workspace:examples/client-quickstart"],
+    "@poneglyph/example-quickstart": ["@poneglyph/example-quickstart@workspace:examples/quickstart"],
 
-    "@poneglyph/example-deployed-smoke": ["@poneglyph/example-deployed-smoke@workspace:examples/deployed-smoke"],
-
-    "@poneglyph/example-deployed-todo-smoke": ["@poneglyph/example-deployed-todo-smoke@workspace:examples/deployed-todo-smoke"],
+    "@poneglyph/example-shared-todo": ["@poneglyph/example-shared-todo@workspace:examples/shared-todo"],
 
     "@poneglyph/site-www": ["@poneglyph/site-www@workspace:sites/poneglyph.dev"],
 

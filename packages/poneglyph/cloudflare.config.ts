@@ -1,34 +1,33 @@
 import { bindings, defineConfig, exports } from "cf/config";
-import * as entrypoint from "./src/worker.ts" with { type: "cf-worker" };
+import * as entrypoint from "./src/server/index.ts" with { type: "cf-worker" };
 
-const workerName = "poneglyph-scaleout-validation-20261011";
-const domain = "poneglyph-scaleout-20261011.poneglyph.leostera.dev";
-const compatibilityDate = "2026-10-06";
+// The instance Worker, as poneglyph() in src/cloudflare.ts configures it. `bun run build` checks
+// that it builds, and `cf workers types` gives the package's Workers code its runtime types. It is
+// written out rather than calling poneglyph(): cf loads this file with Node's TypeScript support,
+// which does not map the source's ".js" import specifiers to ".ts" files. Nothing deploys it from
+// this repository: an instance deploys from the project `poneglyph create` makes.
+const name = "poneglyph";
 
 export default defineConfig({
   worker: {
-    name: workerName,
-    compatibilityDate,
+    name,
     entrypoint,
+    compatibilityDate: "2026-10-13",
+    compatibilityFlags: ["nodejs_compat"],
     workersDev: false,
     previewUrls: false,
-    domains: [domain],
-    // A query reads segments from R2 and the caller's writes from partitions: one subrequest each.
     limits: { cpuMs: 30_000, subrequests: 100_000 },
-    observability: { enabled: true },
     env: {
-      PARTITIONS: bindings.durableObject({ worker: workerName, exportName: "PartitionDO" }),
-      SHARDS: bindings.durableObject({ worker: workerName, exportName: "IndexShardDO" }),
-      ROOTS: bindings.durableObject({ worker: workerName, exportName: "GraphRootDO" }),
-      INDEX: bindings.r2({ name: `${workerName}-index` }),
-      CACHE_ORIGIN: bindings.text(`https://${domain}`),
-      TODO_HUBS: bindings.durableObject({ worker: workerName, exportName: "TodoHubDO" }),
+      PARTITIONS: bindings.durableObject({ worker: name, exportName: "PartitionDO" }),
+      SHARDS: bindings.durableObject({ worker: name, exportName: "IndexShardDO" }),
+      ROOTS: bindings.durableObject({ worker: name, exportName: "GraphRootDO" }),
+      INDEX: bindings.r2({ name: `${name}-index` }),
+      GRAPH_GRANTS: bindings.json({}),
     },
     exports: {
       PartitionDO: exports.durableObject({ storage: "sqlite" }),
       IndexShardDO: exports.durableObject({ storage: "sqlite" }),
       GraphRootDO: exports.durableObject({ storage: "sqlite" }),
-      TodoHubDO: exports.durableObject({ storage: "sqlite" }),
     },
   },
 });

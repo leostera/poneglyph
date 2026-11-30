@@ -59,7 +59,6 @@
     }
   },
   "scripts": {
-    "dev": "cf dev",
     "typecheck": "tsc --noEmit",
     "build:package": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
     "prepack": "bun run build:package",
@@ -67,7 +66,6 @@
     "test": "bun run --cwd ../.. vitest run --config vitest.config.ts --project=worker packages/poneglyph/tests",
     "check": "bun run workers:types && bun run typecheck && bun run test",
     "build": "bun run workers:types && bun run typecheck && cf build",
-    "deploy": "bun run workers:types && bun run typecheck && cf deploy",
     "workers:types": "cf workers types"
   },
   "devDependencies": {

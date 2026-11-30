@@ -5,7 +5,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   plugins: [
     cloudflareTest({
-      main: "./src/worker.ts",
+      main: "./tests/worker.ts",
       miniflare: {
         compatibilityDate: "2026-10-06",
         bindings: {
@@ -15,13 +15,11 @@ export default defineConfig({
           // Tests fire the index check themselves (runDurableObjectAlarm), so none fires after a test has ended.
           INDEX_CHECK_MS: "600000",
           CACHE_ORIGIN: "https://poneglyph.test",
-          TODO_SHARED_PASSPHRASE: "test-only-shared-passphrase",
         },
         durableObjects: {
           PARTITIONS: { className: "PartitionDO", useSQLite: true },
           SHARDS: { className: "IndexShardDO", useSQLite: true },
           ROOTS: { className: "GraphRootDO", useSQLite: true },
-          TODO_HUBS: { className: "TodoHubDO", useSQLite: true },
         },
         r2Buckets: ["INDEX"],
       },
