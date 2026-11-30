@@ -397,11 +397,11 @@ async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progres
   const unknown = results.reduce((n, r) => n + r.unknown, 0);
   const needs = Math.max(0, ...results.map((r) => epochOf(r.maxAckedTs)));
   const verifyStarted = Date.now();
-  let root = await at("root status", api.root(graphId));
+  let root = await retried("root status", () => api.root(graphId));
   while (config.rate > 0 && root.ok && root.value.watermark < needs && Date.now() - verifyStarted < 180_000) {
     await send({ kind: "verifying", watermark: root.value.watermark, needs });
     await sleep(2_000);
-    root = await at("root status", api.root(graphId));
+    root = await retried("root status", () => api.root(graphId));
   }
   const indexedFacts = root.ok ? root.value.indexed.facts : null;
   const verification = config.graph !== null ? null : {
@@ -414,7 +414,7 @@ async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progres
   };
 
   const summary = summarize(config, results);
-  const status = await at("graph status", api.status(graphId));
+  const status = await retried("graph status", () => api.status(graphId));
   const partitions = status.ok ? status.value.partitions : [];
   const commits = partitions.reduce((n, p) => n + p.commits, 0);
   const txs = partitions.reduce((n, p) => n + p.txs, 0);
@@ -507,6 +507,18 @@ function summarizeFlushes(flushes: readonly Flush[], startAt: number, endAt: num
   const staleness = during.map((f) => f.stalenessMs).sort((a, b) => a - b);
   const at = (p: number) => (staleness.length === 0 ? null : staleness[Math.min(staleness.length - 1, Math.floor(p * staleness.length))]!);
   return { flushes: during.length, facts: during.reduce((n, f) => n + f.facts, 0), shardStalenessMs: { p50: at(0.5), p99: at(0.99), max: staleness.at(-1) ?? null } };
+}
+
+/** Status calls right after a heavy point can fail while partitions drain: try a few times before giving up. */
+async function retried<T>(stage: string, call: () => Promise<ApiResult<T>>): Promise<ApiResult<T>> {
+  let last: ApiResult<T> | null = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    last = await call().catch((error: unknown) => ({ ok: false as const, status: 0, error: String(error), retryable: true }));
+    if (last.ok) return last;
+    await sleep(1_000 * 2 ** Math.min(attempt, 3));
+  }
+  console.error(JSON.stringify({ event: "bench.status_failed", stage, error: last && !last.ok ? last.error : null }));
+  return last!;
 }
 
 /** Names the step a failure came from: the runtime's "internal error" says nothing else. */
