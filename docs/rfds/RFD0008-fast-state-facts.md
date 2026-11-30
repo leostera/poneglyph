@@ -6,7 +6,7 @@ Accepted (2026-11-30), as Poneglyph's storage architecture, by a hard cutover: t
 
 ## Summary
 
-Make a write one Durable Object commit. A graph gets a fixed set of **partitions**, each a Durable Object holding a short log. The Worker hashes a write to one partition, which stamps it with a **key** (epoch, partition, offset), stores the whole transaction in one SQLite commit, and answers. Nothing else is on the write path: no ledger, owner roots, entity reservations, publication gates or two-phase commit, because a write no longer reads the graph. Retracting an inactive fact does nothing (decided 2026-11-29), and the two per-entity limits go (decided the same day), so no write depends on another and the order of independent writes does not matter. Keys give every write in the graph one order. Partitions close an **epoch** every 50 ms. Once every partition has closed epoch e, **index shards** merge e into immutable sorted segments in R2 and move the graph's **watermark** to e. A default query reads R2 at the watermark: a consistent snapshot one to two seconds old (estimate). A query with the caller's **read-your-writes token**, which the SDK carries and HTTP and MCP callers pass back, also reads the caller's newer writes from their partitions. At 200 partitions of 500 calls/s each this is 100,000 calls/s per graph, with one Durable Object call per write against about 16 rounds today. Recommended: accept, then build in six slices, starting with the contract changes on today's storage and a measured spike of the append path.
+Make a write one Durable Object commit. A graph gets a fixed set of **partitions**, each a Durable Object holding a short log. The Worker hashes a write to one partition, which stamps it with a **key** (epoch, partition, offset), stores the whole transaction in one SQLite commit, and answers. Nothing else is on the write path: no ledger, owner roots, entity reservations, publication gates or two-phase commit, because a write no longer reads the graph. Retracting an inactive fact does nothing (decided 2026-11-29), and the two per-entity limits go (decided the same day), so no write depends on another and the order of independent writes does not matter. Keys give every write in the graph one order. Partitions close an **epoch** every 50 ms. Once every partition has closed epoch e, **index shards** merge e into immutable sorted segments in R2 and move the graph's **watermark** to e. A default query reads R2 at the watermark: a consistent snapshot two to three seconds old under write load (measured on the prototype). A query with the caller's **read-your-writes token**, which the SDK carries and HTTP and MCP callers pass back, also reads the caller's newer writes from their partitions. At 200 partitions of 500 calls/s each this is 100,000 calls/s per graph, with one Durable Object call per write against about 16 rounds today. Recommended: accept, then build in six slices, starting with the contract changes on today's storage and a measured spike of the append path.
 
 ## Context
 
@@ -20,12 +20,16 @@ Make a write one Durable Object commit. A graph gets a fixed set of **partitions
 6. The target is about 100,000 writes (`transact` calls; earlier RFDs call it `stateFacts`) per second per graph.
 7. Spikes may deploy throwaway Workers and R2 buckets, to the `lostera-individual-account` Cloudflare account (`776b37f0f2474156eb01cf93c764b2e9`) only.
 
-### Decided at acceptance (2026-11-30)
+### Decided at adoption (2026-11-30)
 
-8. A read with a token returns the snapshot at the watermark plus the caller's newer writes (`consistency: "own-writes"`, the default); `consistency: "snapshot"` waits until the watermark covers them ([question 1](#before-acceptance), option c).
-9. RFD0007 is kept, marked superseded ([question 2](#before-acceptance), option a).
-10. The cutover is a hard cutover: no migration of today's data, no compatibility layer, and the public API changes where this design changes what it promises (`snapshotSeq` becomes `watermark`, receipts and queries carry read tokens).
-11. A token lives in the log row of the commit that stores its transaction, and in a map in the partition's memory rebuilt from those rows, for a window of 5 minutes past the watermark.
+8. This design is Poneglyph's storage, starting from the prototype's code.
+9. By a hard cutover: today's storage is deleted, no data is migrated, there is no compatibility layer, and the public API changes where this design changes what it promises (`snapshotSeq` becomes `watermark`; receipts and queries carry read tokens).
+
+### Taken with the prototype, not ruled on separately
+
+- A read with a token returns the snapshot at the watermark plus the caller's newer writes (`consistency: "own-writes"`, the default); `consistency: "snapshot"` waits until the watermark covers them ([question 1](#before-acceptance), option c).
+- RFD0007 is kept, marked superseded ([question 2](#before-acceptance), option a).
+- A token lives in the log row of the commit that stores its transaction, and in a map in the partition's memory rebuilt from those rows. It is honoured while the row is kept: at least 5 minutes, and until the index has the row (decision 4 asked for a few minutes).
 
 ### What a write does today
 
@@ -205,11 +209,12 @@ Measured on the prototype (`exp/partitioned-writes`) in `lostera-individual-acco
 
 | | Measured |
 | --- | --- |
-| One partition, write p99 under 100 ms | up to 100 to 1,500 calls/s, by data center and isolate placement (four runs) |
+| One partition, the highest rate with write p99 under 100 ms | from under 100 calls/s (the partition in AMS, its drivers in LHR) to 1,500 calls/s, by run (four runs) |
 | 16 partitions × 500 calls/s | 8,000 calls/s, write p99 91 ms, 4.6 calls a commit |
 | 64 × 500 | 32,000 calls/s, write p99 92 to 128 ms (the higher with 231 ms of driver lag) |
-| 200 × 500, 400 × 250 | about 99,000 calls/s; partitions' own service time p99 51 to 116 ms; client p99 1.3 to 1.7 s, from the load generator |
-| Index lag (watermark behind writes) | p50 0.3 to 1.5 s, p99 0.5 to 5.7 s |
+| 200 × 500, 400 × 250 | 99,100 and 97,600 calls/s served; partitions' own service time p99 116 and 51 ms; client p99 1.3 and 1.7 s, with drivers 284 and 464 ms late and shedding: past what the load generator can drive |
+| The graph's watermark behind the clock, which is what a default read sees (sampled every 2 s) | with writes, a point's median 2.0 to 3.2 s and its worst sample 2.7 to 8.5 s (5.7 and 13.1 s at 100 facts a call on 8 shards); without writes, median 1.3 to 1.8 s |
+| An index shard's own watermark behind the clock | with writes, p50 0.3 to 2.0 s and p99 0.5 to 5.7 s a point |
 | Read-your-writes | about 30,000 read-backs, 0 misses |
 | One Piece corpus, 1,566,181 facts, 16 partitions, 16 shards | loaded in 47 s (33,000 facts/s), indexed 4.8 s after the last call |
 | Its 1,612 queries with known answers | 250 to 8,000 queries/s at p99 121 to 169 ms, 0 errors; 2,575,454 answers checked under load, 0 wrong |
@@ -219,12 +224,10 @@ What the prototype changed in this design:
 
 - **Index shards and a root**, not one indexer: one indexer stopped at about 35,500 transactions/s. Shards own field buckets (bucket = hash(field) mod 64, shard = bucket mod shards); the graph's watermark is the lowest shard's; the root writes the manifest at most once a second.
 - **Bounds in bytes and facts, never in transactions.** A handoff covers whole epochs, at least one, up to a budget of facts read and of bytes handed over (8 MB a flush); merges are bounded in segment bytes (16 MB) and run after a flush, one at a time in an isolate; caches are bounded in bytes. Each bound replaced one that let an object pass its 128 MB and be reset.
-- **Segments with Bloom filters, compacted by size ratio.** Without them a point lookup read a block in each of a bucket's 12 to 24 segments, joins in up to 745, and 6% of queries at 250 queries/s took over 10 s.
+- **Segments with Bloom filters, compacted by size ratio.** Without them a point lookup read a block in each of a bucket's 12 to 24 segments, joins and scans in 145 to 745, and 6% of queries at 250 queries/s took over 10 s.
 - **Segments are read through the data center's cache** before R2: steady-state R2 reads fell to about 0 a query.
 - **Partitions keep the index running.** A partition holding rows the index has not reached starts the shards every 30 s: a shard that failed and used up its alarm's retries otherwise stayed stopped until the next write.
-- **Sizing:** plan on 250 calls/s a partition, not 500: one partition's capacity depended on where it ran.
-
-Still open from the prototype: a hot field's index lives on one shard (one shard caught up at about 10,000 facts/s); index shards share isolates with partitions, so a merge can stall writes; segments take 480 to 740 bytes a fact; and a stuck partition stops the watermark.
+Still open from the prototype: a hot field's index lives on one shard (one shard caught up at about 10,000 facts/s); index shards share isolates with partitions, so a merge can stall writes; segments take 480 to 740 bytes a fact; a stuck partition stops the watermark; and sizing, where the proposal (not decided) is to plan on 250 calls/s a partition rather than 500, since one partition's capacity depended on where it ran.
 
 ## Validation
 
@@ -273,7 +276,7 @@ Writes stay at their measured local p99 of about 1.1–1.3 s and a few hundred p
 
 ## Consequences
 
-- **Default reads are one to two seconds behind** (estimate: an epoch of 50 ms, a flush of up to 1 s, an R2 PUT, and a manifest cached for up to 1 s). Callers who need their writes must keep the token. MCP tools must return and accept it.
+- **Default reads are two to three seconds behind under write load** (measured: a point's median 2.0 to 3.2 s, its worst sample up to 8.5 s; 1.3 to 1.8 s without writes). The parts: an epoch of 50 ms, a flush of up to 1 s, an R2 PUT, the root's manifest at most once a second, and a manifest cached for up to 500 ms. Callers who need their writes must keep the token. MCP tools must return and accept it.
 - **One stuck partition stops the watermark.** Durability PR #129 saw partitions in two regions hang for 3 to 8 minutes. Reads keep answering from an older snapshot, and writes to other partitions and token reads keep working, but nothing newer becomes visible to default reads. Detecting a stuck partition and what to do about it is an open question; skipping it would break `watermarksAreFinal`.
 - **Writes are blind.** No write can be refused for what the graph holds, no write can be conditional, and the 422 and the per-entity 413s go.
 - **Cost scales with calls**, about $6,850 a day at 100,000 calls/s if commits group five calls, and three times that if they do not (estimates).
@@ -284,10 +287,10 @@ Writes stay at their measured local p99 of about 1.1–1.3 s and a few hundred p
 
 ### Before acceptance
 
-Both answered at acceptance (decisions 8 and 9).
+Both taken with the prototype (above), not ruled on separately.
 
-1. **What does a read with a token promise?** (a) The snapshot plus the caller's writes on top, as described. (b) Wait until the watermark covers the caller's writes, a true snapshot about a second later. (c) (a) by default, and (b) when asked. Decided: (c).
-2. **RFD0007.** (a) Merge it marked "Superseded by RFD0008", to keep the analysis. (b) Drop its branch. Decided: (a).
+1. **What does a read with a token promise?** (a) The snapshot plus the caller's writes on top, as described. (b) Wait until the watermark covers the caller's writes, a true snapshot about a second later. (c) (a) by default, and (b) when asked. Taken: (c).
+2. **RFD0007.** (a) Merge it marked "Superseded by RFD0008", to keep the analysis. (b) Drop its branch. Taken: (a).
 
 ### During implementation
 
