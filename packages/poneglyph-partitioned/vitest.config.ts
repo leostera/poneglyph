@@ -20,7 +20,8 @@ export default defineConfig({
         },
         durableObjects: {
           PARTITIONS: { className: "PartitionDO", useSQLite: true },
-          INDEXERS: { className: "IndexerDO", useSQLite: true },
+          SHARDS: { className: "IndexShardDO", useSQLite: true },
+          ROOTS: { className: "GraphRootDO", useSQLite: true },
         },
         r2Buckets: ["INDEX"],
       },

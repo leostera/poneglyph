@@ -9,8 +9,8 @@
     "test": "vitest run --config vitest.config.ts",
     "deploy:api": "bun run typecheck && cf deploy --profile lostera",
     "deploy:bench": "bun run typecheck && cf deploy --profile lostera --mode bench",
-    "bench": "bun bench/run.ts",
-    "smoke": "bun bench/smoke.ts"
+    "bench": "bun --use-system-ca bench/run.ts",
+    "smoke": "bun --use-system-ca bench/smoke.ts"
   },
   "dependencies": {
     "jose": "6.2.13"

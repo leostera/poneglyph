@@ -4,18 +4,19 @@
 //        → { txId, key, replayed, readToken }
 //   POST /v1/graphs/:id/query         { query, readToken?, consistency?: "own-writes" | "snapshot" }
 //        → { rows, watermark, snapshotSeq, consistency, readToken, metrics }
-//   GET  /v1/graphs/:id/status        → the indexer's watermark and flushes, and every partition's counters
+//   GET  /v1/graphs/:id/status        → the root's watermark, each index shard's flushes, and every partition's counters
 //
 // Callers pass the readToken of their last answer to read their own writes. The load generator
 // reaches the same operations through the PoneglyphApi entrypoint, which has no route.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { accessConfig, authenticate, isCrossSiteWrite, isRefusal, refusal } from "./access.ts";
-import { ApiError, indexerStatus, query, status, transact, type QueryAnswer, type QueryBody, type TransactBody, type TransactReceipt } from "./api.ts";
+import { ApiError, query, rootStatus, status, transact, type QueryAnswer, type QueryBody, type TransactBody, type TransactReceipt } from "./api.ts";
 import type { Env } from "./env.ts";
 
 export { PartitionDO } from "./partition.ts";
-export { IndexerDO } from "./indexer.ts";
+export { IndexShardDO } from "./shard.ts";
+export { GraphRootDO } from "./root.ts";
 
 const MAX_BODY_BYTES = 1_100_000;
 
@@ -35,8 +36,8 @@ export class PoneglyphApi extends WorkerEntrypoint<Env> {
     return asResult(() => status(this.env, graph));
   }
 
-  async indexer(graph: string) {
-    return asResult(() => indexerStatus(this.env, graph));
+  async root(graph: string) {
+    return asResult(() => rootStatus(this.env, graph));
   }
 
   async version(): Promise<Readonly<{ id: string; tag: string; commit: string }>> {

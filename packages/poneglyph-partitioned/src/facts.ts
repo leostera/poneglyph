@@ -82,7 +82,7 @@ export function bucketOf(field: string, buckets: number): number {
   return hash32(field) % buckets;
 }
 
-/** The evaluator's view of a set of active facts. */
+/** The evaluator's view of a set of active facts, all in memory: the oracle the index is tested against. */
 export class ActiveFacts implements FactSource {
   private readonly byField = new Map<string, { entity: DatalogValue; values: readonly DatalogValue[] }[]>();
 

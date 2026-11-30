@@ -1,10 +1,12 @@
 import type { AccessEnv } from "./access.ts";
-import type { IndexerDO } from "./indexer.ts";
 import type { PartitionDO } from "./partition.ts";
+import type { GraphRootDO } from "./root.ts";
+import type { IndexShardDO } from "./shard.ts";
 
 export interface Env extends AccessEnv {
   PARTITIONS: DurableObjectNamespace<PartitionDO>;
-  INDEXERS: DurableObjectNamespace<IndexerDO>;
+  SHARDS: DurableObjectNamespace<IndexShardDO>;
+  ROOTS: DurableObjectNamespace<GraphRootDO>;
   INDEX: R2Bucket;
   VERSION: WorkerVersionMetadata;
   GIT_COMMIT: string;
@@ -20,6 +22,7 @@ export type Settings = Readonly<{ locationHint: DurableObjectLocationHint; token
 
 const HINTS = new Set(["wnam", "enam", "sam", "weur", "eeur", "apac", "oc", "afr", "me"]);
 const MAX_PARTITIONS = 512;
+const MAX_SHARDS = 32;
 
 export function settings(env: Env): Settings {
   const tokenWindowMs = Number(env.TOKEN_WINDOW_MS);
@@ -30,24 +33,36 @@ export function settings(env: Env): Settings {
   return { locationHint: env.LOCATION_HINT as DurableObjectLocationHint, tokenWindowMs, defaultPartitions };
 }
 
+export type Layout = Readonly<{ partitions: number; shards: number }>;
+
 /**
- * A graph's partition count. The prototype has no resizing (RFD0008 slice 6), so the count is part
- * of the graph's id: `bench-1-p64` has 64 partitions, any other id has DEFAULT_PARTITIONS.
+ * A graph's partitions and index shards. The prototype has no resizing (RFD0008 slice 6), so both
+ * are part of the graph's id: `bench-1-p64` has 64 partitions and the default shards for them,
+ * `bench-1-p64-s4` has 4 shards, and any other id has DEFAULT_PARTITIONS.
  */
+export function layoutOf(env: Env, graph: string): Layout {
+  const match = /-p(\d{1,3})(?:-s(\d{1,2}))?$/.exec(graph);
+  const partitions = match === null ? settings(env).defaultPartitions : Number(match[1]);
+  if (partitions < 1 || partitions > MAX_PARTITIONS) throw new RangeError(`a graph has 1 to ${MAX_PARTITIONS} partitions`);
+  const shards = match?.[2] === undefined ? Math.ceil(partitions / 25) : Number(match[2]);
+  if (shards < 1 || shards > MAX_SHARDS) throw new RangeError(`a graph has 1 to ${MAX_SHARDS} index shards`);
+  return { partitions, shards };
+}
+
 export function partitionsOf(env: Env, graph: string): number {
-  const match = /-p(\d{1,3})$/.exec(graph);
-  if (match === null) return settings(env).defaultPartitions;
-  const n = Number(match[1]);
-  if (n < 1 || n > MAX_PARTITIONS) throw new RangeError(`a graph has 1 to ${MAX_PARTITIONS} partitions`);
-  return n;
+  return layoutOf(env, graph).partitions;
 }
 
 export function partitionStub(env: Env, graph: string, partition: number) {
   return env.PARTITIONS.get(env.PARTITIONS.idFromName(`${graph}/partition/${partition}`), { locationHint: settings(env).locationHint });
 }
 
-export function indexerStub(env: Env, graph: string) {
-  return env.INDEXERS.get(env.INDEXERS.idFromName(`${graph}/indexer`), { locationHint: settings(env).locationHint });
+export function shardStub(env: Env, graph: string, shard: number) {
+  return env.SHARDS.get(env.SHARDS.idFromName(`${graph}/shard/${shard}`), { locationHint: settings(env).locationHint });
+}
+
+export function rootStub(env: Env, graph: string) {
+  return env.ROOTS.get(env.ROOTS.idFromName(`${graph}/root`), { locationHint: settings(env).locationHint });
 }
 
 export function manifestKey(graph: string): string {

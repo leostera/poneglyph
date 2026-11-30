@@ -30,8 +30,8 @@ async function waitForWatermark(graph: string, epoch: number, timeoutMs = 15_000
   const started = Date.now();
   for (;;) {
     const s = await status(testEnv, graph);
-    if (s.indexer.watermark >= epoch) return s;
-    if (Date.now() - started > timeoutMs) throw new Error(`watermark ${s.indexer.watermark} did not reach ${epoch}`);
+    if (s.root.watermark >= epoch) return s;
+    if (Date.now() - started > timeoutMs) throw new Error(`watermark ${s.root.watermark} did not reach ${epoch}`);
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
 }
@@ -80,7 +80,7 @@ describe("a read racing a trim", () => {
     const s = await waitForWatermark(graph, epochOf(receipt.key.ts));
     const stub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
     await runInDurableObject(stub, async (partition: PartitionDO) => {
-      await partition.watermark({ watermark: s.indexer.watermark });
+      await partition.watermark({ watermark: s.root.watermark });
       (partition as unknown as { trim(now: number): void }).trim(Date.now() + 3_600_000);
     });
     expect((await status(testEnv, graph)).partitions[0]!.floor).toBeGreaterThanOrEqual(epochOf(receipt.key.ts));
@@ -145,7 +145,7 @@ describe("the index", () => {
     const receipts = await Promise.all(Array.from({ length: 200 }, (_, i) => write(graph, [fact(`app:task:${i}`, "open")])));
     const last = Math.max(...receipts.map((r) => epochOf(r.key.ts)));
     const s = await waitForWatermark(graph, last);
-    expect(s.indexer.indexed.txs).toBe(200);
+    expect(s.root.indexed.facts).toBe(200);
     await new Promise((resolve) => setTimeout(resolve, 600));
     const answer = await query(testEnv, graph, { query: `'test:status'(T, "open")` });
     expect(answer.rows).toHaveLength(200);

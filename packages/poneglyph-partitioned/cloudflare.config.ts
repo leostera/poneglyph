@@ -86,7 +86,8 @@ function apiWorker() {
         env: {
           ...access,
           PARTITIONS: bindings.durableObject({ worker: API_NAME, exportName: "PartitionDO" }),
-          INDEXERS: bindings.durableObject({ worker: API_NAME, exportName: "IndexerDO" }),
+          SHARDS: bindings.durableObject({ worker: API_NAME, exportName: "IndexShardDO" }),
+          ROOTS: bindings.durableObject({ worker: API_NAME, exportName: "GraphRootDO" }),
           INDEX: bindings.r2({ name: "poneglyph-partitioned-index" }),
           DEFAULT_PARTITIONS: bindings.text("16"),
           LOCATION_HINT: bindings.text(LOCATION_HINT),
@@ -96,7 +97,11 @@ function apiWorker() {
         },
         exports: {
           PartitionDO: exports.durableObject({ storage: "sqlite" }),
-          IndexerDO: exports.durableObject({ storage: "sqlite" }),
+          IndexShardDO: exports.durableObject({ storage: "sqlite" }),
+          GraphRootDO: exports.durableObject({ storage: "sqlite" }),
+          // The first prototype's single indexer, replaced by index shards and a root: deleting the
+          // class deletes its objects, and their alarms with them.
+          IndexerDO: exports.durableObject({ state: "deleted" }),
           PoneglyphApi: exports.worker(),
         },
       },

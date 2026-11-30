@@ -7,13 +7,15 @@
 
 import { DurableObject } from "cloudflare:workers";
 import type { FactDraft } from "../../poneglyph/src/domain/fact.js";
-import { indexerStub, partitionsOf, settings, type Env } from "./env.ts";
-import type { StoredTx } from "./facts.ts";
+import { layoutOf, settings, shardStub, type Env } from "./env.ts";
+import { bucketOf, type StoredTx, type WireFact } from "./facts.ts";
+import { BUCKETS } from "./source.ts";
 import { epochOf, stampTs, wallEpoch, type Key } from "./keys.ts";
 
 const MAX_ROW_BYTES = 1_500_000; // under SQLite's 2 MB per value
 const TRIM_EVERY_MS = 10_000;
 const START_INDEXER_EVERY_MS = 60_000;
+const PARSED_CACHE_TXS = 20_000; // recent rows, parsed: every index shard reads them each second
 
 export type AppendInput = Readonly<{
   graph: string;
@@ -31,8 +33,8 @@ export type AppendResult =
   | Readonly<{ kind: "stored" | "replayed"; txId: string; key: Key }>
   | Readonly<{ kind: "conflict" }>;
 
-/** `covered`: the highest epoch whose transactions are all in `txs` (or were handed off before). */
-export type Handoff = Readonly<{ closed: number; covered: number; txs: StoredTx[] }>;
+/** `covered`: the highest epoch whose facts for the shard are all in `facts` (or were handed off before). */
+export type Handoff = Readonly<{ closed: number; covered: number; txs: number; facts: WireFact[] }>;
 export type Tail = Readonly<{ txs: StoredTx[]; floor: number }>;
 
 type StoredEntry = StoredTx & Readonly<{ tokenHash: string | null; payloadHash: string; bytes: number }>;
@@ -43,6 +45,8 @@ type Waiting = { input: AppendInput; resolve: (r: AppendResult) => void; reject:
 export type PartitionStats = Readonly<{
   partition: number; commits: number; txs: number; replays: number; conflicts: number; maxBatch: number;
   rows: number; tokens: number; closed: number; floor: number; indexed: number; lastEpoch: number; pending: number; startedAt: number;
+  /** How many times this partition has started, including this one. */
+  boots: number;
 }>;
 
 export class PartitionDO extends DurableObject<Env> {
@@ -60,6 +64,9 @@ export class PartitionDO extends DurableObject<Env> {
   private indexed = 0;
   private lastTrim = 0;
   private lastIndexerStart = 0;
+  private boots = 0;
+  private readonly parsed = new Map<number, readonly StoredTx[]>();
+  private parsedTxs = 0;
   private readonly counters = { commits: 0, txs: 0, replays: 0, conflicts: 0, maxBatch: 0, startedAt: Date.now() };
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -76,7 +83,10 @@ export class PartitionDO extends DurableObject<Env> {
       if (row.name === "closed") this.closed = row.value;
       if (row.name === "floor") this.floor = row.value;
       if (row.name === "partition") this.partition = row.value;
+      if (row.name === "boots") this.boots = row.value;
     }
+    this.boots++;
+    this.setState("boots", this.boots);
     // Rebuild the token map from the rows' small `tokens` column; `batch` is not read.
     for (const row of this.sql.exec<{ seq: number; epoch_max: number; ts_max: number; offset_max: number; created_at: number; tokens: string }>(
       "SELECT seq, epoch_max, ts_max, offset_max, created_at, tokens FROM log ORDER BY seq")) {
@@ -95,16 +105,18 @@ export class PartitionDO extends DurableObject<Env> {
     this.setState("partition", partition);
   }
 
-  /** The indexer keeps itself scheduled; partitions only start it, at most once a minute each. */
+  /** Index shards keep themselves scheduled; partitions only start them, at most once a minute each. */
   private ensureIndexer(graph: string): void {
     const now = Date.now();
     if (now - this.lastIndexerStart < START_INDEXER_EVERY_MS) return;
     this.lastIndexerStart = now;
-    const partitions = partitionsOf(this.env, graph);
-    void indexerStub(this.env, graph).start({ graph, partitions }).catch((error: unknown) => {
-      this.lastIndexerStart = 0;
-      console.error(JSON.stringify({ event: "partition.indexer_start_failed", error: String(error) }));
-    });
+    const { partitions, shards } = layoutOf(this.env, graph);
+    for (let shard = 0; shard < shards; shard++) {
+      void shardStub(this.env, graph, shard).start({ graph, partitions, shards, shard }).catch((error: unknown) => {
+        this.lastIndexerStart = 0;
+        console.error(JSON.stringify({ event: "partition.shard_start_failed", shard, error: String(error) }));
+      });
+    }
   }
 
   private setState(name: string, value: number): void {
@@ -181,16 +193,17 @@ export class PartitionDO extends DurableObject<Env> {
       "INSERT INTO log (epoch_max, ts_max, offset_max, created_at, tokens, batch) VALUES (?, ?, ?, ?, ?, ?) RETURNING seq",
       epochMax, last.key.ts, last.key.offset, now, JSON.stringify(tokens), JSON.stringify(batch));
     const seq = cursor.one().seq;
+    this.rememberParsed(seq, batch);
     this.rows.push({ seq, epochMax, createdAt: now, tokens: tokens.map((t) => [t[0], t[1]]) });
     for (const [hash, txId, ts, partition, offset, payloadHash] of tokens) this.tokens.set(hash, { txId, key: { ts, partition, offset }, payloadHash });
   }
 
   /**
-   * Closes the epochs before the current one and hands the indexer what it holds above `from`,
-   * whole epochs at a time, up to about `maxTxs` transactions. The closed epoch is stored before it
-   * is reported (rule closedEpochsStayClosed), and later writes are stamped above it.
+   * Closes the epochs before the current one and hands an index shard the facts in its buckets
+   * above `from`, whole epochs at a time, from up to about `maxTxs` transactions. The closed epoch is
+   * stored before it is reported (rule closedEpochsStayClosed), and later writes are stamped above it.
    */
-  async handoff(input: Readonly<{ partition: number; from: number; maxTxs: number }>): Promise<Handoff> {
+  async handoff(input: Readonly<{ partition: number; from: number; maxTxs: number; shard: number; shards: number }>): Promise<Handoff> {
     this.remember(input.partition);
     const closed = Math.max(this.closed, wallEpoch(Date.now()) - 1);
     if (closed > this.closed) {
@@ -198,13 +211,13 @@ export class PartitionDO extends DurableObject<Env> {
       this.setState("closed", closed);
     }
     const txs = this.readAbove(input.from, input.maxTxs + 1).filter((tx) => epochOf(tx.key.ts) <= closed);
-    if (txs.length <= input.maxTxs) return { closed, covered: closed, txs };
+    if (txs.length <= input.maxTxs) return { closed, covered: closed, txs: txs.length, facts: factsFor(txs, input.shard, input.shards) };
     // Too many: stop before the epoch of the first one over, but always hand over one whole epoch.
     const cut = epochOf(txs[input.maxTxs]!.key.ts);
     const first = epochOf(txs[0]!.key.ts);
     const covered = cut > first ? cut - 1 : first;
     const all = covered === first && cut === first ? this.readAbove(input.from).filter((tx) => epochOf(tx.key.ts) <= first) : txs.filter((tx) => epochOf(tx.key.ts) <= covered);
-    return { closed, covered, txs: all };
+    return { closed, covered, txs: all.length, facts: factsFor(all, input.shard, input.shards) };
   }
 
   /** The session's transactions above the reader's watermark, and how far rows are deleted. (Not `tail`: Workers reserve that name for Tail Workers.) */
@@ -221,14 +234,28 @@ export class PartitionDO extends DurableObject<Env> {
       if (this.rows[mid]!.epochMax > epoch) hi = mid;
       else lo = mid + 1;
     }
-    const first = lo;
-    if (first === this.rows.length) return [];
     const txs: StoredTx[] = [];
-    for (const row of this.sql.exec<{ batch: string }>("SELECT batch FROM log WHERE seq >= ? ORDER BY seq", this.rows[first]!.seq)) {
-      for (const tx of JSON.parse(row.batch) as StoredTx[]) if (epochOf(tx.key.ts) > epoch) txs.push(tx);
+    for (let i = lo; i < this.rows.length; i++) {
+      const seq = this.rows[i]!.seq;
+      let batch = this.parsed.get(seq);
+      if (batch === undefined) {
+        batch = JSON.parse(this.sql.exec<{ batch: string }>("SELECT batch FROM log WHERE seq = ?", seq).one().batch) as StoredTx[];
+        this.rememberParsed(seq, batch);
+      }
+      for (const tx of batch) if (epochOf(tx.key.ts) > epoch) txs.push(tx);
       if (txs.length >= limit) break;
     }
     return txs;
+  }
+
+  private rememberParsed(seq: number, batch: readonly StoredTx[]): void {
+    this.parsed.set(seq, batch);
+    this.parsedTxs += batch.length;
+    while (this.parsedTxs > PARSED_CACHE_TXS && this.parsed.size > 1) {
+      const [oldest, held] = this.parsed.entries().next().value!;
+      this.parsed.delete(oldest);
+      this.parsedTxs -= held.length;
+    }
   }
 
   async watermark(input: Readonly<{ watermark: number }>): Promise<void> {
@@ -250,7 +277,14 @@ export class PartitionDO extends DurableObject<Env> {
     const last = gone[gone.length - 1]!;
     this.sql.exec("DELETE FROM log WHERE seq <= ?", last.seq);
     // A token reused after the window maps to a newer row; keep that mapping.
-    for (const row of gone) for (const [hash, txId] of row.tokens) if (this.tokens.get(hash)?.txId === txId) this.tokens.delete(hash);
+    for (const row of gone) {
+      for (const [hash, txId] of row.tokens) if (this.tokens.get(hash)?.txId === txId) this.tokens.delete(hash);
+      const held = this.parsed.get(row.seq);
+      if (held) {
+        this.parsed.delete(row.seq);
+        this.parsedTxs -= held.length;
+      }
+    }
     this.floor = Math.max(this.floor, last.epochMax);
     this.setState("floor", this.floor);
   }
@@ -258,7 +292,7 @@ export class PartitionDO extends DurableObject<Env> {
   async stats(): Promise<PartitionStats> {
     return {
       partition: this.partition, ...this.counters, rows: this.rows.length, tokens: this.tokens.size, closed: this.closed,
-      floor: this.floor, indexed: this.indexed, lastEpoch: epochOf(this.lastTs), pending: this.pending.length,
+      floor: this.floor, indexed: this.indexed, lastEpoch: epochOf(this.lastTs), pending: this.pending.length, boots: this.boots,
     };
   }
 }
@@ -278,4 +312,15 @@ function byRowSize(entries: StoredEntry[]): StoredEntry[][] {
   }
   if (group.length > 0) groups.push(group);
   return groups;
+}
+
+/** The facts of these transactions in the shard's buckets, with their place in their transaction. */
+function factsFor(txs: readonly StoredTx[], shard: number, shards: number): WireFact[] {
+  const out: WireFact[] = [];
+  for (const tx of txs) {
+    tx.facts.forEach((f, index) => {
+      if (bucketOf(f.field, BUCKETS) % shards === shard) out.push([tx.key.ts, tx.key.partition, tx.key.offset, index, f.source, f.entity, f.field, f.value, f.retraction ? 1 : 0]);
+    });
+  }
+  return out;
 }

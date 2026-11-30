@@ -6,16 +6,19 @@ import { parseClientRequestToken } from "../../poneglyph/src/domain/identifiers.
 import { parseDatalogQuery } from "../../poneglyph/src/datalog/parser.js";
 import { evaluateDatalog, QueryResultLimitExceeded } from "../../poneglyph/src/datalog/evaluator.js";
 import type { DatalogValue } from "../../poneglyph/src/datalog/value.js";
-import { MAX_QUERY_RESPONSE_BYTES, MAX_QUERY_TUPLES, MAX_TRANSACTION_BYTES, MAX_TRANSACTION_FACTS } from "../../poneglyph/src/storage/constants.js";
-import { indexerStub, partitionStub, partitionsOf, type Env } from "./env.ts";
-import { ActiveFacts, bucketOf, canonicalValue, factsOf, resolveActive, type IndexedFact } from "./facts.ts";
+import { MAX_QUERY_RESPONSE_BYTES, MAX_TRANSACTION_BYTES, MAX_TRANSACTION_FACTS } from "../../poneglyph/src/storage/constants.js";
+import { layoutOf, partitionStub, partitionsOf, rootStub, shardStub, type Env } from "./env.ts";
+import { canonicalValue, factsOf } from "./facts.ts";
 import { afterRead, afterWrite, decodeToken, encodeToken, epochOf, hash32, newToken, wallEpoch, type Key, type RywToken } from "./keys.ts";
-import { BUCKETS, readManifest, readSegment } from "./store.ts";
+import { emptyReadMetrics } from "./segment.ts";
+import { SegmentFactSource, TupleBudgetExceeded, type SourceMetrics } from "./source.ts";
+import { readManifest } from "./store.ts";
 
 const MAX_CLOCK_AHEAD_EPOCHS = 40; // 2 s: a token's clock comes from a partition, so it cannot be far ahead
 const SNAPSHOT_WAIT_MS = 5_000;
 const MAX_READ_RESTARTS = 4;
 const MAX_QUERY_RESULTS = 10_000;
+const QUERY_TIMEOUT_MS = 10_000;
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly retryable = false) {
@@ -53,8 +56,9 @@ export async function transact(env: Env, graphInput: string, body: TransactBody,
 
 export type QueryBody = Readonly<{ query?: unknown; readToken?: unknown; consistency?: unknown }>;
 export type QueryMetrics = {
-  manifestMs: number; tailMs: number; segmentMs: number; evaluationMs: number; totalMs: number;
-  segmentsRead: number; factsScanned: number; tailTxs: number; restarts: number; waitedMs: number;
+  manifestMs: number; tailMs: number; evaluationMs: number; totalMs: number; tailTxs: number; restarts: number; waitedMs: number;
+  /** Scans the engine made, fact writes they read, and what reading them took from R2. */
+  source: SourceMetrics | null;
 };
 export type QueryAnswer = Readonly<{
   rows: readonly Readonly<Record<string, DatalogValue>>[];
@@ -79,8 +83,8 @@ export async function query(env: Env, graphInput: string, body: QueryBody): Prom
   if (consistency !== "own-writes" && consistency !== "snapshot") throw new ApiError(400, "consistency must be own-writes or snapshot");
   const partitions = partitionsOf(env, graph);
   const token = readToken(body.readToken, partitions);
-  const fields = [...new Set(parsed.value.facts.map((clause) => clause.predicate as string))];
-  const metrics: QueryMetrics = { manifestMs: 0, tailMs: 0, segmentMs: 0, evaluationMs: 0, totalMs: 0, segmentsRead: 0, factsScanned: 0, tailTxs: 0, restarts: 0, waitedMs: 0 };
+  const fields = new Set(parsed.value.facts.map((clause) => clause.predicate as string));
+  const metrics: QueryMetrics = { manifestMs: 0, tailMs: 0, evaluationMs: 0, totalMs: 0, tailTxs: 0, restarts: 0, waitedMs: 0, source: null };
 
   const needs = epochOf(token.after);
   let fresh = false;
@@ -109,29 +113,26 @@ export async function query(env: Env, graphInput: string, body: QueryBody): Prom
       fresh = true;
       continue;
     }
-    const tailFacts = tails.flatMap(({ tail }) => tail.txs.flatMap(factsOf)).filter((f) => fields.includes(f.field));
+    const tailFacts = tails.flatMap(({ tail }) => tail.txs.flatMap(factsOf)).filter((f) => fields.has(f.field));
     metrics.tailTxs = tails.reduce((n, { tail }) => n + tail.txs.length, 0);
 
     const t2 = Date.now();
-    const names = [...new Set(fields.map((f) => String(bucketOf(f, BUCKETS))))].flatMap((b) => (manifest?.buckets[b] ?? []).map((r) => r.name));
-    const segments = await Promise.all(names.map((name) => readSegment(env, name)));
-    metrics.segmentMs = Date.now() - t2;
-    metrics.segmentsRead = names.length;
-    const indexed: IndexedFact[] = [];
-    for (const segment of segments) for (const f of segment) if (fields.includes(f.field)) indexed.push(f);
-    metrics.factsScanned = indexed.length + tailFacts.length;
-    if (metrics.factsScanned > MAX_QUERY_TUPLES * 20) throw new ApiError(413, "query reads too many facts for this prototype");
-
-    const t3 = Date.now();
-    const source = new ActiveFacts(resolveActive([...indexed, ...tailFacts]));
+    const sourceMetrics: SourceMetrics = { ...emptyReadMetrics(), scans: 0, tuplesRead: 0, segmentsTouched: 0 };
+    metrics.source = sourceMetrics;
+    const source = new SegmentFactSource(env.INDEX, manifest?.buckets ?? {}, watermark, tailFacts, sourceMetrics);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new DOMException("query time budget exceeded", "TimeoutError")), QUERY_TIMEOUT_MS);
     const rows: Record<string, DatalogValue>[] = [];
     try {
-      for await (const binding of evaluateDatalog(parsed.value, source, { maxResults: MAX_QUERY_RESULTS })) rows.push(Object.fromEntries(binding));
+      for await (const binding of evaluateDatalog(parsed.value, source, { maxResults: MAX_QUERY_RESULTS, signal: controller.signal })) rows.push(Object.fromEntries(binding));
     } catch (error) {
-      if (error instanceof QueryResultLimitExceeded) throw new ApiError(413, error.message);
+      if (error instanceof QueryResultLimitExceeded || error instanceof TupleBudgetExceeded) throw new ApiError(413, error.message);
+      if (controller.signal.aborted) throw new ApiError(504, "query time budget exceeded", true);
       throw error;
+    } finally {
+      clearTimeout(timer);
     }
-    metrics.evaluationMs = Date.now() - t3;
+    metrics.evaluationMs = Date.now() - t2;
     metrics.totalMs = Date.now() - started;
     const stillAbove = tails.filter(({ tail }) => tail.txs.length > 0).map(({ p }) => p);
     const answer: QueryAnswer = {
@@ -147,17 +148,19 @@ export type GraphStatus = Awaited<ReturnType<typeof status>>;
 
 export async function status(env: Env, graphInput: string) {
   const graph = parseGraph(graphInput);
-  const partitions = partitionsOf(env, graph);
-  const [indexer, parts] = await Promise.all([
-    indexerStub(env, graph).status(),
+  const { partitions, shards } = layoutOf(env, graph);
+  const [root, shardStatus, parts] = await Promise.all([
+    rootStub(env, graph).status(),
+    Promise.all(Array.from({ length: shards }, (_, k) => shardStub(env, graph, k).status())),
     Promise.all(Array.from({ length: partitions }, (_, p) => partitionStub(env, graph, p).stats())),
   ]);
   const now = Date.now();
-  return { graph, now, nowEpoch: wallEpoch(now), indexer, partitions: parts };
+  return { graph, now, nowEpoch: wallEpoch(now), root, shards: shardStatus, partitions: parts };
 }
 
-export async function indexerStatus(env: Env, graphInput: string) {
-  return indexerStub(env, parseGraph(graphInput)).status(true);
+/** The root's part of the status alone: cheap enough to poll during a load point. */
+export async function rootStatus(env: Env, graphInput: string) {
+  return rootStub(env, parseGraph(graphInput)).status();
 }
 
 function parseGraph(input: string): string {

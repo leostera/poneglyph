@@ -3,22 +3,23 @@
 //   POST /points  a PointConfig → NDJSON: progress lines, then { kind: "result", ... }
 //   GET  /runs/:key  a stored result
 //
-// Drivers are Durable Objects placed by LOCATION_HINT next to the partitions. Each runs an open loop:
-// call i is due at startAt + i / rate, whether or not earlier calls have answered, so a slow
-// target cannot slow the offered load (no coordinated omission). Latency runs from the moment a
-// call was due to its answer; `lag` is how late the driver sent it. Calls go through the
-// PoneglyphApi entrypoint of the API Worker, the same code its HTTP routes run.
+// Drivers are Durable Objects placed by LOCATION_HINT next to the partitions. Each runs open loops:
+// write i is due at startAt + i / writeRate, query j at startAt + j / readRate, whether or not
+// earlier calls have answered, so a slow target cannot slow the offered load (no coordinated
+// omission). Latency runs from the moment a call was due to its answer; `lag` is how late the
+// driver sent it. Calls go through the PoneglyphApi entrypoint of the API Worker, the same code its
+// HTTP routes run.
 //
 // Clock: Date.now() inside Workers advances only across I/O. Each latency spans an awaited RPC,
 // so it is meaningful to about 1 ms; CPU between calls is not visible to it.
 
 import { DurableObject } from "cloudflare:workers";
 import { accessConfig, authenticate, isCrossSiteWrite, isRefusal, refusal, type AccessEnv } from "./access.ts";
+import type { GraphStatus, QueryAnswer, QueryBody, TransactBody, TransactReceipt } from "./api.ts";
 import { Histogram, latencyOf, type HistogramData } from "./histogram.ts";
-import type { GraphStatus, QueryAnswer, TransactBody, QueryBody, TransactReceipt } from "./api.ts";
 import type { ApiResult, PoneglyphApi } from "./index.ts";
-import type { IndexerStatus } from "./indexer.ts";
-import { wallEpoch } from "./keys.ts";
+import { epochOf } from "./keys.ts";
+import type { RootStatus } from "./root.ts";
 
 export interface BenchEnv extends AccessEnv {
   API: Service<PoneglyphApi>;
@@ -29,31 +30,44 @@ export interface BenchEnv extends AccessEnv {
   VERSION: WorkerVersionMetadata;
 }
 
+export const QUERY_KINDS = ["entity", "value", "join", "scan"] as const;
+export type QueryKind = (typeof QUERY_KINDS)[number];
+
 export type PointConfig = Readonly<{
   /** Names the point's graph and drivers; fresh for every point, so points never share state. */
   point: string;
+  /** Query this existing graph instead of writing a fresh one (read points after a seeding point). */
+  graph: string | null;
   partitions: number;
-  /** Calls a second offered to the graph, across every driver. */
+  /** Index shards; 0 picks the graph's default. */
+  shards: number;
+  /** Writes a second offered to the graph, across every driver. */
   rate: number;
+  /** Queries a second, at the default consistency and without a read token. */
+  readRate: number;
+  /** Shares of entity, value, join and whole-field scan queries, in that order. */
+  queryMix: readonly number[];
   warmupS: number;
   durationS: number;
   factsPerCall: number;
   valueBytes: number;
+  /** Distinct text values `v:<n>`; 0 for random text of valueBytes. */
+  values: number;
   fields: number;
   entities: number;
   /** Share of writes carrying a client request token. */
   tokenShare: number;
   /** Share of writes followed by a query for what they wrote, with their read token. */
   readShare: number;
-  /** Calls a second one driver offers; more drivers if the rate needs them. */
+  /** Calls a second one driver offers; more drivers if the rates need them. */
   perDriver: number;
   /** A driver sends no more than this many calls without answers; later calls are counted as shed. */
   maxInFlight: number;
 }>;
 
 const LIMITS = {
-  partitions: [1, 512], rate: [1, 200_000], warmupS: [0, 60], durationS: [1, 300], factsPerCall: [1, 1_000], valueBytes: [1, 4_096],
-  fields: [1, 1_000], entities: [1, 100_000_000], perDriver: [10, 5_000], maxInFlight: [1, 10_000],
+  partitions: [1, 512], shards: [0, 32], rate: [0, 200_000], readRate: [0, 50_000], warmupS: [0, 60], durationS: [1, 300], factsPerCall: [1, 1_000],
+  valueBytes: [1, 4_096], values: [0, 10_000_000], fields: [1, 1_000], entities: [1, 100_000_000], perDriver: [10, 5_000], maxInFlight: [1, 10_000],
 } as const;
 
 export function parsePointConfig(input: unknown): PointConfig {
@@ -72,44 +86,62 @@ export function parsePointConfig(input: unknown): PointConfig {
     if (typeof value !== "number" || !(value >= 0 && value <= 1)) throw new RangeError(`${name} must be from 0 to 1`);
     return value;
   };
-  return {
-    point, partitions: Math.round(num("partitions", 1)), rate: num("rate", 100), warmupS: Math.round(num("warmupS", 10)), durationS: Math.round(num("durationS", 30)),
-    factsPerCall: Math.round(num("factsPerCall", 2)), valueBytes: Math.round(num("valueBytes", 32)), fields: Math.round(num("fields", 8)),
-    entities: Math.round(num("entities", 1_000_000)), tokenShare: share("tokenShare"), readShare: share("readShare"),
+  const graph = raw.graph ?? null;
+  if (graph !== null && (typeof graph !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}-p\d{1,3}(-s\d{1,2})?$/.test(graph))) throw new RangeError("graph must be a graph id ending in -p<n>");
+  const mix = raw.queryMix ?? [0.5, 0.3, 0.2, 0];
+  if (!Array.isArray(mix) || mix.length !== QUERY_KINDS.length || !mix.every((x) => typeof x === "number" && x >= 0) || mix.reduce((a, b) => a + b, 0) <= 0) {
+    throw new RangeError(`queryMix must be ${QUERY_KINDS.length} non-negative shares`);
+  }
+  const config: PointConfig = {
+    point, graph: graph as string | null, partitions: Math.round(num("partitions", 1)), shards: Math.round(num("shards", 0)),
+    rate: num("rate", 100), readRate: num("readRate", 0), queryMix: mix as number[],
+    warmupS: Math.round(num("warmupS", 10)), durationS: Math.round(num("durationS", 30)),
+    factsPerCall: Math.round(num("factsPerCall", 2)), valueBytes: Math.round(num("valueBytes", 32)), values: Math.round(num("values", 0)),
+    fields: Math.round(num("fields", 64)), entities: Math.round(num("entities", 1_000_000)), tokenShare: share("tokenShare"), readShare: share("readShare"),
     perDriver: num("perDriver", 400), maxInFlight: Math.round(num("maxInFlight", 400)),
   };
+  if (config.rate + config.readRate <= 0) throw new RangeError("a point offers writes, queries, or both");
+  if (config.readRate > 0 && config.values === 0 && (config.queryMix[1]! > 0 || config.queryMix[2]! > 0)) throw new RangeError("value and join queries need values > 0");
+  return config;
 }
 
 export function graphOf(config: PointConfig): string {
-  return `${config.point}-p${config.partitions}`;
+  if (config.graph !== null) return config.graph;
+  return config.shards === 0 ? `${config.point}-p${config.partitions}` : `${config.point}-p${config.partitions}-s${config.shards}`;
 }
 
 /** One second of one driver. `second` counts from the start of the warm-up. */
 export type SecondStats = {
   second: number;
-  due: number;
-  sent: number;
-  shed: number;
-  ok: number;
-  replayed: number;
+  due: number; sent: number; shed: number; ok: number; replayed: number;
   errors: Record<string, number>;
   write: HistogramData;
   lagMaxMs: number;
-  reads: number;
-  readErrors: number;
-  /** Reads that did not see the write they followed: a broken read-your-writes promise. */
+  /** Read-backs: a write's own read, with its token. */
+  reads: number; readErrors: number;
+  /** Read-backs that did not see the write they followed: a broken read-your-writes promise. */
   rywMisses: number;
   read: HistogramData;
+  /** Queries of the read workload. */
+  queries: number; queryErrors: number; queryShed: number;
+  query: HistogramData;
 };
 
-export type DriverResult = Readonly<{ driver: number; colo: string | null; seconds: SecondStats[]; errorSamples: string[]; acked: number; unknown: number }>;
+export type KindStats = { n: number; errors: Record<string, number>; rows: number; r2Gets: number; blocksRead: number; cacheHits: number; tuplesRead: number; scans: number; latency: HistogramData };
+
+export type DriverResult = Readonly<{
+  driver: number; colo: string | null; seconds: SecondStats[]; kinds: Record<string, KindStats>;
+  errorSamples: string[]; acked: number; ackedFacts: number; unknown: number; maxAckedTs: number;
+}>;
+
+type DriverInput = PointConfig & Readonly<{ graphId: string; driver: number; drivers: number; startAt: number; writeRate: number; queryRate: number }>;
 
 /** The API's entrypoint as its methods are declared; RPC's mapped types lose the narrowing of ApiResult. */
 type Api = {
   transact(graph: string, body: TransactBody): Promise<ApiResult<TransactReceipt>>;
   query(graph: string, body: QueryBody): Promise<ApiResult<QueryAnswer>>;
   status(graph: string): Promise<ApiResult<GraphStatus>>;
-  indexer(graph: string): Promise<ApiResult<IndexerStatus>>;
+  root(graph: string): Promise<ApiResult<RootStatus>>;
   version(): Promise<Readonly<{ id: string; tag: string; commit: string }>>;
 };
 
@@ -117,7 +149,16 @@ function apiOf(env: BenchEnv): Api {
   return env.API as unknown as Api;
 }
 
-type DriverInput = PointConfig & Readonly<{ graph: string; driver: number; drivers: number; startAt: number; driverRate: number }>;
+export function queryFor(kind: QueryKind, random: () => number, config: Pick<PointConfig, "fields" | "entities" | "values">): string {
+  const field = () => `bench:f:${Math.floor(random() * config.fields)}`;
+  const value = () => `v:${Math.floor(random() * config.values)}`;
+  switch (kind) {
+    case "entity": return `'${field()}'("bench:e:${Math.floor(random() * config.entities)}", X)`;
+    case "value": return `'${field()}'(E, "${value()}")`;
+    case "join": return `'${field()}'(E, "${value()}"), '${field()}'(E, X)`;
+    case "scan": return `'${field()}'(E, X)`;
+  }
+}
 
 export class LoadDriverDO extends DurableObject<BenchEnv> {
   async run(input: DriverInput): Promise<DriverResult> {
@@ -126,86 +167,152 @@ export class LoadDriverDO extends DurableObject<BenchEnv> {
     if (wait > 0) await sleep(wait);
     const totalS = input.warmupS + input.durationS;
     const endAt = input.startAt + totalS * 1_000;
-    const interval = 1_000 / input.driverRate;
+    const empty = (): HistogramData => ({ buckets: [], maxMs: 0 });
     const seconds: SecondStats[] = Array.from({ length: totalS }, (_, second) => ({
-      second, due: 0, sent: 0, shed: 0, ok: 0, replayed: 0, errors: {}, write: emptyHistogram(), lagMaxMs: 0, reads: 0, readErrors: 0, rywMisses: 0, read: emptyHistogram(),
+      second, due: 0, sent: 0, shed: 0, ok: 0, replayed: 0, errors: {}, write: empty(), lagMaxMs: 0,
+      reads: 0, readErrors: 0, rywMisses: 0, read: empty(), queries: 0, queryErrors: 0, queryShed: 0, query: empty(),
     }));
     const writeHist = seconds.map(() => new Histogram());
     const readHist = seconds.map(() => new Histogram());
+    const queryHist = seconds.map(() => new Histogram());
+    const kinds = new Map<string, KindStats & { hist: Histogram }>();
     const errorSamples: string[] = [];
     const inFlight = new Set<Promise<void>>();
-    let acked = 0, unknown = 0;
-    let issued = 0;
+    let acked = 0, ackedFacts = 0, unknown = 0, maxAckedTs = 0;
     const random = rng(hashSeed(`${input.point}/${input.driver}`));
+    const api = apiOf(this.env);
+    const mixTotal = input.queryMix.reduce((a, b) => a + b, 0);
+    const sample = (text: string) => {
+      if (errorSamples.length < 20) errorSamples.push(text.slice(0, 300));
+    };
 
     // Everything random is drawn before the first await, in issue order, so a point's workload is
     // the same on every run.
-    const call = async (seq: number, dueAt: number, s: SecondStats, w: Histogram, r: Histogram): Promise<void> => {
+    const write = async (seq: number, dueAt: number, s: SecondStats, w: Histogram, r: Histogram): Promise<void> => {
       const facts = Array.from({ length: input.factsPerCall }, () => ({
         source: `bench:s:${input.driver}`,
         entity: `bench:e:${Math.floor(random() * input.entities)}`,
         field: `bench:f:${Math.floor(random() * input.fields)}`,
-        value: { type: "text", value: randomText(random, input.valueBytes) },
+        value: { type: "text", value: input.values > 0 ? `v:${Math.floor(random() * input.values)}` : randomText(random, input.valueBytes) },
       }));
       const token = random() < input.tokenShare ? `${input.point}.${input.driver}.${seq}` : undefined;
       const readsBack = random() < input.readShare;
-      const result = await apiOf(this.env).transact(input.graph, { facts, ...(token === undefined ? {} : { clientRequestToken: token }) });
+      const result = await api.transact(input.graphId, { facts, ...(token === undefined ? {} : { clientRequestToken: token }) });
       const done = Date.now();
       if (!result.ok) {
         const kind = String(result.status);
         s.errors[kind] = (s.errors[kind] ?? 0) + 1;
         if (result.status >= 500) unknown++;
-        if (errorSamples.length < 20) errorSamples.push(`${result.status} ${result.error}`.slice(0, 300));
+        sample(`${result.status} ${result.error}`);
         return;
       }
       s.ok++;
       acked++;
+      if (!result.value.replayed) ackedFacts += facts.length;
+      maxAckedTs = Math.max(maxAckedTs, result.value.key.ts);
       if (result.value.replayed) s.replayed++;
       w.record(done - dueAt);
       if (!readsBack) return;
       const first = facts[0]!;
       const readStarted = Date.now();
-      const read = await apiOf(this.env).query(input.graph, { query: `'${first.field}'("${first.entity}", V)`, readToken: result.value.readToken });
+      const read = await api.query(input.graphId, { query: `'${first.field}'("${first.entity}", V)`, readToken: result.value.readToken });
       s.reads++;
       if (!read.ok) {
         s.readErrors++;
-        if (errorSamples.length < 20) errorSamples.push(`read ${read.status} ${read.error}`.slice(0, 300));
+        sample(`read ${read.status} ${read.error}`);
         return;
       }
       r.record(Date.now() - readStarted);
       if (!read.value.rows.some((row) => row.V?.value === first.value.value)) s.rywMisses++;
     };
 
+    const query = async (dueAt: number, s: SecondStats, q: Histogram, measured: boolean): Promise<void> => {
+      let pick = random() * mixTotal, kind: QueryKind = "entity";
+      for (const [i, k] of QUERY_KINDS.entries()) {
+        pick -= input.queryMix[i]!;
+        if (pick < 0) {
+          kind = k;
+          break;
+        }
+      }
+      const text = queryFor(kind, random, input);
+      const result = await api.query(input.graphId, { query: text });
+      const latency = Date.now() - dueAt;
+      s.queries++;
+      const stats = kinds.get(kind) ?? { n: 0, errors: {}, rows: 0, r2Gets: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0, latency: empty(), hist: new Histogram() };
+      kinds.set(kind, stats);
+      if (!result.ok) {
+        s.queryErrors++;
+        if (measured) stats.errors[String(result.status)] = (stats.errors[String(result.status)] ?? 0) + 1;
+        sample(`query ${kind} ${result.status} ${result.error}`);
+        return;
+      }
+      q.record(latency);
+      if (!measured) return;
+      const m = result.value.metrics.source;
+      stats.n++;
+      stats.rows += result.value.rows.length;
+      stats.hist.record(latency);
+      if (m) {
+        stats.r2Gets += m.r2Gets;
+        stats.blocksRead += m.blocksRead;
+        stats.cacheHits += m.cacheHits;
+        stats.tuplesRead += m.tuplesRead;
+        stats.scans += m.scans;
+      }
+    };
+
+    const writeInterval = input.writeRate > 0 ? 1_000 / input.writeRate : Infinity;
+    const queryInterval = input.queryRate > 0 ? 1_000 / input.queryRate : Infinity;
+    const writesTotal = Math.floor((totalS * 1_000) / writeInterval);
+    const queriesTotal = Math.floor((totalS * 1_000) / queryInterval);
+    let writes = 0, queries = 0;
+    const launch = (run: () => Promise<void>, onError: () => void) => {
+      const p = run().catch((error: unknown) => {
+        onError();
+        unknown++;
+        sample(String(error));
+      }).finally(() => inFlight.delete(p));
+      inFlight.add(p);
+    };
     while (Date.now() < endAt) {
       const now = Date.now();
-      const due = Math.min(Math.floor((now - input.startAt) / interval) + 1, Math.floor(totalS * 1_000 / interval));
-      while (issued < due) {
-        const dueAt = input.startAt + issued * interval;
+      const elapsed = now - input.startAt;
+      const dueWrites = Math.min(Math.floor(elapsed / writeInterval) + 1, writesTotal);
+      while (writes < dueWrites) {
+        const dueAt = input.startAt + writes * writeInterval;
         const second = Math.min(totalS - 1, Math.floor((dueAt - input.startAt) / 1_000));
         const s = seconds[second]!;
         s.due++;
         s.lagMaxMs = Math.max(s.lagMaxMs, now - dueAt);
-        if (inFlight.size >= input.maxInFlight) {
-          s.shed++;
-        } else {
+        if (inFlight.size >= input.maxInFlight) s.shed++;
+        else {
           s.sent++;
-          const p = call(issued, dueAt, s, writeHist[second]!, readHist[second]!).catch((error: unknown) => {
-            s.errors.exception = (s.errors.exception ?? 0) + 1;
-            unknown++;
-            if (errorSamples.length < 20) errorSamples.push(String(error).slice(0, 300));
-          }).finally(() => inFlight.delete(p));
-          inFlight.add(p);
+          const seq = writes;
+          launch(() => write(seq, dueAt, s, writeHist[second]!, readHist[second]!), () => (s.errors.exception = (s.errors.exception ?? 0) + 1));
         }
-        issued++;
+        writes++;
       }
-      await sleep(Math.max(1, Math.min(5, interval / 2)));
+      const dueQueries = Math.min(Math.floor(elapsed / queryInterval) + 1, queriesTotal);
+      while (queries < dueQueries) {
+        const dueAt = input.startAt + queries * queryInterval;
+        const second = Math.min(totalS - 1, Math.floor((dueAt - input.startAt) / 1_000));
+        const s = seconds[second]!;
+        s.lagMaxMs = Math.max(s.lagMaxMs, now - dueAt);
+        if (inFlight.size >= input.maxInFlight) s.queryShed++;
+        else launch(() => query(dueAt, s, queryHist[second]!, second >= input.warmupS), () => s.queryErrors++);
+        queries++;
+      }
+      await sleep(Math.max(1, Math.min(5, writeInterval / 2, queryInterval / 2)));
     }
     await Promise.race([Promise.allSettled([...inFlight]), sleep(30_000)]);
     seconds.forEach((s, i) => {
       s.write = writeHist[i]!.toData();
       s.read = readHist[i]!.toData();
+      s.query = queryHist[i]!.toData();
     });
-    return { driver: input.driver, colo, seconds, errorSamples, acked, unknown };
+    const kindsOut = Object.fromEntries([...kinds].map(([k, { hist, ...rest }]) => [k, { ...rest, latency: hist.toData() }]));
+    return { driver: input.driver, colo, seconds, kinds: kindsOut, errorSamples, acked, ackedFacts, unknown, maxAckedTs };
   }
 }
 
@@ -245,110 +352,144 @@ export default {
 
 async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progress) => Promise<void>) {
   const api = apiOf(env);
-  const graph = graphOf(config);
-  const drivers = Math.ceil(config.rate / config.perDriver);
-  const driverRate = config.rate / drivers;
+  const graphId = graphOf(config);
+  const drivers = Math.ceil((config.rate + config.readRate) / config.perDriver);
+  const writeRate = config.rate / drivers, queryRate = config.readRate / drivers;
   const startAt = Date.now() + 3_000 + drivers * 5;
   const totalS = config.warmupS + config.durationS;
   const endAt = startAt + totalS * 1_000;
-  await send({ kind: "start", graph, drivers, driverRate, startAt, totalS });
+  await send({ kind: "start", graph: graphId, drivers, writeRate, queryRate, startAt, totalS });
 
-  const watermarks: { at: number; watermark: number; stalenessMs: number }[] = [];
+  const watermarks: { at: number; watermark: number; stalenessMs: number; shardWatermarks: readonly number[] }[] = [];
   let sampling = true;
   const sampler = (async () => {
     while (sampling) {
       await sleep(2_000);
-      const s = await api.indexer(graph).catch(() => null);
+      const s = await api.root(graphId).catch(() => null);
       if (s?.ok) {
-        const sample = { at: Date.now(), watermark: s.value.watermark, stalenessMs: s.value.stalenessMs };
+        const sample = { at: Date.now(), watermark: s.value.watermark, stalenessMs: s.value.stalenessMs, shardWatermarks: s.value.shardWatermarks };
         watermarks.push(sample);
-        await send({ kind: "progress", elapsedS: Math.round((Date.now() - startAt) / 1_000), ...sample });
+        await send({ kind: "progress", elapsedS: Math.round((Date.now() - startAt) / 1_000), watermark: sample.watermark, stalenessMs: sample.stalenessMs });
       }
     }
   })();
   const ns = env.DRIVERS;
   const hint = env.LOCATION_HINT as DurableObjectLocationHint;
   const results = await Promise.all(Array.from({ length: drivers }, (_, driver) =>
-    ns.get(ns.idFromName(`${config.point}/driver/${driver}`), { locationHint: hint }).run({ ...config, graph, driver, drivers, startAt, driverRate })));
+    ns.get(ns.idFromName(`${config.point}/driver/${driver}`), { locationHint: hint }).run({ ...config, graphId, driver, drivers, startAt, writeRate, queryRate })));
   sampling = false;
   await sampler;
 
-  // Verification: every acknowledged write reaches the index exactly once.
-  const runEndEpoch = wallEpoch(endAt) + 1;
-  const verifyStarted = Date.now();
-  let status = await api.status(graph);
-  while (status.ok && status.value.indexer.watermark < runEndEpoch && Date.now() - verifyStarted < 120_000) {
-    await send({ kind: "verifying", watermark: status.value.indexer.watermark, needs: runEndEpoch });
-    await sleep(2_000);
-    status = await api.status(graph);
-  }
+  // Verification: every acknowledged write reaches the index, once the watermark has passed the
+  // last one acknowledged (by the partition's clock, which stamped it).
   const acked = results.reduce((n, r) => n + r.acked, 0);
+  const ackedFacts = results.reduce((n, r) => n + r.ackedFacts, 0);
   const unknown = results.reduce((n, r) => n + r.unknown, 0);
-  const indexed = status.ok ? status.value.indexer.indexed : null;
-  const verification = {
-    acked, unknown, indexedTxs: indexed?.txs ?? null, waitedMs: Date.now() - verifyStarted,
-    reachedWatermark: status.ok && status.value.indexer.watermark >= runEndEpoch,
-    // Writes are unique (no retries here), so indexed = acked + the unknown ones that were stored.
-    lost: indexed === null ? null : Math.max(0, acked - indexed.txs),
-    storedUnacked: indexed === null ? null : Math.max(0, indexed.txs - acked),
+  const needs = Math.max(0, ...results.map((r) => epochOf(r.maxAckedTs)));
+  const verifyStarted = Date.now();
+  let root = await api.root(graphId);
+  while (config.rate > 0 && root.ok && root.value.watermark < needs && Date.now() - verifyStarted < 180_000) {
+    await send({ kind: "verifying", watermark: root.value.watermark, needs });
+    await sleep(2_000);
+    root = await api.root(graphId);
+  }
+  const indexedFacts = root.ok ? root.value.indexed.facts : null;
+  const verification = config.graph !== null ? null : {
+    acked, ackedFacts, unknown, indexedFacts, needs, waitedMs: Date.now() - verifyStarted,
+    reachedWatermark: root.ok && root.value.watermark >= needs,
+    // Writes carry no repeated tokens here, so indexed = acknowledged + the unknown ones that were stored.
+    lostFacts: indexedFacts === null ? null : Math.max(0, ackedFacts - indexedFacts),
+    storedUnackedFacts: indexedFacts === null ? null : Math.max(0, indexedFacts - ackedFacts),
   };
 
   const summary = summarize(config, results);
+  const status = await api.status(graphId);
   const partitions = status.ok ? status.value.partitions : [];
   const commits = partitions.reduce((n, p) => n + p.commits, 0);
   const txs = partitions.reduce((n, p) => n + p.txs, 0);
   const record = {
-    schemaVersion: 1, generatedAt: new Date().toISOString(), graph, config, drivers, driverRate, startAt, endAt,
+    schemaVersion: 2, generatedAt: new Date().toISOString(), graph: graphId, config, drivers, writeRate, queryRate, startAt, endAt,
     bench: { versionId: env.VERSION.id, commit: env.GIT_COMMIT, locationHint: env.LOCATION_HINT },
     api: await api.version(),
     colos: countBy(results.map((r) => r.colo ?? "unknown")),
     summary, verification,
     storage: {
       commits, txs, callsPerCommit: commits === 0 ? null : txs / commits,
-      maxBatch: Math.max(0, ...partitions.map((p) => p.maxBatch)), restartsSeen: partitions.filter((p) => p.startedAt > startAt).length,
-      partitions: partitions.map(({ partition, commits, txs, maxBatch, rows, tokens, startedAt }) => ({ partition, commits, txs, maxBatch, rows, tokens, startedAt })),
+      maxBatch: Math.max(0, ...partitions.map((p) => p.maxBatch)),
+      restarts: partitions.reduce((n, p) => n + Math.max(0, p.boots - 1), 0),
+      shards: status.ok ? status.value.shards.map(({ flushes: _f, ...s }) => s) : [],
+      partitions: partitions.map(({ partition, commits, txs, maxBatch, rows, tokens, boots }) => ({ partition, commits, txs, maxBatch, rows, tokens, boots })),
     },
     watermarks,
-    indexerFlushes: status.ok ? status.value.indexer.flushes : [],
+    shardFlushes: status.ok ? status.value.shards.map((s) => ({ shard: s.shard, flushes: s.flushes })) : [],
     errorSamples: results.flatMap((r) => r.errorSamples).slice(0, 40),
     drivers_raw: results.map((r) => ({ driver: r.driver, colo: r.colo, seconds: r.seconds })),
   };
   const key = `${config.point}.json`;
   await env.RESULTS.put(`points/${key}`, JSON.stringify(record));
-  const { drivers_raw: _raw, indexerFlushes: _flushes, ...brief } = record;
-  return { key, ...brief, storage: { ...record.storage, partitions: undefined } };
+  const { drivers_raw: _raw, shardFlushes, ...brief } = record;
+  return {
+    key, ...brief, storage: { ...record.storage, partitions: undefined },
+    indexing: summarizeFlushes(shardFlushes.flatMap((s) => s.flushes), startAt, endAt),
+  };
 }
 
 /** Aggregates over the measured seconds only (after the warm-up). */
 function summarize(config: PointConfig, results: readonly DriverResult[]) {
-  const write = new Histogram(), read = new Histogram();
-  const perSecond: { second: number; due: number; ok: number; errors: number; p50: number; p99: number; lagMaxMs: number }[] = [];
-  let due = 0, sent = 0, shed = 0, ok = 0, replayed = 0, reads = 0, readErrors = 0, rywMisses = 0, lagMaxMs = 0;
+  const write = new Histogram(), read = new Histogram(), query = new Histogram();
+  const perSecond: { second: number; due: number; ok: number; errors: number; p50: number; p99: number; queries: number; queryP99: number; lagMaxMs: number }[] = [];
+  let due = 0, sent = 0, shed = 0, ok = 0, replayed = 0, reads = 0, readErrors = 0, rywMisses = 0, lagMaxMs = 0, queries = 0, queryErrors = 0, queryShed = 0;
   const errors: Record<string, number> = {};
   const totalS = config.warmupS + config.durationS;
   for (let second = 0; second < totalS; second++) {
-    const h = new Histogram();
-    let sDue = 0, sOk = 0, sErr = 0, sLag = 0;
+    const h = new Histogram(), hq = new Histogram();
+    let sDue = 0, sOk = 0, sErr = 0, sLag = 0, sQ = 0;
     for (const r of results) {
       const s = r.seconds[second]!;
       h.merge(s.write);
-      sDue += s.due; sOk += s.ok; sLag = Math.max(sLag, s.lagMaxMs);
-      const e = Object.values(s.errors).reduce((a, b) => a + b, 0);
-      sErr += e;
+      hq.merge(s.query);
+      sDue += s.due; sOk += s.ok; sLag = Math.max(sLag, s.lagMaxMs); sQ += s.queries;
+      sErr += Object.values(s.errors).reduce((a, b) => a + b, 0);
       if (second < config.warmupS) continue;
-      write.merge(s.write); read.merge(s.read);
+      write.merge(s.write); read.merge(s.read); query.merge(s.query);
       due += s.due; sent += s.sent; shed += s.shed; ok += s.ok; replayed += s.replayed; reads += s.reads; readErrors += s.readErrors; rywMisses += s.rywMisses;
+      queries += s.queries; queryErrors += s.queryErrors; queryShed += s.queryShed;
       lagMaxMs = Math.max(lagMaxMs, s.lagMaxMs);
       for (const [k, v] of Object.entries(s.errors)) errors[k] = (errors[k] ?? 0) + v;
     }
-    const l = latencyOf(h.toData());
-    perSecond.push({ second, due: sDue, ok: sOk, errors: sErr, p50: l.p50, p99: l.p99, lagMaxMs: sLag });
+    const l = latencyOf(h.toData()), lq = latencyOf(hq.toData());
+    perSecond.push({ second, due: sDue, ok: sOk, errors: sErr, p50: l.p50, p99: l.p99, queries: sQ, queryP99: lq.p99, lagMaxMs: sLag });
+  }
+  const byKind: Record<string, Omit<KindStats, "latency"> & { latencyMs: ReturnType<typeof latencyOf>; rowsPerQuery: number; r2GetsPerQuery: number; tuplesPerQuery: number }> = {};
+  for (const kind of QUERY_KINDS) {
+    const parts = results.map((r) => r.kinds[kind]).filter((k): k is KindStats => k !== undefined);
+    if (parts.length === 0) continue;
+    const h = new Histogram();
+    const sum = { n: 0, errors: {} as Record<string, number>, rows: 0, r2Gets: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0 };
+    for (const p of parts) {
+      h.merge(p.latency);
+      sum.n += p.n; sum.rows += p.rows; sum.r2Gets += p.r2Gets; sum.blocksRead += p.blocksRead; sum.cacheHits += p.cacheHits; sum.tuplesRead += p.tuplesRead; sum.scans += p.scans;
+      for (const [k, v] of Object.entries(p.errors)) sum.errors[k] = (sum.errors[k] ?? 0) + v;
+    }
+    const per = (x: number) => (sum.n === 0 ? 0 : x / sum.n);
+    byKind[kind] = { ...sum, latencyMs: latencyOf(h.toData()), rowsPerQuery: per(sum.rows), r2GetsPerQuery: per(sum.r2Gets), tuplesPerQuery: per(sum.tuplesRead) };
   }
   return {
     measuredS: config.durationS, offeredPerS: due / config.durationS, okPerS: ok / config.durationS,
     due, sent, shed, ok, replayed, errors, writeLatencyMs: latencyOf(write.toData()),
-    reads, readErrors, rywMisses, readLatencyMs: latencyOf(read.toData()), lagMaxMs, perSecond,
+    reads, readErrors, rywMisses, readLatencyMs: latencyOf(read.toData()),
+    queries, queriesPerS: queries / config.durationS, queryErrors, queryShed, queryLatencyMs: latencyOf(query.toData()), byKind,
+    lagMaxMs, perSecond,
   };
+}
+
+type Flush = Readonly<{ at: number; stalenessMs: number; facts: number; totalMs: number }>;
+
+function summarizeFlushes(flushes: readonly Flush[], startAt: number, endAt: number) {
+  const during = flushes.filter((f) => f.at >= startAt && f.at <= endAt + 5_000);
+  const staleness = during.map((f) => f.stalenessMs).sort((a, b) => a - b);
+  const at = (p: number) => (staleness.length === 0 ? null : staleness[Math.min(staleness.length - 1, Math.floor(p * staleness.length))]!);
+  return { flushes: during.length, facts: during.reduce((n, f) => n + f.facts, 0), shardStalenessMs: { p50: at(0.5), p99: at(0.99), max: staleness.at(-1) ?? null } };
 }
 
 function countBy(values: readonly string[]): Record<string, number> {
@@ -364,10 +505,6 @@ async function coloOf(): Promise<string | null> {
   } catch {
     return null;
   }
-}
-
-function emptyHistogram(): HistogramData {
-  return { buckets: [], maxMs: 0 };
 }
 
 function sleep(ms: number): Promise<void> {
