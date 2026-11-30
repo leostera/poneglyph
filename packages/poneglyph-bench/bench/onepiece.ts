@@ -20,7 +20,7 @@ import { join } from "node:path";
 import type { BuiltinClause, DatalogQuery, Term } from "../../poneglyph/src/datalog/ast.ts";
 import { parseDatalogQuery } from "../../poneglyph/src/datalog/parser.ts";
 import type { DatalogValue } from "../../poneglyph/src/datalog/value.ts";
-import { epochOf } from "../src/keys.ts";
+import { epochOf } from "../../poneglyph/src/storage/keys.ts";
 import { canonicalRows, rowsDigest, type PoolQuery, type QueryPool, type Row } from "../src/rows.ts";
 import { accessHeaders, API_ORIGIN, BENCH_ORIGIN, ENVIRONMENT, provenance, RESULTS_DIR, save, stamp, versions } from "./harness.ts";
 

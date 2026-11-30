@@ -3,8 +3,9 @@ import { bindings, defineConfig, exports } from "cf/config";
 import * as api from "./src/index.ts" with { type: "cf-worker" };
 import * as bench from "./src/bench.ts" with { type: "cf-worker" };
 
-// RFD0008 prototype, an experiment on throwaway resources in lostera-individual-account only.
-// Two Workers from one config: the API (default mode) and its load generator (`--mode bench`), so
+// Hosted benchmarks of Poneglyph's storage (RFD0008), on throwaway resources in
+// lostera-individual-account only. The resource names are the prototype's, so its recorded runs
+// stay where they were. Two Workers from one config: the API (default mode) and its load generator (`--mode bench`), so
 // the generator's CPU never shares an isolate with a partition. Both are served only on custom
 // domains behind the "poneglyph-partitioned" Access application ("Just Me", and a Service Auth
 // policy for the benchmark harness's token), with no workers.dev or preview URLs, and both check

@@ -1,16 +1,14 @@
 {
-  "name": "@leostera/poneglyph-partitioned",
+  "name": "@leostera/poneglyph-bench",
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "RFD0008 prototype: Poneglyph writes on partitioned logs, with an index in R2. Experiment only.",
+  "description": "Hosted benchmarks of Poneglyph's storage: an API Worker behind Access, an open-loop load generator, query pools, results and charts.",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --config vitest.config.ts",
     "deploy:api": "bun run typecheck && cf deploy --profile lostera",
     "deploy:bench": "bun run typecheck && cf deploy --profile lostera --mode bench",
-    "bench": "bun --use-system-ca bench/run.ts",
-    "smoke": "bun --use-system-ca bench/smoke.ts"
+    "bench": "bun --use-system-ca bench/run.ts"
   },
   "dependencies": {
     "jose": "6.2.13"
@@ -21,8 +19,6 @@
     "@types/node": "25.6.0",
     "cf": "1.0.0-beta.14",
     "typescript": "5.9.3",
-    "vite": "8.3.4",
-    "@cloudflare/vitest-plugin": "1.4.0",
-    "vitest": "4.1.7"
+    "vite": "8.3.4"
   }
 }

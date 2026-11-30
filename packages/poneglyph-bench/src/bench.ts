@@ -16,11 +16,13 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { accessConfig, authenticate, isCrossSiteWrite, isRefusal, refusal, type AccessEnv } from "./access.ts";
-import type { GraphStatus, QueryAnswer, QueryBody, QueryMetrics, TransactBody, TransactReceipt } from "./api.ts";
-import { Histogram, latencyOf, type HistogramData } from "./histogram.ts";
+import { Histogram, latencyOf, type HistogramData } from "../../poneglyph/src/storage/histogram.ts";
+import { epochOf } from "../../poneglyph/src/storage/keys.ts";
+import type {
+  GraphStatus, QueryAnswer, QueryBody, ServedQueryMetrics as QueryMetrics, TransactBody, TransactReceipt,
+} from "../../poneglyph/src/storage/operations.ts";
+import type { RootStatus } from "../../poneglyph/src/storage/root.ts";
 import type { ApiResult, PoneglyphApi } from "./index.ts";
-import { epochOf } from "./keys.ts";
-import type { RootStatus } from "./root.ts";
 import { parseQueryPool, POOL_NAME, rowsDigest, type QueryPool } from "./rows.ts";
 
 export interface BenchEnv extends AccessEnv {
@@ -151,8 +153,8 @@ export type KindStats = {
   cacheHits: number; tuplesRead: number; scans: number; segmentsTouched: number; segmentsSkipped: number; latency: HistogramData; server: HistogramData;
 };
 
-/** One of a driver's slowest measured queries, with what the API said it spent. */
-export type SlowQuery = Readonly<{ kind: string; id: string | null; latencyMs: number; error: string | null; metrics: QueryMetrics | null }>;
+/** One of a driver's slowest measured queries, with what the API said it spent (its caches are in apiIsolates). */
+export type SlowQuery = Readonly<{ kind: string; id: string | null; latencyMs: number; error: string | null; metrics: Omit<QueryMetrics, "cache"> | null }>;
 
 /** An API isolate as the queries it answered saw it: how many, and its caches at the last one. */
 export type ApiIsolate = { queries: number; cache: QueryMetrics["cache"] | null };
@@ -341,7 +343,8 @@ export class LoadDriverDO extends DurableObject<BenchEnv> {
       stats.hist.record(latency);
       stats.serverHist.record(result.value.metrics.totalMs);
       measuredQueries.record(latency);
-      noteSlow({ kind, id: expected?.id ?? null, latencyMs: latency, error: null, metrics: { ...result.value.metrics, cache: undefined } });
+      const { cache: _cache, ...spent } = result.value.metrics;
+      noteSlow({ kind, id: expected?.id ?? null, latencyMs: latency, error: null, metrics: spent });
       if (m) {
         stats.edgeHits += m.edgeHits;
         stats.r2Gets += m.r2Gets;
