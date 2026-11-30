@@ -42,7 +42,7 @@ This is a Bun workspace. Install **Bun 1.4.2** and **Node.js 26**: Bun manages d
 | [`packages/poneglyph-bench`](packages/poneglyph-bench/) | Hosted benchmarks: an open-loop load generator, query pools, results and charts |
 | [`packages/write-path-bench`](packages/write-path-bench/) | The pinned One Piece corpus, prepared as facts |
 | [`tests/conformance`](tests/conformance/) | Independent correctness oracle and disk-backed E2E tests within the root test battery |
-| `examples/*` | Three individually built, typechecked and offline-tested client examples |
+| [`examples/quickstart`](examples/quickstart/), [`examples/shared-todo`](examples/shared-todo/) | Apps that bind an instance: the smallest one, and a shared TODO list with live updates |
 | [`sites/poneglyph.dev`](sites/poneglyph.dev/) | The project's landing page |
 
 One root `bun.lock` pins dependencies. Private harnesses link the library with `workspace:*`, consuming its built package exports. From the repository root:
@@ -51,7 +51,7 @@ One root `bun.lock` pins dependencies. Private harnesses link the library with `
 bun install --frozen-lockfile
 bun test                   # the complete unified Vitest battery
 bun run check              # workspace typechecks and the same test battery
-bun run build              # portable package + Workers + all example/site builds
+bun run build              # the package, the instance Worker, and every example and site
 bun run test:focused       # optional focused correctness subset
 # bun run test:small       # optional declared-case warm/cold checkpoint
 ```
@@ -60,42 +60,26 @@ At the repository root, `bun test`, `bun run test`, and `bun run check` all ente
 
 ## Try it locally
 
-The repository includes a runnable Worker prototype with an HTTP API. Start it locally (no Cloudflare account resources are created):
+`bun run dev` runs the [quickstart](examples/quickstart/) app with a local instance beside it; no Cloudflare account resources are created:
 
 ```sh
 bun install --frozen-lockfile
-bun run check
+bun run build:package
 bun run dev
+curl -X POST http://localhost:5173/release
 ```
 
-Use the local URL printed by `bun run dev` as `PONEGLYPH_URL`, then run the typed client example in a second terminal:
-
-```sh
-PONEGLYPH_URL=http://127.0.0.1:5173 bun run --cwd examples/client-quickstart run
-```
-
-Each example has its own `build`, `typecheck`, `check`, `test` and explicit `run` command. The default workspace gates never run the cloud smoke/load entrypoints. The quickstart uses `createDatabase`, defines a graph-scoped handle, writes facts with a caller-provided idempotency key, and runs a Datalog query. The Worker serves `POST /v1/graphs/{graphId}/transactions`, `/query` and `/schema`, and `GET /v1/graphs/{graphId}/status`. Graph IDs use lowercase letters, digits, and hyphens. Query results include the watermark they read at and a read token, which the client sends back so the next call sees the caller's writes.
+Each example is an app Worker that binds an instance, as yours would. Each has `dev`, `build`, `typecheck` and `check`; its tests run the app and an instance together in Miniflare, and its `smoke` script checks a deployed copy, which the default gates never run. Graph IDs use lowercase letters, digits, and hyphens. Answers include the watermark they read at and a read token: a graph handle sends its last one back, so its next call sees its own writes.
 
 There is one storage implementation, in `packages/poneglyph/src/storage/` ([RFD0008](docs/rfds/RFD0008-fast-state-facts.md)). A write is one row in one of the graph's partition logs, Durable Objects picked by the write's client request token. Index shards move each closed 50 ms epoch into immutable segments in R2 and publish the graph's watermark; queries read the segments at the watermark and add the caller's own newer writes from the partitions. Writes are ordered by a hybrid clock, (epoch, partition, offset), not by one graph-wide sequence. Multiple graph IDs remain separate graphs.
 
 ## Deploying to Cloudflare
 
-Deploy only after the local checks pass and after adapting [`packages/poneglyph/cloudflare.config.ts`](packages/poneglyph/cloudflare.config.ts) to resources you control. Its checked-in Worker name and hostname belong to an isolated validation setup; choose a unique Worker name, hostname, Durable Object namespaces and R2 bucket for your account. Cloudflare deployment creates billable resources.
-
-```sh
-cd packages/poneglyph
-bun run cf auth whoami
-bun run check
-bun run build
-bun run cf deploy --dry-run
-bun run deploy
-```
-
-The [Cloudflare operations and validation material in RFD0004](docs/rfds/RFD0004-expandable-cloudflare-sharding.md#local-operating-and-review-gates) covers runtime configuration, isolated deployment validation, cost/evidence limits, and cleanup. Do not run large capacity or throughput experiments against a shared or production deployment.
+`bunx @leostera/poneglyph create my-db` makes a project that deploys an instance to your account; your apps then bind it ([package README](packages/poneglyph/README.md), [RFD0009](docs/rfds/RFD0009-self-hosted-instances.md)). Deploying creates billable resources, and an instance needs the Workers Paid plan. Nothing in this repository deploys an instance; `packages/poneglyph-bench` deploys its own hosted benchmarks, to throwaway resources. Do not run large capacity or throughput experiments against a shared or production deployment.
 
 ## Prototype status and limits
 
-This is an experimental `0.1.0` implementation, not a released compatibility promise or a production SLA. A transaction holds at most 1,000 facts and 1,000,000 bytes. A query reads at most 50,000 fact writes and returns at most 10,000 rows and 2,000,000 bytes, within 10 seconds. Other callers see a write once the watermark passes it, a few seconds after it is acknowledged. [RFD0008](docs/rfds/RFD0008-fast-state-facts.md) records what its prototype measured on Cloudflare, and the conditions: they are not production capacity or tail-latency claims.
+`0.1.0` is on npm and experimental: it is not a compatibility promise or a production SLA. A transaction holds at most 1,000 facts and 1,000,000 bytes. A query reads at most 50,000 fact writes and returns at most 10,000 rows and 2,000,000 bytes, within 10 seconds. Other callers see a write once the watermark passes it, a few seconds after it is acknowledged. [RFD0008](docs/rfds/RFD0008-fast-state-facts.md) records what its prototype measured on Cloudflare, and the conditions: they are not production capacity or tail-latency claims.
 
 ## Technical details
 

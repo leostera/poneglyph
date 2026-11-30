@@ -57,7 +57,7 @@ export default {
 };
 ```
 
-`getGraph` checks the app's grant and returns a handle with `transact`, `query` and `getSchema`; a read-only grant's handle refuses `transact`. For one independent read, `env.PONEGLYPH.query({ graphId, query, readToken? })` returns the answer without a handle, in its own execution context and request budgets.
+`getGraph` checks the app's grant and returns a handle with `transact`, `query` and `getSchema`; a read-only grant's handle refuses `transact`. Two complete apps do this: the [quickstart](../../examples/quickstart/) and a shared [TODO list](../../examples/shared-todo/) with live updates. For one independent read, `env.PONEGLYPH.query({ graphId, query, readToken? })` returns the answer without a handle, in its own execution context and request budgets.
 
 ## Local development
 
