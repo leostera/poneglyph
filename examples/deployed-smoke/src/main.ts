@@ -25,7 +25,9 @@ export async function main(environment: NodeJS.ProcessEnv = process.env, fetcher
   // operator safely replay this exact logical request after uncertain delivery.
   const committed = await graph.transact(facts, {clientRequestToken});
   const replayed = await graph.transact(facts, {clientRequestToken});
-  assert.deepEqual(replayed, committed, "same token/input must return the original transaction witness");
+  assert.deepEqual([replayed.txId, replayed.replayed], [committed.txId, true], "same token/input must return the original transaction");
+  // The client sends the read token of its last answer, so the query reads these writes even
+  // before the graph's watermark has passed them.
   const query = await graph.query('schema:name(Entity, Name), startsWith(Name, "Poneglyph scale-out test")');
   const expected = facts.map(fact => JSON.stringify([{ type: "string", value: fact.entity }, { type: "string", value: fact.value.value }])).sort();
   const actual = query.rows.map(row => {
@@ -33,9 +35,8 @@ export async function main(environment: NodeJS.ProcessEnv = process.env, fetcher
     return JSON.stringify([row["Entity"], row["Name"]]);
   }).sort();
   assert.deepEqual(actual, expected, "exact typed multiset of all acknowledged entities/names");
-  // Neither a graph-global scalar clock nor one physical root is promised by G.
   console.log(JSON.stringify({baseUrl: endpoint.origin, graphId, txId: committed.txId, factsWritten: facts.length,
-    replayTxId: replayed.txId, snapshotSeq: query.snapshotSeq,
+    replayTxId: replayed.txId, watermark: query.watermark,
     rows: query.rows.length, metrics: query.metrics }, null, 2));
 }
 

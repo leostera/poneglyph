@@ -25,10 +25,12 @@ export async function quickstart(url: string, fetcher: typeof fetch = fetch) {
   const graph = createDatabase({ url, fetch: fetcher }).defineGraph({ id: "release-assistant" });
   // Reusing this logical request token with the same facts makes retries idempotent.
   const {txId} = await graph.transact(facts, {clientRequestToken: "release:quickstart-v1"});
+  // The client sends the read token of its last answer, so this query sees the write at once,
+  // before the graph's watermark has passed it.
   const result = await graph.query(
     'app:service:blocked-by(Service, Task), app:task:status(Task, "open"), app:task:owner(Task, Owner)',
   );
-  return { txId, snapshotSeq: result.snapshotSeq, rows: result.rows };
+  return { txId, watermark: result.watermark, rows: result.rows };
 }
 
 export async function main(): Promise<void> {

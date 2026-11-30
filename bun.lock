@@ -16,32 +16,11 @@
         "vitest": "4.1.7",
       },
     },
-    "examples/capacity-simulation": {
-      "name": "@poneglyph/example-capacity-simulation",
-      "dependencies": {
-        "@leostera/poneglyph": "workspace:*",
-      },
-      "devDependencies": {
-        "@types/node": "25.6.0",
-        "esbuild": "0.28.2",
-        "tsx": "4.23.15",
-        "typescript": "5.9.3",
-      },
-    },
     "examples/client-quickstart": {
       "name": "@poneglyph/example-client-quickstart",
       "dependencies": {
         "@leostera/poneglyph": "workspace:*",
       },
-      "devDependencies": {
-        "@types/node": "25.6.0",
-        "esbuild": "0.28.2",
-        "tsx": "4.23.15",
-        "typescript": "5.9.3",
-      },
-    },
-    "examples/deployed-benchmark": {
-      "name": "@poneglyph/example-deployed-benchmark",
       "devDependencies": {
         "@types/node": "25.6.0",
         "esbuild": "0.28.2",
@@ -65,19 +44,6 @@
       "name": "@poneglyph/example-deployed-todo-smoke",
       "dependencies": {
         "ws": "8.21.0",
-      },
-      "devDependencies": {
-        "@types/node": "25.6.0",
-        "esbuild": "0.28.2",
-        "tsx": "4.23.15",
-        "typescript": "5.9.3",
-      },
-    },
-    "examples/onepiece-load": {
-      "name": "@poneglyph/example-onepiece-load",
-      "dependencies": {
-        "@leostera/poneglyph": "workspace:*",
-        "saxes": "6.0.0",
       },
       "devDependencies": {
         "@types/node": "25.6.0",
@@ -486,17 +452,11 @@
 
     "@phosphor-icons/react": ["@phosphor-icons/react@2.1.10", "", { "peerDependencies": { "react": ">= 16.8", "react-dom": ">= 16.8" } }, "sha512-vt8Tvq8GLjheAZZYa+YG/pW7HDbov8El/MANW8pOAz4eGxrwhnbfrQZq0Cp4q8zBEu8NIhHdnr+r8thnfRSNYA=="],
 
-    "@poneglyph/example-capacity-simulation": ["@poneglyph/example-capacity-simulation@workspace:examples/capacity-simulation"],
-
     "@poneglyph/example-client-quickstart": ["@poneglyph/example-client-quickstart@workspace:examples/client-quickstart"],
-
-    "@poneglyph/example-deployed-benchmark": ["@poneglyph/example-deployed-benchmark@workspace:examples/deployed-benchmark"],
 
     "@poneglyph/example-deployed-smoke": ["@poneglyph/example-deployed-smoke@workspace:examples/deployed-smoke"],
 
     "@poneglyph/example-deployed-todo-smoke": ["@poneglyph/example-deployed-todo-smoke@workspace:examples/deployed-todo-smoke"],
-
-    "@poneglyph/example-onepiece-load": ["@poneglyph/example-onepiece-load@workspace:examples/onepiece-load"],
 
     "@poneglyph/site-playground": ["@poneglyph/site-playground@workspace:sites/onepiece.poneglyph.dev"],
 

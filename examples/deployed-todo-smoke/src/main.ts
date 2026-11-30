@@ -59,8 +59,8 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
     title: `deployed smoke ${Date.now()}`,
     list: "todo:list:todo",
   }, cookie);
-  const taskId = created["taskId"];
-  if (typeof taskId !== "string") throw new Error("task creation did not return taskId");
+  const taskId = created["taskId"], createdToken = created["readToken"];
+  if (typeof taskId !== "string" || typeof createdToken !== "string") throw new Error("task creation did not return taskId and readToken");
   const firstClient = await connect(wsUrl.toString(), cookie, endpoint.origin);
   let secondClient: Socket | undefined;
   const pending: Promise<Record<string, unknown>>[] = [];
@@ -72,9 +72,11 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
     // Observe failures immediately while HTTP is in flight; retain the original
     // promises for assertions and drain them even if the move request fails.
     for (const message of pending) void message.catch(() => {});
-    const moved = await postJson(`${baseUrl}/api/todo/tasks/${taskId}/move`, { toList: "todo:list:done" }, cookie);
-    const txId = moved["txId"];
-    if (typeof txId !== "string") throw new Error(`task move did not return a transaction witness: ${JSON.stringify(moved)}`);
+    // The move reads the task first: with the creation's read token, it finds it before the
+    // graph's watermark has passed the creation.
+    const moved = await postJson(`${baseUrl}/api/todo/tasks/${taskId}/move`, { toList: "todo:list:done" }, cookie, createdToken);
+    const txId = moved["txId"], movedToken = moved["readToken"];
+    if (typeof txId !== "string" || typeof movedToken !== "string") throw new Error(`task move did not return a transaction and read token: ${JSON.stringify(moved)}`);
     const [eventA, eventB] = await Promise.all([firstMessage, secondMessage]);
     for (const event of [eventA, eventB]) {
       if (event["type"] !== "invalidate" || event["graphId"] !== "todo-shared-2026" || event["txId"] !== txId) {
@@ -83,12 +85,12 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
     }
 
     const visible = await postJson(`${baseUrl}/v1/graphs/todo-shared-2026/query`, {
-      query: `todo:task-list("todo:task:${taskId}", List)`,
+      query: `todo:task-list("todo:task:${taskId}", List)`, readToken: movedToken,
     }, cookie);
     const rows = visible["rows"];
     if (!Array.isArray(rows) || rows.length !== 1 || !isRecord(rows[0]) ||
         !isRecord(rows[0]["List"]) || rows[0]["List"]["type"] !== "string" || rows[0]["List"]["value"] !== "todo:list:done") {
-      throw new Error(`cross-shard move was not fully visible after its successful transaction: ${JSON.stringify(visible)}`);
+      throw new Error(`a read with the move's read token did not see the move: ${JSON.stringify(visible)}`);
     }
     console.log(JSON.stringify({
       baseUrl: endpoint.origin,
@@ -97,12 +99,12 @@ export async function main(environment: NodeJS.ProcessEnv = process.env): Promis
       invalidPassphrase: badPassword.status,
       unauthenticatedWebSocket: deniedWsStatus,
       graphId: "todo-shared-2026",
-      initialSnapshotSeq: snapshot["snapshotSeq"],
+      initialWatermark: snapshot["watermark"],
       taskId,
-      crossShardMove: {txId},
+      move: {txId},
       authenticatedLiveClients: 2,
-      invalidationSentAfterVisibleCommit: true,
-      querySnapshotSeq: visible["snapshotSeq"],
+      invalidationSentAfterStoredMove: true,
+      queryWatermark: visible["watermark"],
       queryRows: rows.length,
     }, null, 2));
   } finally {
@@ -172,10 +174,10 @@ async function getJson(url: string, cookie: string): Promise<Record<string, unkn
   return value;
 }
 
-async function postJson(url: string, body: unknown, cookie: string): Promise<Record<string, unknown>> {
+async function postJson(url: string, body: unknown, cookie: string, readToken?: string): Promise<Record<string, unknown>> {
   const response = await fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json", cookie },
+    headers: { "content-type": "application/json", cookie, ...(readToken === undefined ? {} : { "poneglyph-read-token": readToken }) },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(15_000),
   });

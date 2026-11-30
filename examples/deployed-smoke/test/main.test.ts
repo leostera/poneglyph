@@ -8,14 +8,16 @@ function fakeEndpoint(corrupt = false) {
   const writes: Record<string, unknown>[] = [];
   const fetcher: typeof fetch = async (input, init) => {
     const body: Record<string, unknown> = JSON.parse(String(init?.body));
+    // A graph answers with the caller's read token, moved past what it saw; here, the same one.
+    const readToken = body["readToken"];
     if (String(input).endsWith("/transactions")) {
       writes.push(body);
-      return Response.json({txId: "poneglyph:tx:smoke-witness"});
+      return Response.json({ txId: "poneglyph:tx:smoke-witness", replayed: writes.length > 1, readToken });
     }
     const facts = writes[0]?.["facts"] as { entity: string; value: { value: string } }[];
     const rows = facts.map(fact => ({ Entity: { type: "string", value: fact.entity }, Name: { type: "string", value: fact.value.value } }));
     if (corrupt) rows[0]!.Name.value = "wrong value with unchanged row count";
-    return Response.json({ snapshotSeq: 11, rows, metrics: { scanCalls: 1, shardRequests: 16, tuplesRead: 4, bytesRead: 400, directoryRequests: 16 } });
+    return Response.json({ rows, watermark: 11, consistency: "own-writes", readToken, metrics: { totalMs: 4, manifestMs: 1, tailMs: 1, evaluationMs: 2, waitedMs: 0, restarts: 0, tailTxs: 1, source: { scans: 1, tuplesRead: 4, segmentsTouched: 0, blocksRead: 0, bytesRead: 0, r2Gets: 0, edgeHits: 0, cacheHits: 0 } } });
   };
   return { writes, fetcher };
 }
@@ -27,13 +29,13 @@ test("deployment target is explicit and rejects credentials, unrelated hosts and
   }
 });
 
-test("smoke verifies original identity/payload and exact typed rows without assuming a one-root/global clock", async () => {
+test("smoke verifies original identity/payload and exact typed rows of its own writes", async () => {
   const endpoint = fakeEndpoint(), log = vi.spyOn(console, "log").mockImplementation(() => {});
   await main(target, endpoint.fetcher);
   assert.equal(endpoint.writes.length, 2);
   assert.equal(typeof endpoint.writes[0]?.["clientRequestToken"], "string");
   assert.equal(Object.hasOwn(endpoint.writes[0]!, "txId"), false);
-  assert.deepEqual(endpoint.writes[0], endpoint.writes[1]);
+  assert.deepEqual([endpoint.writes[1]?.["facts"], endpoint.writes[1]?.["clientRequestToken"]], [endpoint.writes[0]?.["facts"], endpoint.writes[0]?.["clientRequestToken"]]);
   assert.equal(log.mock.calls.length, 1);
 });
 
