@@ -1,14 +1,19 @@
 import { parseDatalogValue, type DatalogValue } from "./datalog/value.js";
 import { parseDatalogQuery } from "./datalog/parser.js";
-import { parseFactBatch } from "./domain/fact.js";
+import { parseFactDrafts } from "./domain/fact.js";
 import type { FactValue } from "./domain/fact-value.js";
 import { parseGraphId, type GraphId } from "./domain/graph-id.js";
 import { isRecord, type ParseError } from "./domain/result.js";
 import { parseClientRequestToken, parseTransactionId, type TransactionId } from "./domain/identifiers.js";
-import type { QueryTiming } from "./domain/query-timing.js";
+import { parseQueryMetrics, type QueryMetrics } from "./domain/query-metrics.js";
+import {
+  encodeReadToken, mergeReadTokens, newReadToken, parseConsistency, parseReadToken,
+  type Consistency, type ReadToken, type ReadTokenState,
+} from "./domain/read-token.js";
 import { parseGraphSchemaObservation, type GraphSchemaObservation } from "./domain/schema-observation.js";
-export type { QueryTiming } from "./domain/query-timing.js";
-export type { GraphSchemaObservation, ObservedField, ObservedValueTag, SchemaSnapshotOwner } from "./domain/schema-observation.js";
+export type { QueryMetrics, ReadCosts } from "./domain/query-metrics.js";
+export type { Consistency, ReadToken } from "./domain/read-token.js";
+export type { GraphSchemaObservation, ObservedField, ObservedValueTag } from "./domain/schema-observation.js";
 
 export type FetchFunction = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -29,32 +34,34 @@ export type FactInput = Readonly<{
   retraction?: boolean;
 }>;
 
+/**
+ * A graph client reads its own writes: it carries a read token from every answer to its next call.
+ * `readToken` sends another one for this call instead, such as one from another process, and
+ * leaves the client's own as it was.
+ */
 export type TransactionOptions = Readonly<{
   clientRequestToken?: string;
+  readToken?: string;
   signal?: AbortSignal;
 }>;
 
-export type QueryOptions = Readonly<{ signal?: AbortSignal }>;
-
-export type TransactionReceipt = Readonly<{ txId: TransactionId }>;
-
-export type QueryMetrics = Readonly<{
-  scanCalls: number;
-  shardRequests: number;
-  distinctShardsTouched?: number;
-  treeReadLeaseAcquisitions?: number;
-  tuplesRead: number;
-  bytesRead: number;
-  directoryRequests: number;
-  cacheHits?: number;
-  timing?: QueryTiming;
+export type QueryOptions = Readonly<{
+  consistency?: Consistency;
+  readToken?: string;
+  signal?: AbortSignal;
 }>;
+
+/** `replayed`: a retry with the same client request token, answered from the first write. */
+export type TransactionReceipt = Readonly<{ txId: TransactionId; replayed: boolean; readToken: ReadToken }>;
 
 export type QueryBinding = Readonly<Record<string, DatalogValue>>;
 
 export type QueryResult = Readonly<{
   rows: readonly QueryBinding[];
-  snapshotSeq: number;
+  /** Every write in an epoch at or below this one is reflected, with the caller's own writes above it. */
+  watermark: number;
+  consistency: Consistency;
+  readToken: ReadToken;
   metrics: QueryMetrics;
 }>;
 
@@ -165,15 +172,17 @@ class DatabaseWithGraph extends Database implements DatabaseWithDefaultGraph {
 }
 
 class HttpGraphClient implements GraphClient {
+  /** What this client has seen: sent with every call, and merged with every answer's token. */
+  private token: ReadTokenState = newReadToken();
+
   constructor(
     private readonly transport: HttpTransport,
     readonly id: GraphId,
   ) {}
 
   async transact(facts: readonly FactInput[], options: TransactionOptions = {}): Promise<TransactionReceipt> {
-    const normalizedFacts = normalizeFacts(facts);
-    const batch = parseFactBatch({ txId: "poneglyph:validation:client-request", facts: normalizedFacts });
-    if (!batch.ok) throw new PoneglyphInputError(batch.error.message, batch.error);
+    const drafts = parseFactDrafts(facts);
+    if (!drafts.ok) throw new PoneglyphInputError(drafts.error.message, drafts.error);
 
     const token = options.clientRequestToken === undefined
       ? undefined
@@ -181,17 +190,23 @@ class HttpGraphClient implements GraphClient {
     if (token !== undefined && !token.ok) throw new PoneglyphInputError(token.error.message, token.error);
 
     const body = {
-      facts: batch.value.facts,
+      facts: drafts.value,
+      readToken: this.readTokenFor(options),
       ...(token === undefined ? {} : { clientRequestToken: token.value }),
     };
     const response = await this.transport.post(graphPath(this.id, "transactions"), body, options.signal);
-    return parseTransactionReceipt(response);
+    const txId = parseTransactionId(response["txId"], "receipt.txId");
+    if (!txId.ok || typeof response["replayed"] !== "boolean") {
+      throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid transaction receipt");
+    }
+    return Object.freeze({ txId: txId.value, replayed: response["replayed"], readToken: this.carry(response["readToken"], options) });
   }
 
   async getSchema(options: QueryOptions = {}): Promise<GraphSchemaObservation> {
-    const response = await this.transport.post(graphPath(this.id, "schema"), {}, options.signal);
+    const response = await this.transport.post(graphPath(this.id, "schema"), this.readBody(options), options.signal);
     const schema = parseGraphSchemaObservation(response);
     if (!schema.ok) throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid graph schema observation");
+    this.carry(schema.value.readToken, options);
     return schema.value;
   }
 
@@ -200,12 +215,34 @@ class HttpGraphClient implements GraphClient {
     const parsedQuery = parseDatalogQuery(source);
     if (!parsedQuery.ok) throw new PoneglyphInputError(parsedQuery.error.message, parsedQuery.error);
 
-    const response = await this.transport.post(
-      graphPath(this.id, "query"),
-      { query: source },
-      options.signal,
-    );
-    return parseQueryResult(response);
+    const response = await this.transport.post(graphPath(this.id, "query"), { query: source, ...this.readBody(options) }, options.signal);
+    const result = parseQueryResult(response);
+    this.carry(result.readToken, options);
+    return result;
+  }
+
+  private readBody(options: QueryOptions): Readonly<{ readToken: string; consistency?: Consistency }> {
+    const consistency = parseConsistency(options.consistency, "options.consistency");
+    if (!consistency.ok) throw new PoneglyphInputError(consistency.error.message, consistency.error);
+    return { readToken: this.readTokenFor(options), ...(options.consistency === undefined ? {} : { consistency: consistency.value }) };
+  }
+
+  private readTokenFor(options: Readonly<{ readToken?: string }>): string {
+    if (options.readToken === undefined) return encodeReadToken(this.token);
+    const given = parseReadToken(options.readToken, "options.readToken");
+    if (!given.ok) throw new PoneglyphInputError(given.error.message, given.error);
+    return options.readToken;
+  }
+
+  /** The answer's token; merged into this client's own unless the call sent another. */
+  private carry(input: unknown, options: Readonly<{ readToken?: string }>): ReadToken {
+    const answer = parseReadToken(input, "readToken");
+    if (!answer.ok) throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid read token");
+    if (options.readToken === undefined) {
+      if (answer.value.session !== this.token.session) throw new PoneglyphProtocolError("Poneglyph Worker returned a read token of another session");
+      this.token = mergeReadTokens(this.token, answer.value);
+    }
+    return input as ReadToken;
   }
 }
 
@@ -282,14 +319,6 @@ class HttpTransport {
   }
 }
 
-function normalizeFacts(facts: readonly FactInput[]): readonly unknown[] {
-  if (!Array.isArray(facts)) throw new PoneglyphInputError("facts must be an array");
-  return facts.map((fact) => {
-    if (!isRecord(fact)) return fact;
-    return { ...fact, retraction: fact["retraction"] ?? false };
-  });
-}
-
 function graphPath(graphId: GraphId, action: "transactions" | "query" | "schema"): string {
   return `/v1/graphs/${encodeURIComponent(graphId)}/${action}`;
 }
@@ -318,24 +347,25 @@ function parseHeaders(input: HeadersInit | undefined): Headers {
   }
 }
 
-function parseTransactionReceipt(input: Record<string, unknown>): TransactionReceipt {
-  const txId = parseTransactionId(input["txId"], "receipt.txId");
-  if (!txId.ok) throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid transaction receipt");
-  return Object.freeze({ txId: txId.value });
-}
-
 function parseQueryResult(input: Record<string, unknown>): QueryResult {
-  const snapshotSeq = input["snapshotSeq"];
-  if (typeof snapshotSeq !== "number" || !Number.isSafeInteger(snapshotSeq) || snapshotSeq < 0) {
-    throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid query snapshot sequence");
+  const watermark = input["watermark"];
+  if (typeof watermark !== "number" || !Number.isSafeInteger(watermark) || watermark < 0) {
+    throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid query watermark");
   }
+  const consistency = parseConsistency(input["consistency"]);
+  if (!consistency.ok || input["consistency"] === undefined) throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid query consistency");
+  const readToken = input["readToken"];
+  if (!parseReadToken(readToken).ok) throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid read token");
   const rows = input["rows"];
   if (!Array.isArray(rows)) throw new PoneglyphProtocolError("Poneglyph Worker returned invalid query rows");
   const metrics = parseQueryMetrics(input["metrics"]);
+  if (!metrics.ok) throw new PoneglyphProtocolError(`Poneglyph Worker returned invalid query metrics (${metrics.error.path})`);
   return Object.freeze({
     rows: Object.freeze(rows.map((row, index) => parseQueryBinding(row, index))),
-    snapshotSeq,
-    metrics,
+    watermark,
+    consistency: consistency.value,
+    readToken: readToken as ReadToken,
+    metrics: metrics.value,
   });
 }
 
@@ -350,43 +380,6 @@ function parseQueryBinding(input: unknown, index: number): QueryBinding {
     binding[variable] = parsedValue.value;
   }
   return Object.freeze(binding);
-}
-
-function parseQueryMetrics(input: unknown): QueryMetrics {
-  if (!isRecord(input)) throw new PoneglyphProtocolError("Poneglyph Worker returned invalid query metrics");
-  return Object.freeze({
-    scanCalls: readMetric(input, "scanCalls"),
-    shardRequests: readMetric(input, "shardRequests"),
-    ...(input["distinctShardsTouched"] === undefined ? {} : {distinctShardsTouched: readMetric(input, "distinctShardsTouched")}),
-    ...(input["treeReadLeaseAcquisitions"] === undefined ? {} : {treeReadLeaseAcquisitions: readMetric(input, "treeReadLeaseAcquisitions")}),
-    tuplesRead: readMetric(input, "tuplesRead"),
-    bytesRead: readMetric(input, "bytesRead"),
-    directoryRequests: readMetric(input, "directoryRequests"),
-    ...(input["cacheHits"] === undefined ? {} : {cacheHits: readMetric(input, "cacheHits")}),
-    ...(input["timing"] === undefined ? {} : {timing: parseQueryTiming(input["timing"])}),
-  });
-}
-
-function parseQueryTiming(input: unknown): QueryTiming {
-  if (!isRecord(input)) throw new PoneglyphProtocolError("Poneglyph Worker returned invalid query timing");
-  const timing = {
-    executionMs: readMetric(input, "executionMs"),
-    snapshotMs: readMetric(input, "snapshotMs"),
-    evaluationMs: readMetric(input, "evaluationMs"),
-    releaseMs: readMetric(input, "releaseMs"),
-  };
-  if (timing.executionMs < timing.snapshotMs + timing.evaluationMs + timing.releaseMs) {
-    throw new PoneglyphProtocolError("Poneglyph Worker returned inconsistent query timing");
-  }
-  return Object.freeze(timing);
-}
-
-function readMetric(input: Record<string, unknown>, name: string): number {
-  const value = input[name];
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    throw new PoneglyphProtocolError(`Poneglyph Worker returned invalid query metric ${name}`);
-  }
-  return value;
 }
 
 function isRetryableStatus(status: number): boolean {

@@ -1,86 +1,85 @@
-import { ROUTING_VERSION } from "./constants.js";
-import { parseGraphId } from "../domain/graph-id.js";
-import { parsed, rejected, type ParseResult } from "../domain/result.js";
+// Keys, epochs, and how writes and reads move a read token (RFD0008, specs/partitioned-writes.ts).
+//
+// A key is (ts, partition, offset). `ts` is a hybrid logical clock packed in one number:
+// epoch × 2^16 + counter, where an epoch is a 50 ms slot of the partition's wall clock and the
+// counter orders dependent writes inside one slot. Keys order every transaction of a graph.
 
-const PREFIX_BRAND: unique symbol = Symbol("VirtualPrefix");
-const KEY_BRAND: unique symbol = Symbol("VirtualKey");
+import { parseReadToken, type ReadTokenState } from "../domain/read-token.js";
+import { rejected, type ParseResult } from "../domain/result.js";
 
-export type VirtualPrefix = string & Readonly<{ [PREFIX_BRAND]: true }>;
-export type VirtualKey = string & Readonly<{ [KEY_BRAND]: true }>;
+export const EPOCH_MS = 50;
+export const COUNTER = 65_536;
 
-export const ROOT_PREFIX = "" as VirtualPrefix;
+export type Ts = number;
 
-export function parseVirtualPrefix(input: unknown): ParseResult<VirtualPrefix> {
-  if (typeof input !== "string" || input.length > 256 || !/^[01]*$/.test(input)) {
-    return rejected("prefix", "expected a 0/1 prefix no deeper than 256 bits");
+export function epochOf(ts: Ts): number {
+  return Math.floor(ts / COUNTER);
+}
+
+export function firstTsOf(epoch: number): Ts {
+  return epoch * COUNTER;
+}
+
+/** The highest ts in an epoch: a reader at watermark w has seen everything up to lastTsOf(w). */
+export function lastTsOf(epoch: number): Ts {
+  return epoch * COUNTER + (COUNTER - 1);
+}
+
+export function wallEpoch(nowMs: number): number {
+  return Math.floor(nowMs / EPOCH_MS);
+}
+
+export function epochEndMs(epoch: number): number {
+  return (epoch + 1) * EPOCH_MS;
+}
+
+export type Key = Readonly<{ ts: Ts; partition: number; offset: number }>;
+
+export function compareKeys(a: Key, b: Key): number {
+  return a.ts - b.ts || a.partition - b.partition || a.offset - b.offset;
+}
+
+/**
+ * The ts a partition stamps a write with: not below its last stamp (offsets then order its writes),
+ * not below its clock, after what the caller has seen (rule dependentWritesAfter), and after the
+ * last epoch it handed off as closed (rule closedEpochsStayClosed).
+ */
+export function stampTs(input: Readonly<{ lastTs: Ts; nowMs: number; after: Ts; closedEpoch: number }>): Ts {
+  return Math.max(input.lastTs, firstTsOf(wallEpoch(input.nowMs)), input.after + 1, firstTsOf(input.closedEpoch + 1));
+}
+
+/**
+ * A read token sent to a graph of `partitionCount` partitions: well formed, and naming only its
+ * partitions. A token from another graph, or from before a resize, is refused, not trusted.
+ */
+export function decodeToken(input: unknown, partitionCount: number): ParseResult<ReadTokenState> {
+  const token = parseReadToken(input);
+  if (!token.ok) return token;
+  if (token.value.partitions.some((p) => p >= partitionCount)) return rejected("readToken", "read token names partitions this graph does not have");
+  return token;
+}
+
+/** After a write at `key`: the session has seen it, and its partition holds a write of the session above any watermark read. */
+export function afterWrite(token: ReadTokenState, key: Key): ReadTokenState {
+  const partitions = token.partitions.includes(key.partition) ? token.partitions : [...token.partitions, key.partition].sort((x, y) => x - y);
+  return Object.freeze({ session: token.session, after: Math.max(token.after, key.ts), partitions: Object.freeze(partitions) });
+}
+
+/** After a read at `watermark`: the session has seen everything up to it, and keeps only the partitions still holding its writes above it. */
+export function afterRead(token: ReadTokenState, watermark: number, stillAbove: readonly number[]): ReadTokenState {
+  return Object.freeze({
+    session: token.session,
+    after: Math.max(token.after, lastTsOf(watermark)),
+    partitions: Object.freeze(token.partitions.filter((p) => stillAbove.includes(p))),
+  });
+}
+
+/** FNV-1a, for routing a client request token to a partition and a field to an index bucket. */
+export function hash32(text: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
   }
-  return parsed(input as VirtualPrefix);
-}
-
-export function parseVirtualKey(input: unknown): ParseResult<VirtualKey> {
-  if (typeof input !== "string" || !/^[a-f0-9]{64}$/.test(input)) {
-    return rejected("virtualKey", "expected a 256-bit lowercase hexadecimal key");
-  }
-  return parsed(input as VirtualKey);
-}
-
-export async function virtualKeyForEntity(graphId: string, entity: string): Promise<VirtualKey> {
-  const graph = parseGraphId(graphId);
-  if (!graph.ok) throw new TypeError("cannot route an invalid graph ID");
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`${graph.value}\u0000${entity}`),
-  );
-  const hex = [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-  return hex as VirtualKey;
-}
-
-export function bitAt(key: VirtualKey, depth: number): "0" | "1" {
-  if (!Number.isInteger(depth) || depth < 0 || depth >= 256) {
-    throw new RangeError("virtual-key bit depth must be in 0..255");
-  }
-  const nibble = Number.parseInt(key[Math.floor(depth / 4)] ?? "0", 16);
-  return (nibble & (1 << (3 - (depth % 4)))) === 0 ? "0" : "1";
-}
-
-export function prefixOfKey(key: VirtualKey, depth: number): VirtualPrefix {
-  if (!Number.isInteger(depth) || depth < 0 || depth > 256) {
-    throw new RangeError("virtual-key prefix depth must be in 0..256");
-  }
-  let prefix = "";
-  for (let bit = 0; bit < depth; bit += 1) prefix += bitAt(key, bit);
-  return prefix as VirtualPrefix;
-}
-
-export function matchesPrefix(key: VirtualKey, prefix: VirtualPrefix): boolean {
-  return prefixOfKey(key, prefix.length) === prefix;
-}
-
-export function childPrefix(prefix: VirtualPrefix, bit: "0" | "1"): VirtualPrefix {
-  if (prefix.length >= 256) throw new RangeError("a full-depth virtual-key prefix cannot be split");
-  return `${prefix}${bit}` as VirtualPrefix;
-}
-
-export function shardObjectName(graphId: string, prefix: VirtualPrefix = ROOT_PREFIX): string {
-  const graph = parseGraphId(graphId);
-  if (!graph.ok) throw new TypeError("cannot name a shard for an invalid graph ID");
-  const token = prefix === ROOT_PREFIX ? "root" : `${prefix.length.toString(16)}-${packPrefix(prefix)}`;
-  return `graph:${graph.value}:node:v${ROUTING_VERSION}:${token}`;
-}
-
-export function coordinatorObjectName(graphId: string): string {
-  const graph = parseGraphId(graphId);
-  if (!graph.ok) throw new TypeError("cannot name a coordinator for an invalid graph ID");
-  return `graph:${graph.value}:coordinator:v${ROUTING_VERSION}`;
-}
-
-function packPrefix(prefix: VirtualPrefix): string {
-  let packed = "";
-  for (let offset = 0; offset < prefix.length; offset += 4) {
-    const bits = prefix.slice(offset, offset + 4).padEnd(4, "0");
-    packed += Number.parseInt(bits, 2).toString(16);
-  }
-  return packed;
+  return h >>> 0;
 }

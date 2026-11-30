@@ -1,36 +1,35 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
-const runBenchmark = process.env["PONEGLYPH_RUN_BENCH"] === "1";
-const runTraffic = process.env["PONEGLYPH_RUN_TRAFFIC"] === "1";
-
+// The storage Worker in workerd, with real Durable Objects, alarms and an R2 bucket (miniflare).
 export default defineConfig({
-  define: {
-    "import.meta.env.PONEGLYPH_RUN_BENCH": JSON.stringify(runBenchmark ? "1" : "0"),
-  },
   plugins: [
     cloudflareTest({
       main: "./src/worker.ts",
       miniflare: {
         compatibilityDate: "2026-10-06",
         bindings: {
+          DEFAULT_PARTITIONS: "4",
+          LOCATION_HINT: "weur",
+          TOKEN_WINDOW_MS: "10000",
+          // Tests fire the index check themselves (runDurableObjectAlarm), so none fires after a test has ended.
+          INDEX_CHECK_MS: "600000",
+          CACHE_ORIGIN: "https://poneglyph.test",
           TODO_SHARED_PASSPHRASE: "test-only-shared-passphrase",
-          PONEGLYPH_RUN_BENCH: runBenchmark ? "1" : "0",
-          PONEGLYPH_RUN_TRAFFIC: runTraffic ? "1" : "0",
         },
         durableObjects: {
-          GRAPH_FACADES: { className: "GraphCoordinatorDO", useSQLite: true },
-          GRAPH_LEDGERS: { className: "GraphLedgerDO", useSQLite: true },
-          GRAPH_TREES: { className: "GraphTreeDO", useSQLite: true },
-          GRAPH_SHARDS: { className: "GraphShardDO", useSQLite: true },
+          PARTITIONS: { className: "PartitionDO", useSQLite: true },
+          SHARDS: { className: "IndexShardDO", useSQLite: true },
+          ROOTS: { className: "GraphRootDO", useSQLite: true },
           TODO_HUBS: { className: "TodoHubDO", useSQLite: true },
         },
+        r2Buckets: ["INDEX"],
       },
     }),
   ],
   test: {
     restoreMocks: true,
-    testTimeout: 20_000,
-    hookTimeout: 20_000,
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
   },
 });

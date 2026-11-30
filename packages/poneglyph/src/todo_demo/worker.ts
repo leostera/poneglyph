@@ -1,9 +1,10 @@
+import type { StorageEnv } from "../storage/environment.js";
 import { jsonResponse } from "../storage/http.js";
 import { hasSameOriginWebSocket, handleTodoLogin, hasTodoSession } from "./auth.js";
 import { TODO_PAGE } from "./page.js";
 import { handleTodoApi, TODO_GRAPH_ID } from "./service.js";
 
-export async function handleTodoRequest(request: Request, env: Env): Promise<Response | undefined> {
+export async function handleTodoRequest(request: Request, env: Env & StorageEnv): Promise<Response | undefined> {
   const path = new URL(request.url).pathname;
   if (path === "/todo" && request.method === "GET") {
     return new Response(TODO_PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
@@ -13,7 +14,7 @@ export async function handleTodoRequest(request: Request, env: Env): Promise<Res
     return handleTodoLogin(request, env);
   }
   const graphPath = /^\/v1\/graphs\/([^/]+)\//.exec(path);
-  const isSharedTodoGraph = graphPath !== null && decodeURIComponent(graphPath[1] ?? "") === TODO_GRAPH_ID;
+  const isSharedTodoGraph = graphPath !== null && decodedSegment(graphPath[1] ?? "") === TODO_GRAPH_ID;
   if (!path.startsWith("/api/todo/") && !isSharedTodoGraph) return undefined;
   if (request.method === "POST" && !hasSameOriginHttp(request)) {
     return jsonResponse({ error: "same-origin request required" }, 403);
@@ -41,5 +42,14 @@ function hasSameOriginHttp(request: Request): boolean {
     return new URL(origin).origin === new URL(request.url).origin;
   } catch {
     return false;
+  }
+}
+
+/** A path segment decoded, or undefined when it is not valid percent-encoding: the graph routes refuse those. */
+function decodedSegment(segment: string): string | undefined {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
   }
 }

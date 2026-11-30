@@ -1,14 +1,12 @@
-import { runInDurableObject } from "cloudflare:test";
-import { env, exports } from "cloudflare:workers";
+import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import {transactionCoordinatorName} from "../src/storage/forest.js";
-import { TODO_GRAPH_ID, TODO_LISTS } from "../src/todo_demo/service.js";
+import { CONSISTENCY_HEADER, READ_TOKEN_HEADER, TODO_GRAPH_ID, TODO_LISTS } from "../src/todo_demo/service.js";
 
 const origin = "https://poneglyph.test";
 const passphrase = "test-only-shared-passphrase";
 
 describe("authenticated reactive TODO demo", () => {
-  it("commits a cross-shard task move before invalidating both authenticated clients", async () => {
+  it("moves a task in one transaction, then invalidates every page with a token that reads it", async () => {
     const denied = await request("/api/todo/snapshot");
     expect(denied.status).toBe(401);
     const exposedGraph = await request(`/v1/graphs/${TODO_GRAPH_ID}/query`, {
@@ -47,7 +45,7 @@ describe("authenticated reactive TODO demo", () => {
     expect(bypassWrite.status).toBe(403);
     const snapshot = await request("/api/todo/snapshot", { headers: { cookie } });
     expect(snapshot.status).toBe(200);
-    expect(await snapshot.json()).toMatchObject({ graphId: TODO_GRAPH_ID, snapshotSeq: 0, tasks: [] });
+    expect(await snapshot.json()).toMatchObject({ graphId: TODO_GRAPH_ID, watermark: expect.any(Number), readToken: expect.any(String), tasks: [] });
 
     const deniedSocket = await request("/api/todo/ws", { headers: { upgrade: "websocket", origin } });
     expect(deniedSocket.status).toBe(401);
@@ -62,36 +60,41 @@ describe("authenticated reactive TODO demo", () => {
     });
     expect(created.status).toBe(200);
     const task: unknown = await created.json();
-    if (!isRecord(task) || typeof task["taskId"] !== "string") throw new Error("task creation response is invalid");
+    if (!isRecord(task) || typeof task["taskId"] !== "string" || typeof task["readToken"] !== "string") throw new Error("task creation response is invalid");
     const taskId = task["taskId"];
 
     const firstClient = await connect(cookie);
     const secondClient = await connect(cookie);
     const firstEvent = nextMessage(firstClient);
     const secondEvent = nextMessage(secondClient);
+    // The move reads the task's list with the page's token: the task was made a moment ago, above the watermark.
     const moved = await request(`/api/todo/tasks/${taskId}/move`, {
-      method: "POST", headers: { cookie, origin }, body: JSON.stringify({ toList: TODO_LISTS.done }),
+      method: "POST", headers: { cookie, origin, [READ_TOKEN_HEADER]: task["readToken"] }, body: JSON.stringify({ toList: TODO_LISTS.done }),
     });
     expect(moved.status).toBe(200);
     const moveResult: unknown = await moved.json();
-    if (!isRecord(moveResult) || typeof moveResult["txId"] !== "string") {
+    if (!isRecord(moveResult) || typeof moveResult["txId"] !== "string" || typeof moveResult["readToken"] !== "string") {
       throw new Error("move response is invalid");
     }
 
     const [eventA, eventB] = await Promise.all([firstEvent, secondEvent]);
-    expect(eventA).toMatchObject({type: "invalidate", graphId: TODO_GRAPH_ID, txId: moveResult["txId"]});
+    expect(eventA).toMatchObject({ type: "invalidate", graphId: TODO_GRAPH_ID, txId: moveResult["txId"], readToken: expect.any(String) });
     expect(eventB).toEqual(eventA);
-    const visible = await request("/api/todo/snapshot", { headers: { cookie } });
-    expect(visible.status).toBe(200);
-    const visibleBody: unknown = await visible.json();
-    expect(visibleBody).toMatchObject({snapshotSeq: expect.any(Number), tasks: [{id: taskId, title: "Review the storage invariants", list: TODO_LISTS.done}]});
+    const movedTask = { id: taskId, title: "Review the storage invariants", list: TODO_LISTS.done };
 
-    const metadata = await runInDurableObject(env.GRAPH_LEDGERS.getByName(await transactionCoordinatorName(TODO_GRAPH_ID, moveResult["txId"])), (_instance, state) =>
-      state.storage.sql.exec<{plan_json: string}>("SELECT plan_json FROM candidate_transactions WHERE tx_id = ?", moveResult["txId"]).one().plan_json);
-    const plan: unknown = JSON.parse(metadata);
-    if (!isRecord(plan) || !Array.isArray(plan["participants"])) throw new Error("missing committed participant plan");
-    expect(plan["participants"].length).toBeGreaterThanOrEqual(2);
-    expect(plan["participants"].length).toBeLessThanOrEqual(3);
+    // The page that moved it reads its own write at once.
+    const own = await request("/api/todo/snapshot", { headers: { cookie, [READ_TOKEN_HEADER]: moveResult["readToken"] } });
+    expect(own.status).toBe(200);
+    expect(await own.json()).toMatchObject({ tasks: [movedTask] });
+
+    // Another page reads the invalidation's token as a snapshot: once the watermark has passed the move.
+    const converged = await request("/api/todo/snapshot", {
+      headers: { cookie, [READ_TOKEN_HEADER]: String(eventA["readToken"]), [CONSISTENCY_HEADER]: "snapshot" },
+    });
+    expect(converged.status).toBe(200);
+    const convergedBody: unknown = await converged.json();
+    expect(convergedBody).toMatchObject({ tasks: [movedTask] });
+    if (!isRecord(convergedBody) || typeof convergedBody["watermark"] !== "number") throw new Error("snapshot response is invalid");
     firstClient.close();
     secondClient.close();
   });

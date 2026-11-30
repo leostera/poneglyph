@@ -47,9 +47,7 @@
     "check": "bun run workers:types && bun run typecheck && bun run test",
     "build": "bun run workers:types && bun run typecheck && cf build",
     "deploy": "bun run workers:types && bun run typecheck && cf deploy",
-    "workers:types": "cf workers types",
-    "bench:local": "PONEGLYPH_RUN_BENCH=1 bun run --cwd ../.. vitest run --config vitest.config.ts --project=worker packages/poneglyph/tests/throughput-bench.test.ts --reporter=verbose",
-    "test:traffic:local": "PONEGLYPH_RUN_TRAFFIC=1 bun run --cwd ../.. vitest run --config vitest.config.ts --project=worker packages/poneglyph/tests/traffic-correctness.test.ts --reporter=verbose"
+    "workers:types": "cf workers types"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.0-beta.sha-91c870c02",

@@ -1,4 +1,4 @@
-import { parseFactId, parseStatedAt, parseTransactionId, parseUri, type FactId, type StatedAt, type TransactionId, type Uri } from "./identifiers.js";
+import { parseTransactionId, parseUri, type TransactionId, type Uri } from "./identifiers.js";
 import { parseFactValue, type FactValue } from "./fact-value.js";
 import { isRecord, parsed, rejected, type ParseResult } from "./result.js";
 
@@ -8,12 +8,6 @@ export type FactDraft = Readonly<{
   field: Uri;
   value: FactValue;
   retraction: boolean;
-}>;
-
-export type StoredFact = FactDraft & Readonly<{
-  factId: FactId;
-  statedAt: StatedAt;
-  txId: TransactionId;
 }>;
 
 export type NonEmptyReadonlyArray<T> = readonly [T, ...T[]];
@@ -47,24 +41,17 @@ export function parseFactDraft(input: unknown, path = "fact"): ParseResult<FactD
   }));
 }
 
-export function parseStoredFact(input: unknown, path = "fact"): ParseResult<StoredFact> {
-  if (!isRecord(input)) return rejected(path, "expected a stored fact object");
-
-  const draft = parseFactDraft(input, path);
-  if (!draft.ok) return draft;
-  const factId = parseFactId(input["factId"], `${path}.factId`);
-  if (!factId.ok) return factId;
-  const statedAt = parseStatedAt(input["statedAt"], `${path}.statedAt`);
-  if (!statedAt.ok) return statedAt;
-  const txId = parseTransactionId(input["txId"], `${path}.txId`);
-  if (!txId.ok) return txId;
-
-  return parsed(Object.freeze({
-    ...draft.value,
-    factId: factId.value,
-    statedAt: statedAt.value,
-    txId: txId.value,
-  }));
+/** A transaction's facts: a non-empty list, each parsed, where a missing `retraction` asserts. */
+export function parseFactDrafts(input: unknown, path = "facts"): ParseResult<NonEmptyReadonlyArray<FactDraft>> {
+  if (!Array.isArray(input) || input.length === 0) return rejected(path, "expected a non-empty array of facts");
+  const facts: FactDraft[] = [];
+  for (const [index, raw] of input.entries()) {
+    const withDefault = isRecord(raw) && raw["retraction"] === undefined ? { ...raw, retraction: false } : raw;
+    const fact = parseFactDraft(withDefault, `${path}[${index}]`);
+    if (!fact.ok) return fact;
+    facts.push(fact.value);
+  }
+  return parsed(Object.freeze(facts) as NonEmptyReadonlyArray<FactDraft>);
 }
 
 export function parseFactBatch(input: unknown, path = "batch"): ParseResult<FactBatch> {

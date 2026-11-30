@@ -1,17 +1,81 @@
-import { parseFactBatch, type FactBatch } from "../domain/fact.js";
-import { isRecord, rejected, type ParseResult } from "../domain/result.js";
-import { factAsJson } from "./protocol.js";
+// The graph's HTTP routes, for the Worker that hosts storage:
+//
+//   POST /v1/graphs/:id/transactions  { facts, clientRequestToken?, readToken? }
+//        → { txId, key, replayed, readToken }
+//   POST /v1/graphs/:id/query         { query, readToken?, consistency?: "own-writes" | "snapshot" }
+//        → { rows, watermark, consistency, readToken, metrics }
+//   POST /v1/graphs/:id/schema        { readToken?, consistency? }
+//        → { fields: [{ field, valueTags }], watermark, consistency, readToken }
+//   GET  /v1/graphs/:id/status        → the root, every index shard and every partition
+//
+// Callers pass the readToken of their last answer to read their own writes.
 
-export async function readJsonBody(
-  request: Request,
-  maxBytes: number,
-): Promise<ParseResult<unknown>> {
-  if (request.body === null) return rejected("body", "request body is required");
+import type { ParseError } from "../domain/result.js";
+import { isRecord } from "../domain/result.js";
+import { MAX_REQUEST_BYTES } from "./constants.js";
+import type { StorageEnv } from "./environment.js";
+import { GraphError, query, schema, status, transact } from "./operations.js";
+
+const ROUTE = /^\/v1\/graphs\/([^/]+)\/(transactions|query|schema|status)$/;
+
+/** Answers a graph route, or undefined when `request` is for none. */
+export async function handleGraphRequest(request: Request, env: StorageEnv): Promise<Response | undefined> {
+  const match = ROUTE.exec(new URL(request.url).pathname);
+  if (match === null) return undefined;
+  let graph: string;
+  try {
+    graph = decodeURIComponent(match[1]!);
+  } catch {
+    return jsonResponse({ error: "graph id is not valid percent-encoding", retryable: false }, 400);
+  }
+  const action = match[2]!;
+  if (action === "status") {
+    if (request.method !== "GET") return jsonResponse({ error: "method not allowed", retryable: false }, 405, { allow: "GET" });
+    return respond(() => status(env, graph));
+  }
+  if (request.method !== "POST") return jsonResponse({ error: "method not allowed", retryable: false }, 405, { allow: "POST" });
+  const body = await readJsonBody(request, MAX_REQUEST_BYTES);
+  if (!body.ok) return jsonResponse({ error: body.error.message, retryable: false }, body.status);
+  if (!isRecord(body.value)) return jsonResponse({ error: "request body must be a JSON object", retryable: false }, 400);
+  const input = body.value;
+  if (action === "transactions") return respond(() => transact(env, graph, input));
+  if (action === "query") return respond(() => query(env, graph, input));
+  return respond(() => schema(env, graph, input));
+}
+
+/** Runs an operation and answers with its result, or with the failure as `graphFailure` describes it. */
+export async function respond<T>(run: () => Promise<T>): Promise<Response> {
+  try {
+    return jsonResponse(await run());
+  } catch (error) {
+    const failure = graphFailure(error);
+    return jsonResponse({ error: failure.message, retryable: failure.retryable }, failure.status, failure.retryable ? { "retry-after": "1" } : undefined);
+  }
+}
+
+export type GraphFailure = Readonly<{ status: number; message: string; retryable: boolean }>;
+
+/**
+ * How a failed operation is answered. A refusal as itself; a layout out of range as 400; anything
+ * else as a retryable 503 that says no more than that storage failed, since a write may or may not
+ * be stored.
+ */
+export function graphFailure(error: unknown): GraphFailure {
+  if (error instanceof GraphError) return { status: error.status, message: error.message, retryable: error.retryable };
+  if (error instanceof RangeError) return { status: 400, message: error.message, retryable: false };
+  console.error(JSON.stringify({ event: "graph.failed", error: error instanceof Error ? error.message : String(error) }));
+  return { status: 503, message: "storage failed; a write may or may not be stored", retryable: true };
+}
+
+export type JsonBody = Readonly<{ ok: true; value: unknown }> | Readonly<{ ok: false; status: 400 | 413; error: ParseError }>;
+
+/** Reads a JSON body of at most `maxBytes`, cancelling a longer one unread, and always releases the reader. */
+export async function readJsonBody(request: Request, maxBytes: number): Promise<JsonBody> {
+  if (request.body === null) return { ok: false, status: 400, error: { path: "body", message: "request body is required" } };
   const reader = request.body.getReader();
   const decoder = new TextDecoder();
   let text = "";
   let size = 0;
-
   try {
     while (true) {
       const chunk = await reader.read();
@@ -19,55 +83,26 @@ export async function readJsonBody(
       size += chunk.value.byteLength;
       if (size > maxBytes) {
         await reader.cancel();
-        return rejected("body", `request body exceeds the ${maxBytes}-byte limit`);
+        return { ok: false, status: 413, error: { path: "body", message: `request body exceeds the ${maxBytes}-byte limit` } };
       }
       text += decoder.decode(chunk.value, { stream: true });
     }
     text += decoder.decode();
   } catch {
-    return rejected("body", "could not read the request body");
+    return { ok: false, status: 400, error: { path: "body", message: "could not read the request body" } };
   } finally {
     reader.releaseLock();
   }
-
   try {
-    const value: unknown = JSON.parse(text);
-    return { ok: true, value };
+    return { ok: true, value: JSON.parse(text) as unknown };
   } catch {
-    return rejected("body", "request body must be valid JSON");
+    return { ok: false, status: 400, error: { path: "body", message: "request body must be valid JSON" } };
   }
 }
 
-export function parseBatchBody(input: unknown): ParseResult<Readonly<{ batch: FactBatch; json: string }>> {
-  const batch = parseFactBatch(input);
-  if (!batch.ok) return batch;
-  const json = canonicalBatchJson(batch.value);
-  return { ok: true, value: Object.freeze({ batch: batch.value, json }) };
-}
-
-export function canonicalBatchJson(batch: FactBatch): string {
-  return JSON.stringify({
-    txId: batch.txId,
-    facts: batch.facts.map(factAsJson),
-  });
-}
-
-export async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 export function jsonResponse(body: unknown, status = 200, extraHeaders?: HeadersInit): Response {
-  return jsonStringResponse(JSON.stringify(body), status, extraHeaders);
-}
-
-export function jsonStringResponse(serialized: string, status = 200, extraHeaders?: HeadersInit): Response {
   const headers = new Headers(extraHeaders);
   headers.set("content-type", "application/json; charset=utf-8");
   headers.set("cache-control", "no-store");
-  return new Response(serialized, { status, headers });
-}
-
-export function requestObject(value: unknown): ParseResult<Record<string, unknown>> {
-  return isRecord(value) ? { ok: true, value } : rejected("body", "expected a JSON object");
+  return new Response(JSON.stringify(body), { status, headers });
 }

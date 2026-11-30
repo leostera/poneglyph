@@ -1,0 +1,266 @@
+// Queries on the index, checked against an oracle: the same Datalog engine over every write held in
+// memory (ActiveFacts), resolved by key order. Writes go through the real path (partitions, index
+// shards, the root's manifest, R2 segments), so what is tested is the index and how queries read it.
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { parseDatalogQuery } from "../../src/datalog/parser.js";
+import { evaluateDatalog } from "../../src/datalog/evaluator.js";
+import type { FactValue } from "../../src/domain/fact-value.js";
+import { GraphError, query, status, transact, type TransactReceipt } from "../../src/storage/operations.js";
+import type { StorageEnv } from "../../src/storage/environment.js";
+import { compareFacts, resolveActive, type IndexedFact } from "../../src/storage/facts.js";
+import { ActiveFacts } from "./support/active-facts.js";
+import { epochOf } from "../../src/storage/keys.js";
+import { aveEntriesOf, avePrefix, blockMayHold, blocksFor, eavPrefix, encodeSegment, entriesUnder, readEavFacts, type SegmentHeader, type SegmentRef } from "../../src/storage/segment.js";
+import { factValueToDatalogValues } from "../../src/datalog/value.js";
+import { fromWire } from "../../src/storage/facts.js";
+
+const testEnv = env as unknown as StorageEnv;
+let graphs = 0;
+const freshGraph = (layout: string) => `q${Date.now().toString(36)}-${graphs++}-${layout}`;
+
+type Draft = { source: string; entity: string; field: string; value: FactValue; retraction: boolean };
+
+async function write(graph: string, facts: Draft[], readToken?: string): Promise<TransactReceipt> {
+  const body = { facts, ...(readToken ? { readToken } : {}) };
+  return transact(testEnv, graph, body);
+}
+
+async function waitForWatermark(graph: string, epoch: number, timeoutMs = 20_000) {
+  const started = Date.now();
+  for (;;) {
+    const s = await status(testEnv, graph);
+    if (s.root.watermark >= epoch) return s;
+    if (Date.now() - started > timeoutMs) throw new Error(`watermark ${s.root.watermark} did not reach ${epoch}`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
+/** Rows as a sorted bag, so answers compare whatever order the engine produced them in. */
+const bag = (rows: readonly Readonly<Record<string, unknown>>[]) => rows.map((r) => JSON.stringify(Object.entries(r).sort())).sort();
+
+async function oracle(writes: readonly IndexedFact[], source: string) {
+  const parsed = parseDatalogQuery(source);
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  const rows: Record<string, unknown>[] = [];
+  for await (const b of evaluateDatalog(parsed.value, new ActiveFacts(resolveActive(writes)))) rows.push(Object.fromEntries(b));
+  return rows;
+}
+
+function indexed(receipt: TransactReceipt, facts: readonly Draft[]): IndexedFact[] {
+  return facts.map((f, index) => ({ ...receipt.key, index, ...f }));
+}
+
+function rng(seed: number): () => number {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe("segments", () => {
+  const fact = (entity: string, value: FactValue, ts = 1): IndexedFact => ({
+    ts, partition: 0, offset: 0, index: 0, source: "s:1", entity, field: "f:1", value, retraction: false,
+  });
+
+  it("find a prefix in blocks whose bounds were truncated", () => {
+    const long = `e:${"x".repeat(300)}`;
+    const block = { lo: eavPrefix("f:1", long).slice(0, 120), hi: `${eavPrefix("f:1", long).slice(0, 120)}\uffff` };
+    expect(blockMayHold(block, eavPrefix("f:1", long))).toBe(true);
+    expect(blockMayHold(block, eavPrefix("f:1", "e:a"))).toBe(false);
+    expect(blockMayHold(block, eavPrefix("f:1"))).toBe(true);
+    expect(blockMayHold({ lo: "f:1\u0000e:b", hi: "f:1\u0000e:c" }, eavPrefix("f:1", "e:a"))).toBe(false);
+    expect(blockMayHold({ lo: "f:1\u0000e:b", hi: "f:1\u0000e:c" }, eavPrefix("f:1", "e:d"))).toBe(false);
+  });
+
+  it("round-trip through R2, multi-byte text included", async () => {
+    const facts = Array.from({ length: 700 }, (_, i) => fact(`e:${i}`, { type: "text", value: `værdi ${i} ✓` }, i));
+    const { bytes, ref } = encodeSegment(facts, 10);
+    const name = `test/segments/${Date.now()}.seg`;
+    await testEnv.INDEX.put(name, bytes);
+    const back = await readEavFacts(testEnv.INDEX, { name, ...ref } satisfies SegmentRef);
+    expect(back.sort(compareFacts)).toEqual(facts);
+    expect(ref.facts).toBe(700);
+  });
+});
+
+describe("queries on the index", () => {
+  it("answer like the oracle across flushes, compaction, retractions, lists and numbers", { timeout: 90_000 }, async () => {
+    const graph = freshGraph("p4-s2");
+    const random = rng(7);
+    const fields = ["app:task:status", "app:task:owner", "app:task:tags", "app:task:points", "app:task:blocked-by"];
+    const entities = Array.from({ length: 30 }, (_, i) => `app:task:${i}`);
+    const statuses = ["open", "done", "blocked"];
+    const valueFor = (field: string): FactValue => {
+      switch (field) {
+        case "app:task:status": return { type: "text", value: statuses[Math.floor(random() * 3)]! };
+        case "app:task:owner": return { type: "reference", value: `app:person:${Math.floor(random() * 4)}` };
+        case "app:task:tags": return { type: "list", value: [{ type: "text", value: `t${Math.floor(random() * 3)}` }, { type: "text", value: `t${Math.floor(random() * 3)}` }] };
+        case "app:task:points": return { type: "number", value: String(Math.floor(random() * 5)) };
+        default: return { type: "reference", value: entities[Math.floor(random() * entities.length)]! };
+      }
+    };
+    const all: IndexedFact[] = [];
+    const active: Draft[] = [];
+    let token: string | undefined;
+    let last = 0;
+    // Twelve rounds a little over a flush apart: each leaves a small segment per bucket it touched,
+    // enough for compaction to run (COMPACT_AT = 8).
+    for (let round = 0; round < 12; round++) {
+      const batch: Draft[] = [];
+      for (let i = 0; i < 6; i++) {
+        if (active.length > 0 && random() < 0.3) {
+          const victim = active.splice(Math.floor(random() * active.length), 1)[0]!;
+          batch.push({ ...victim, retraction: true });
+        } else {
+          const field = fields[Math.floor(random() * fields.length)]!;
+          const f: Draft = { source: `agent:${Math.floor(random() * 2)}`, entity: entities[Math.floor(random() * entities.length)]!, field, value: valueFor(field), retraction: false };
+          batch.push(f);
+          active.push(f);
+        }
+      }
+      if (random() < 0.2) batch.push({ source: "agent:0", entity: "app:task:999", field: "app:task:status", value: { type: "text", value: "never" }, retraction: true });
+      const receipt = await write(graph, batch, token);
+      token = receipt.readToken;
+      all.push(...indexed(receipt, batch));
+      last = Math.max(last, epochOf(receipt.key.ts));
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+    }
+    const s = await waitForWatermark(graph, last);
+    await waitForWatermark(graph, last + 30); // a couple more flushes, so compaction has run below the watermark
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const compacted = (await status(testEnv, graph)).shards.reduce((n, sh) => n + sh.compactions.runs, 0);
+    expect(compacted).toBeGreaterThan(0);
+    expect(s.root.indexed.facts).toBe(all.length);
+
+    const queries = [
+      `'app:task:status'(T, "open")`,
+      `'app:task:status'(T, S)`,
+      `'app:task:status'("app:task:3", S)`,
+      `'app:task:owner'(T, P)`,
+      `'app:task:tags'(T, "t1")`,
+      `'app:task:tags'(T, X)`,
+      `'app:task:points'(T, 3)`,
+      `'app:task:points'(T, N), N >= 2`,
+      `'app:task:blocked-by'(T, B), 'app:task:status'(B, "open")`,
+      `'app:task:status'(T, "done"), 'app:task:owner'(T, P)`,
+      `'app:task:owner'(T, P), 'app:task:tags'(T, "t0"), 'app:task:points'(T, N)`,
+      `'app:task:status'("app:task:999", S)`,
+    ];
+    for (const q of queries) {
+      const answer = await query(testEnv, graph, { query: q });
+      expect(bag(answer.rows), q).toEqual(bag(await oracle(all, q)));
+    }
+  });
+
+  it("add the caller's writes above the watermark, and agree with the oracle on them", { timeout: 60_000 }, async () => {
+    const graph = freshGraph("p4");
+    const seed: Draft[] = Array.from({ length: 20 }, (_, i) => ({ source: "agent:0", entity: `app:task:${i}`, field: "app:task:status", value: { type: "text", value: "open" }, retraction: false }));
+    const first = await write(graph, seed);
+    await waitForWatermark(graph, epochOf(first.key.ts));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    // Now, above the watermark: close five tasks and open one more, in one session.
+    const change: Draft[] = [
+      ...seed.slice(0, 5).map((f) => ({ ...f, retraction: true })),
+      ...seed.slice(0, 5).map((f) => ({ ...f, value: { type: "text", value: "done" } as FactValue })),
+      { source: "agent:0", entity: "app:task:20", field: "app:task:status", value: { type: "text", value: "open" }, retraction: false },
+    ];
+    const second = await write(graph, change, first.readToken);
+    const writes = [...indexed(first, seed), ...indexed(second, change)];
+    for (const q of [`'app:task:status'(T, "open")`, `'app:task:status'(T, "done")`, `'app:task:status'("app:task:2", S)`, `'app:task:status'(T, S)`]) {
+      const own = await query(testEnv, graph, { query: q, readToken: second.readToken });
+      expect(own.watermark).toBeLessThan(epochOf(second.key.ts));
+      expect(bag(own.rows), q).toEqual(bag(await oracle(writes, q)));
+    }
+    // Without the token the answer is the snapshot at the watermark: the seed alone.
+    const stale = await query(testEnv, graph, { query: `'app:task:status'(T, "open")` });
+    expect(stale.rows).toHaveLength(20);
+  });
+
+  it("read only the blocks a lookup needs", { timeout: 60_000 }, async () => {
+    const graph = freshGraph("p2");
+    const facts: Draft[] = Array.from({ length: 1_000 }, (_, i) => ({
+      source: "agent:0", entity: `app:task:${String(i).padStart(4, "0")}`, field: "app:task:status", value: { type: "text", value: i % 10 === 0 ? "open" : "done" }, retraction: false,
+    }));
+    const receipt = await write(graph, facts);
+    await waitForWatermark(graph, epochOf(receipt.key.ts));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const point = await query(testEnv, graph, { query: `'app:task:status'("app:task:0501", S)` });
+    expect(point.rows).toEqual([{ S: { type: "string", value: "done" } }]);
+    expect(point.metrics.source!.tuplesRead).toBeLessThanOrEqual(2 * 256); // one block, two if the entity straddles them
+    const byValue = await query(testEnv, graph, { query: `'app:task:status'(T, "open")` });
+    expect(byValue.rows).toHaveLength(100);
+    expect(byValue.metrics.source!.tuplesRead).toBeLessThanOrEqual(2 * 256);
+    const scan = await query(testEnv, graph, { query: `'app:task:status'(T, S)` });
+    expect(scan.rows).toHaveLength(1_000);
+    expect(scan.metrics.source!.tuplesRead).toBe(1_000);
+  });
+
+  it("refuse a query that reads more than the tuple budget", { timeout: 60_000 }, async () => {
+    const graph = freshGraph("p4");
+    let last = 0;
+    for (let round = 0; round < 51; round++) {
+      const facts: Draft[] = Array.from({ length: 1_000 }, (_, i) => ({
+        source: "agent:0", entity: `app:e:${round}:${i}`, field: "app:task:status", value: { type: "text", value: "x" }, retraction: false,
+      }));
+      last = Math.max(last, epochOf((await write(graph, facts)).key.ts));
+    }
+    await waitForWatermark(graph, last, 40_000);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await expect(query(testEnv, graph, { query: `'app:task:status'(T, S)` })).rejects.toSatisfy((e) => e instanceof GraphError && e.status === 413);
+  });
+});
+
+describe("finding a prefix by binary search", () => {
+  // A segment of several blocks, with entities long enough that block bounds are truncated, and
+  // both string and integer values: every prefix's entries must match a filter over every entry.
+  const long = "e:" + "x".repeat(150);
+  const facts: IndexedFact[] = [];
+  let offset = 0;
+  for (let e = 0; e < 90; e++) {
+    const entity = e % 9 === 0 ? `${long}${e}` : `e:${String(e).padStart(3, "0")}`;
+    for (let k = 0; k < 7; k++) {
+      const value: FactValue = k % 2 === 0 ? { type: "number", value: String((e * 7 + k) % 13) } : { type: "text", value: `v:${(e + k) % 11}` };
+      facts.push({ ts: 1_000 + offset, partition: 0, offset: offset++, index: 0, source: `s:${k % 3}`, entity, field: k < 5 ? "f:a" : "f:b", value, retraction: false });
+    }
+  }
+  const { bytes } = encodeSegment(facts, 99);
+  // Lengths count bytes, and bounds may hold U+FFFF (three bytes): decode from the bytes.
+  const headerLength = Number(new TextDecoder().decode(bytes.subarray(0, 10)));
+  const header = JSON.parse(new TextDecoder().decode(bytes.subarray(10, 10 + headerLength))) as SegmentHeader;
+  const body = bytes.subarray(10 + headerLength);
+  const blockOf = (b: SegmentHeader["eav"][number]) => JSON.parse(new TextDecoder().decode(body.subarray(b.offset, b.offset + b.length))) as unknown[];
+  const found = (section: "eav" | "ave", prefix: string) => blocksFor(header[section], prefix).flatMap((b) => entriesUnder(section, blockOf(b), prefix));
+
+  it("reads several blocks with truncated bounds", () => {
+    expect(header.eav.length).toBeGreaterThan(2);
+    expect(header.eav.some((b) => b.hi.endsWith("\uffff"))).toBe(true);
+  });
+
+  it("finds exactly the EAV entries of an entity, or of a field", () => {
+    const entities = [...new Set(facts.map((f) => f.entity))];
+    for (const field of ["f:a", "f:b", "f:c"]) {
+      for (const entity of [...entities, "e:000", "e:9999", "e:", long]) {
+        const want = facts.filter((f) => f.field === field && f.entity === entity).length;
+        expect(found("eav", eavPrefix(field, entity)).length, `${field} ${entity.slice(0, 12)}`).toBe(want);
+        for (const w of found("eav", eavPrefix(field, entity))) expect(fromWire(w).entity).toBe(entity);
+      }
+      expect(found("eav", eavPrefix(field)).length).toBe(facts.filter((f) => f.field === field).length);
+    }
+  });
+
+  it("finds exactly the AVE entries of a value, string or integer", () => {
+    for (const field of ["f:a", "f:b"]) {
+      const entries = facts.filter((f) => f.field === field).flatMap(aveEntriesOf);
+      const values = [...new Map(facts.flatMap((f) => factValueToDatalogValues(f.value)).map((v) => [`${v.type}:${v.value}`, v])).values()];
+      for (const dv of [...values, { type: "integer" as const, value: "99" }, { type: "string" as const, value: "v:" }]) {
+        const want = entries.filter((e) => e.dv.type === dv.type && e.dv.value === dv.value).length;
+        expect(found("ave", avePrefix(field, dv)).length, `${field} ${dv.type}:${dv.value}`).toBe(want);
+      }
+    }
+  });
+});
+

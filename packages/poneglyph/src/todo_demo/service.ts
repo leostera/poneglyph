@@ -1,6 +1,7 @@
 import { isRecord } from "../domain/result.js";
-import { coordinatorObjectName } from "../storage/keys.js";
-import { jsonResponse, readJsonBody } from "../storage/http.js";
+import type { StorageEnv } from "../storage/environment.js";
+import { graphFailure, jsonResponse, readJsonBody } from "../storage/http.js";
+import { query, transact } from "../storage/operations.js";
 import type { TodoInvalidation } from "./hub.js";
 
 export const TODO_GRAPH_ID = "todo-shared-2026";
@@ -11,17 +12,35 @@ export const TODO_LISTS = Object.freeze({
 
 const TODO_SOURCE = "agent:shared-todo-demo";
 
-export async function handleTodoApi(request: Request, env: Env): Promise<Response> {
+/**
+ * A page reads its own writes: every answer carries the read token to send next, in this header.
+ * An invalidation carries its write's token instead, which another page reads with snapshot
+ * consistency (the other header): once the graph's watermark has passed the write, so every page
+ * converges on the same snapshot.
+ */
+export const READ_TOKEN_HEADER = "poneglyph-read-token";
+export const CONSISTENCY_HEADER = "poneglyph-consistency";
+
+type TodoEnv = Env & StorageEnv;
+type ReadContext = Readonly<{ readToken?: string; consistency?: string }>;
+
+export async function handleTodoApi(request: Request, env: TodoEnv): Promise<Response> {
   const path = new URL(request.url).pathname;
-  if (path === "/api/todo/snapshot" && request.method === "GET") return await readSnapshot(env);
+  if (path === "/api/todo/snapshot" && request.method === "GET") return await readSnapshot(env, readContext(request));
   if (path === "/api/todo/tasks" && request.method === "POST") return await createTask(request, env);
   const move = /^\/api\/todo\/tasks\/([0-9a-f-]{36})\/move$/.exec(path);
   if (move !== null && request.method === "POST") return await moveTask(request, env, move[1] ?? "");
   return jsonResponse({ error: "not found" }, 404);
 }
 
-async function readSnapshot(env: Env): Promise<Response> {
-  const query = await runQuery(env, "todo:task-list(Task, List), schema:name(Task, Title)");
+function readContext(request: Request): ReadContext {
+  const readToken = request.headers.get(READ_TOKEN_HEADER);
+  const consistency = request.headers.get(CONSISTENCY_HEADER);
+  return { ...(readToken === null ? {} : { readToken }), ...(consistency === null ? {} : { consistency }) };
+}
+
+async function readSnapshot(env: TodoEnv, context: ReadContext): Promise<Response> {
+  const query = await runQuery(env, "todo:task-list(Task, List), schema:name(Task, Title)", context);
   if (!query.ok) return query.response;
   const tasks: Readonly<{ id: string; title: string; list: string }>[] = [];
   for (const row of query.rows) {
@@ -33,7 +52,8 @@ async function readSnapshot(env: Env): Promise<Response> {
   }
   return jsonResponse({
     graphId: TODO_GRAPH_ID,
-    snapshotSeq: query.snapshotSeq,
+    watermark: query.watermark,
+    readToken: query.readToken,
     tasks,
     lists: [
       { id: TODO_LISTS.todo, label: "To do" },
@@ -43,7 +63,7 @@ async function readSnapshot(env: Env): Promise<Response> {
   });
 }
 
-async function createTask(request: Request, env: Env): Promise<Response> {
+async function createTask(request: Request, env: TodoEnv): Promise<Response> {
   const input = await readJsonBody(request, 4_096);
   if (!input.ok || !isRecord(input.value)) return jsonResponse({ error: "expected a task object" }, 400);
   const title = input.value["title"];
@@ -57,20 +77,22 @@ async function createTask(request: Request, env: Env): Promise<Response> {
     fact(task, "schema:name", { type: "text", value: title.trim() }),
     fact(task, "todo:task-list", { type: "reference", value: list }),
     fact(list, "todo:contains", { type: "reference", value: task }),
-  ]);
+  ], readContext(request).readToken);
   if (!transaction.ok) return transaction.response;
   await publishInvalidation(env, transaction, [list]);
   return jsonResponse({ taskId, title: title.trim(), list, ...transaction });
 }
 
-async function moveTask(request: Request, env: Env, taskId: string): Promise<Response> {
+async function moveTask(request: Request, env: TodoEnv, taskId: string): Promise<Response> {
   const input = await readJsonBody(request, 4_096);
   if (!input.ok || !isRecord(input.value) || !isTodoList(input.value["toList"])) {
     return jsonResponse({ error: "expected a supported toList" }, 400);
   }
   const toList = input.value["toList"];
   const task = `todo:task:${taskId}`;
-  const current = await runQuery(env, `todo:task-list("${task}", List)`);
+  // Read with the caller's token, so a task it just made is there; write with the read's, so the
+  // retraction is ordered after the assertion the read saw (rule dependentWritesAfter).
+  const current = await runQuery(env, `todo:task-list("${task}", List)`, { ...readContext(request), consistency: "own-writes" });
   if (!current.ok) return current.response;
   const rows = current.rows.filter((row) => bindingString(row["List"]) !== undefined);
   if (rows.length !== 1) return jsonResponse({ error: "task not found or has an invalid list projection" }, 404);
@@ -83,50 +105,44 @@ async function moveTask(request: Request, env: Env, taskId: string): Promise<Res
     fact(task, "todo:task-list", { type: "reference", value: toList }),
     fact(fromList, "todo:contains", { type: "reference", value: task }, true),
     fact(toList, "todo:contains", { type: "reference", value: task }),
-  ]);
+  ], current.readToken);
   if (!transaction.ok) return transaction.response;
   await publishInvalidation(env, transaction, [fromList, toList]);
   return jsonResponse({ taskId, fromList, toList, ...transaction });
 }
 
-async function commitFacts(env: Env, facts: readonly unknown[]): Promise<
-  | Readonly<{ok: true; txId: string}>
-  | Readonly<{ok: false; response: Response}>
-> {
-  const response = await env.GRAPH_FACADES.getByName(coordinatorObjectName(TODO_GRAPH_ID)).fetch(
-    `https://coordinator.internal/v1/graphs/${TODO_GRAPH_ID}/transactions`,
-    {
-      method: "POST",
-      headers: {"content-type": "application/json"},
-      body: JSON.stringify({facts}),
-    },
-  );
-  const body: unknown = await response.json().catch(() => undefined);
-  if (!response.ok || !isRecord(body) || typeof body["txId"] !== "string") {
-    return {ok: false, response: jsonResponse(isRecord(body) ? body : {error: "transaction failed"}, response.status || 502)};
-  }
-  return {ok: true, txId: body["txId"]};
-}
-
-async function runQuery(env: Env, query: string): Promise<
-  | Readonly<{ ok: true; rows: readonly Record<string, unknown>[]; snapshotSeq: number; metrics: unknown }>
+async function commitFacts(env: TodoEnv, facts: readonly unknown[], readToken: string | undefined): Promise<
+  | Readonly<{ ok: true; txId: string; readToken: string }>
   | Readonly<{ ok: false; response: Response }>
 > {
-  const response = await env.GRAPH_FACADES.getByName(coordinatorObjectName(TODO_GRAPH_ID)).fetch(
-    `https://coordinator.internal/v1/graphs/${TODO_GRAPH_ID}/query`,
-    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query }) },
-  );
-  const body: unknown = await response.json().catch(() => undefined);
-  if (!response.ok || !isRecord(body) || !Array.isArray(body["rows"]) || typeof body["snapshotSeq"] !== "number") {
-    return { ok: false, response: jsonResponse(isRecord(body) ? body : { error: "query failed" }, response.status || 502) };
+  try {
+    const receipt = await transact(env, TODO_GRAPH_ID, { facts, ...(readToken === undefined ? {} : { readToken }) });
+    return { ok: true, txId: receipt.txId, readToken: receipt.readToken };
+  } catch (error) {
+    return { ok: false, response: failureResponse(error) };
   }
-  const rows = body["rows"].filter(isRecord);
-  return { ok: true, rows, snapshotSeq: body["snapshotSeq"], metrics: body["metrics"] };
+}
+
+async function runQuery(env: TodoEnv, source: string, context: ReadContext): Promise<
+  | Readonly<{ ok: true; rows: readonly Record<string, unknown>[]; watermark: number; readToken: string; metrics: unknown }>
+  | Readonly<{ ok: false; response: Response }>
+> {
+  try {
+    const answer = await query(env, TODO_GRAPH_ID, { query: source, ...context });
+    return { ok: true, rows: answer.rows, watermark: answer.watermark, readToken: answer.readToken, metrics: answer.metrics };
+  } catch (error) {
+    return { ok: false, response: failureResponse(error) };
+  }
+}
+
+function failureResponse(error: unknown): Response {
+  const failure = graphFailure(error);
+  return jsonResponse({ error: failure.message, retryable: failure.retryable }, failure.status);
 }
 
 async function publishInvalidation(
-  env: Env,
-  transaction: Readonly<{txId: string}>,
+  env: TodoEnv,
+  transaction: Readonly<{ txId: string; readToken: string }>,
   changedLists: readonly string[],
 ): Promise<void> {
   const hub = env.TODO_HUBS.getByName("shared-todo");
@@ -134,6 +150,7 @@ async function publishInvalidation(
     type: "invalidate",
     graphId: TODO_GRAPH_ID,
     txId: transaction.txId,
+    readToken: transaction.readToken,
     changedLists,
   };
   try {
