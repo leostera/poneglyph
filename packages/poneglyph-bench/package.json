@@ -1,6 +1,7 @@
 {
   "name": "@leostera/poneglyph-bench",
   "version": "0.0.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "Hosted benchmarks of Poneglyph's storage: an API Worker behind Access, an open-loop load generator, query pools, results and charts.",

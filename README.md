@@ -103,3 +103,7 @@ This is an experimental `0.1.0` implementation, not a released compatibility pro
 The existing [RFDs](docs/rfds/) are authoritative for design decisions and contracts. READMEs provide orientation and runnable examples; they do not define a separate design contract.
 
 [RFD0008](docs/rfds/RFD0008-fast-state-facts.md) is the storage design, with its measurements; its protocol is modelled as an executable [tsmodel spec](specs/README.md). RFD0003 to RFD0007 describe the storage it replaced and the designs before it, with their evidence ([write-path results](packages/write-path-bench/results/README.md) among it); historical Rust architecture records describe prior designs.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

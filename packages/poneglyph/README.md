@@ -102,4 +102,8 @@ npm pack --dry-run
 npm publish --access public
 ```
 
-Publishing requires an npm account authorized for the `@leostera` scope and a fresh version in `package.json`. This repository currently has no `LICENSE` file or license metadata; choose and add the intended license before publishing a public package. Do not publish until the license and this experimental API surface are intentional.
+Publishing requires an npm account authorized for the `@leostera` scope and a fresh version in `package.json`. Versions are MAJOR.minor: every release bumps one of them and the patch number stays 0 (`0.1.0`, `0.2.0`, …). Before 1.0 any minor release may break, so `^0.1.0` never upgrades across one.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

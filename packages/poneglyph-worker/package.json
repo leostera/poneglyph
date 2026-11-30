@@ -1,6 +1,7 @@
 {
   "name": "@leostera/poneglyph-worker",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "Private graph-scoped Workers RPC assembly of canonical Poneglyph storage.",

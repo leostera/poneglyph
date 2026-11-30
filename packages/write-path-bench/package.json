@@ -1,5 +1,6 @@
 {
   "name": "@poneglyph/write-path-bench",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {

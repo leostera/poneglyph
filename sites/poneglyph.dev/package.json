@@ -1,5 +1,6 @@
 {
   "name": "@poneglyph/site-www",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {

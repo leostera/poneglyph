@@ -1,6 +1,7 @@
 {
   "name": "@leostera/poneglyph-mcp",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "description": "Reusable read-only Agents SDK MCP tools and HTTP handler for Poneglyph applications.",
   "type": "module",
