@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import type { GraphSchemaObservation, QueryResult } from "@leostera/poneglyph";
+import { encodeReadToken, newReadToken, type GraphSchemaObservation, type QueryResult } from "@leostera/poneglyph";
 import { createPoneglyphMcpHandler, type ScopedGraphReader } from "../src/index.js";
 
-const result: QueryResult = { rows: [{ Value: { type: "integer", value: "9007199254740993" } }], snapshotSeq: 1, metrics: { scanCalls: 1, shardRequests: 1, tuplesRead: 1, bytesRead: 40, directoryRequests: 1 } };
-const schema: GraphSchemaObservation = {snapshotSeq: 1, sequenceScope: "subtree-vector", snapshotVector: [{prefix: "0000", sequence: 1, epoch: 0}],
-  fields: [{field: "test:bytes", valueTags: ["number"]}]};
+const readToken = encodeReadToken(newReadToken("fixture-session"));
+const metrics = { totalMs: 1, manifestMs: 0, tailMs: 0, evaluationMs: 1, waitedMs: 0, restarts: 0, tailTxs: 0,
+  source: { scans: 1, tuplesRead: 1, segmentsTouched: 1, blocksRead: 1, bytesRead: 40, r2Gets: 1, edgeHits: 0, cacheHits: 0 } };
+const result: QueryResult = { rows: [{ Value: { type: "integer", value: "9007199254740993" } }], watermark: 1, consistency: "own-writes", readToken, metrics };
+const schema: GraphSchemaObservation = { watermark: 1, consistency: "own-writes", readToken, fields: [{field: "test:bytes", valueTags: ["number"]}] };
 async function withGraph(getGraph: () => Promise<ScopedGraphReader>, run: (client: Client) => Promise<void>) {
   const handler = createPoneglyphMcpHandler({ getGraph, dataset: { name: "RPC fixture" }, allowedHostnames: ["example.test"] });
   const client = new Client({ name: "scope-test", version: "1" });
@@ -33,7 +35,7 @@ test("scoped graph is lazy, retained through the read, and disposed exactly once
     const answer = await pending;
     assert.notEqual(answer.isError, true); assert.equal(disposed, 1);
     assert.ok("content" in answer && answer.content[0]?.type === "text");
-    assert.deepEqual(JSON.parse(answer.content[0].text), result);
+    assert.deepEqual(JSON.parse(answer.content[0].text), { rows: result.rows, watermark: 1, metrics });
   });
   assert.equal(disposed, 1);
 });
@@ -45,7 +47,7 @@ test("get_schema uses a lazy read capability and disposes it after the observati
     assert.equal(acquired, 0);
     const answer = await client.callTool({name: "get_schema", arguments: {}});
     assert.notEqual(answer.isError, true);
-    assert.deepEqual(toolPayload(answer), schema);
+    assert.deepEqual(toolPayload(answer), { watermark: 1, fields: schema.fields });
     assert.equal(acquired, 1);
     assert.equal(disposed, 1);
   });

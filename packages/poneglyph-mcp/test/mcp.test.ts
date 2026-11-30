@@ -5,11 +5,17 @@ import { createDatabase, type FetchFunction } from "@leostera/poneglyph";
 import { createPoneglyphMcpHandler, type GraphReader } from "../src/index.js";
 const MCP_URL = "https://example.test/mcp";
 const DATASET = { name: "Example graph", graphId: "example", schemaNote: "Use get_schema for observed fields." };
-const schema = {snapshotSeq: 7, sequenceScope: "subtree-vector", snapshotVector: [{prefix: "0000", sequence: 7, epoch: 1}],
-  fields: [{field: "wiki:page:title", valueTags: ["text"]}]};
+const schema = { watermark: 7, fields: [{field: "wiki:page:title", valueTags: ["text"]}] };
 
-const metrics = { scanCalls: 1, shardRequests: 1, tuplesRead: 2, bytesRead: 128, directoryRequests: 1 };
-const answer = { rows: [{ Value: { type: "integer", value: "9223372036854775807" } }, { Value: { type: "integer", value: "9223372036854775807" } }], snapshotSeq: 7, metrics };
+const metrics = { totalMs: 3, manifestMs: 1, tailMs: 0, evaluationMs: 2, waitedMs: 0, restarts: 0, tailTxs: 0,
+  source: { scans: 1, tuplesRead: 2, segmentsTouched: 1, blocksRead: 1, bytesRead: 128, r2Gets: 1, edgeHits: 0, cacheHits: 0 } };
+const answer = { rows: [{ Value: { type: "integer", value: "9223372036854775807" } }, { Value: { type: "integer", value: "9223372036854775807" } }], watermark: 7, metrics };
+
+/** A graph's answer as the client gets it: with the consistency, and the token of the client's session it was sent. */
+function served(body: Record<string, unknown>, init: RequestInit | undefined): Response {
+  const sent: unknown = JSON.parse(String(init?.body))["readToken"];
+  return Response.json({ ...body, consistency: "own-writes", readToken: sent });
+}
 
 async function withClient(reader: GraphReader, run: (client: Client) => Promise<void>) {
   const handler = createPoneglyphMcpHandler({ reader, dataset: DATASET, allowedHostnames: ["example.test"] });
@@ -48,11 +54,11 @@ test("only anonymous read tools are advertised; dataset guidance is explicit", a
   });
 });
 
-test("get_schema returns observed fields and its declared snapshot without schema inference", async () => {
+test("get_schema returns observed fields and its watermark without schema inference, and no read token", async () => {
   await withClient(fakeGraph(async (input, init) => {
     assert.equal(String(input), "https://database.internal/v1/graphs/example/schema");
-    assert.deepEqual(JSON.parse(String(init?.body)), {});
-    return Response.json(schema);
+    assert.deepEqual(Object.keys(JSON.parse(String(init?.body))), ["readToken"]);
+    return served(schema, init);
   }), async client => {
     const result = await client.callTool({name: "get_schema", arguments: {}});
     assert.notEqual(result.isError, true);
@@ -61,21 +67,23 @@ test("get_schema returns observed fields and its declared snapshot without schem
 });
 
 test("malformed observed schemas fail as backend protocol errors", async () => {
-  await withClient(fakeGraph(async () => Response.json({...schema, snapshotSeq: 6})), async client => {
+  await withClient(fakeGraph(async (_input, init) => served({...schema, fields: [{field: "wiki:page:title", valueTags: ["text", "text"]}]}, init)), async client => {
     const result = await client.callTool({name: "get_schema", arguments: {}});
     assert.equal(result.isError, true);
     assert.equal(toolPayload(result).error.code, "invalid_backend_response");
   });
 });
 
-test("complete typed rows, duplicates, int64, snapshot and metrics survive MCP", async () => {
+test("complete typed rows, duplicates, int64, the watermark and metrics survive MCP", async () => {
   let calls = 0;
   await withClient(fakeGraph(async (input, init) => {
     calls++;
     assert.equal(String(input), "https://database.internal/v1/graphs/example/query");
     assert.equal(init?.method, "POST");
-    assert.deepEqual(JSON.parse(String(init?.body)), { query: "wiki:page:text_bytes(Page, Value)" });
-    return Response.json(answer);
+    const { readToken, ...rest } = JSON.parse(String(init?.body));
+    assert.deepEqual(rest, { query: "wiki:page:text_bytes(Page, Value)" });
+    assert.equal(typeof readToken, "string");
+    return served(answer, init);
   }), async client => {
     const result = await client.callTool({ name: "query", arguments: { query: "wiki:page:text_bytes(Page, Value)" } });
     assert.notEqual(result.isError, true);
@@ -86,7 +94,7 @@ test("complete typed rows, duplicates, int64, snapshot and metrics survive MCP",
 
 test("malformed Datalog fails before storage; tool arguments cannot select a graph or backend", async () => {
   let calls = 0;
-  await withClient(fakeGraph(async () => { calls++; return Response.json(answer); }), async client => {
+  await withClient(fakeGraph(async (_input, init) => { calls++; return served(answer, init); }), async client => {
     const result = await client.callTool({ name: "query", arguments: { query: "SELECT * FROM facts" } });
     assert.equal(result.isError, true);
     assert.equal(toolPayload(result).error.code, "invalid_query");
@@ -135,7 +143,7 @@ test("each read-tool failure is logged once, without retry or leaking backend de
 
 test("malformed successful backend replies never become valid MCP answers", async () => {
   for (const invalid of [{ ...answer, metrics: {} }, { ...answer, rows: [{ Value: { type: "integer", value: "not-an-integer" } }] }]) {
-    await withClient(fakeGraph(async () => Response.json(invalid)), async client => {
+    await withClient(fakeGraph(async (_input, init) => served(invalid, init)), async client => {
       const result = await client.callTool({ name: "query", arguments: { query: "wiki:page:title(Page, Title)" } });
       assert.equal(result.isError, true);
       assert.equal(toolPayload(result).error.code, "invalid_backend_response");
@@ -144,7 +152,7 @@ test("malformed successful backend replies never become valid MCP answers", asyn
 });
 
 test("playground response budget fails without slicing rows", async () => {
-  await withClient(fakeGraph(async () => Response.json({ ...answer, rows: [{ Value: { type: "string", value: "x".repeat(2_000_001) } }] })), async client => {
+  await withClient(fakeGraph(async (_input, init) => served({ ...answer, rows: [{ Value: { type: "string", value: "x".repeat(2_000_001) } }] }, init)), async client => {
     const result = await client.callTool({ name: "query", arguments: { query: "wiki:page:title(Page, Title)" } });
     assert.equal(result.isError, true);
     assert.equal(toolPayload(result).error.code, "response_budget_exceeded");
