@@ -54,7 +54,7 @@ function benchWorker() {
         domains: [BENCH_HOSTNAME],
         // A driver makes every call of its point in one invocation.
         limits: { cpuMs: 300_000, subrequests: 10_000_000 },
-        observability: { enabled: true, logs: { enabled: true, invocationLogs: false } },
+        observability: { enabled: true, logs: { enabled: true, invocationLogs: true } },
         env: {
           ...access,
           API: bindings.worker({ worker: API_NAME, exportName: "PoneglyphApi" }),
@@ -82,7 +82,8 @@ function apiWorker() {
         previewUrls: false,
         domains: [API_HOSTNAME],
         limits: { cpuMs: 30_000, subrequests: 100_000 },
-        observability: { enabled: true, logs: { enabled: true, invocationLogs: false } },
+        // At 100,000 calls a second, one invocation in a thousand is plenty to find failures.
+        observability: { enabled: true, logs: { enabled: true, invocationLogs: true, headSamplingRate: 0.001 } },
         env: {
           ...access,
           PARTITIONS: bindings.durableObject({ worker: API_NAME, exportName: "PartitionDO" }),

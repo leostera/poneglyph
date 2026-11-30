@@ -375,10 +375,15 @@ async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progres
   })();
   const ns = env.DRIVERS;
   const hint = env.LOCATION_HINT as DurableObjectLocationHint;
-  const results = await Promise.all(Array.from({ length: drivers }, (_, driver) =>
+  const settled = await Promise.allSettled(Array.from({ length: drivers }, (_, driver) =>
     ns.get(ns.idFromName(`${config.point}/driver/${driver}`), { locationHint: hint }).run({ ...config, graphId, driver, drivers, startAt, writeRate, queryRate })));
   sampling = false;
   await sampler;
+  // A driver that failed took its counts with it: the point says so rather than disappearing.
+  const results = settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []));
+  const failedDrivers = settled.flatMap((s, driver) => (s.status === "rejected" ? [{ driver, error: String(s.reason).slice(0, 300) }] : []));
+  if (failedDrivers.length > 0) await send({ kind: "drivers_failed", failedDrivers });
+  if (results.length === 0) throw new Error(`every driver failed: ${failedDrivers[0]?.error}`);
 
   // Verification: every acknowledged write reaches the index, once the watermark has passed the
   // last one acknowledged (by the partition's clock, which stamped it).
@@ -387,30 +392,31 @@ async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progres
   const unknown = results.reduce((n, r) => n + r.unknown, 0);
   const needs = Math.max(0, ...results.map((r) => epochOf(r.maxAckedTs)));
   const verifyStarted = Date.now();
-  let root = await api.root(graphId);
+  let root = await at("root status", api.root(graphId));
   while (config.rate > 0 && root.ok && root.value.watermark < needs && Date.now() - verifyStarted < 180_000) {
     await send({ kind: "verifying", watermark: root.value.watermark, needs });
     await sleep(2_000);
-    root = await api.root(graphId);
+    root = await at("root status", api.root(graphId));
   }
   const indexedFacts = root.ok ? root.value.indexed.facts : null;
   const verification = config.graph !== null ? null : {
-    acked, ackedFacts, unknown, indexedFacts, needs, waitedMs: Date.now() - verifyStarted,
+    acked, ackedFacts, unknown, indexedFacts, needs, waitedMs: Date.now() - verifyStarted, failedDrivers: failedDrivers.length,
     reachedWatermark: root.ok && root.value.watermark >= needs,
     // Writes carry no repeated tokens here, so indexed = acknowledged + the unknown ones that were stored.
-    lostFacts: indexedFacts === null ? null : Math.max(0, ackedFacts - indexedFacts),
+    // With a failed driver its acknowledged writes are unknown here, so loss cannot be computed.
+    lostFacts: indexedFacts === null || failedDrivers.length > 0 ? null : Math.max(0, ackedFacts - indexedFacts),
     storedUnackedFacts: indexedFacts === null ? null : Math.max(0, indexedFacts - ackedFacts),
   };
 
   const summary = summarize(config, results);
-  const status = await api.status(graphId);
+  const status = await at("graph status", api.status(graphId));
   const partitions = status.ok ? status.value.partitions : [];
   const commits = partitions.reduce((n, p) => n + p.commits, 0);
   const txs = partitions.reduce((n, p) => n + p.txs, 0);
   const record = {
     schemaVersion: 2, generatedAt: new Date().toISOString(), graph: graphId, config, drivers, writeRate, queryRate, startAt, endAt,
     bench: { versionId: env.VERSION.id, commit: env.GIT_COMMIT, locationHint: env.LOCATION_HINT },
-    api: await api.version(),
+    api: await at("api version", api.version()),
     colos: countBy(results.map((r) => r.colo ?? "unknown")),
     summary, verification,
     storage: {
@@ -422,11 +428,12 @@ async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progres
     },
     watermarks,
     shardFlushes: status.ok ? status.value.shards.map((s) => ({ shard: s.shard, flushes: s.flushes })) : [],
+    failedDrivers,
     errorSamples: results.flatMap((r) => r.errorSamples).slice(0, 40),
     drivers_raw: results.map((r) => ({ driver: r.driver, colo: r.colo, seconds: r.seconds })),
   };
   const key = `${config.point}.json`;
-  await env.RESULTS.put(`points/${key}`, JSON.stringify(record));
+  await at("saving the point", env.RESULTS.put(`points/${key}`, JSON.stringify(record)));
   const { drivers_raw: _raw, shardFlushes, ...brief } = record;
   return {
     key, ...brief, storage: { ...record.storage, partitions: undefined },
@@ -490,6 +497,15 @@ function summarizeFlushes(flushes: readonly Flush[], startAt: number, endAt: num
   const staleness = during.map((f) => f.stalenessMs).sort((a, b) => a - b);
   const at = (p: number) => (staleness.length === 0 ? null : staleness[Math.min(staleness.length - 1, Math.floor(p * staleness.length))]!);
   return { flushes: during.length, facts: during.reduce((n, f) => n + f.facts, 0), shardStalenessMs: { p50: at(0.5), p99: at(0.99), max: staleness.at(-1) ?? null } };
+}
+
+/** Names the step a failure came from: the runtime's "internal error" says nothing else. */
+async function at<T>(stage: string, promise: Promise<T>): Promise<T> {
+  try {
+    return await promise;
+  } catch (error) {
+    throw new Error(`${stage}: ${String(error)}`);
+  }
 }
 
 function countBy(values: readonly string[]): Record<string, number> {

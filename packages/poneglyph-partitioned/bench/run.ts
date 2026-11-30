@@ -136,6 +136,7 @@ async function measure(config: Record<string, unknown>): Promise<Record<string, 
       }
       if (line.kind === "start") console.log(`  graph ${line.graph}: ${line.drivers} drivers, each ${Number(line.writeRate).toFixed(1)} writes/s and ${Number(line.queryRate).toFixed(1)} queries/s, ${line.totalS} s`);
       else if (line.kind === "progress") process.stdout.write(`  t=${line.elapsedS}s watermark lag ${line.stalenessMs} ms\r`);
+      else if (line.kind === "drivers_failed") console.log(`\n  ✗ drivers failed: ${JSON.stringify(line.failedDrivers).slice(0, 400)}`);
       else if (line.kind === "verifying") process.stdout.write(`  verifying: watermark ${line.watermark} → ${line.needs}      \r`);
     }
   }
