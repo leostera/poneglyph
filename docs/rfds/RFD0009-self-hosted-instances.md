@@ -40,6 +40,7 @@ Measured the same day in production, on throwaway resources in `lostera-individu
 - A handle read its own write before the index had it (watermark 0, one transaction from the partition). A one-shot read without the token right after saw nothing, and with it saw the write. A snapshot read with the token waited 962 ms for the index, after which the write was there without a token. A retry returned the same transaction ID with `replayed: true`.
 - Removing the read-only client from the grants and deploying denied it on the first call after the deploy returned (0.3 s later). The graph's data was unchanged, and the app kept writing.
 - After publishing, `bunx @leostera/poneglyph@0.1 create` from the registry installed, type-checked and built the same bundle.
+- Both examples, installed with 0.1.0 from npm and deployed there behind Access, passed their smoke scripts: the quickstart read its write at once and from the index 115 ms into polling, and the shared TODO list's two WebSockets both heard a move, which its mover read at once and a snapshot read converged on.
 
 Not measured: load, latency beyond single calls, and a deploy while writes are in flight.
 
