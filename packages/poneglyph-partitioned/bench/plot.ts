@@ -19,7 +19,7 @@ type Summary = {
   byKind: Record<string, { latencyMs: Latency }>;
 };
 type PointResult = { summary: Summary; storage: { serviceMs?: Latency }; indexing?: { shardStalenessMs: { p50: number | null; p99: number | null } } };
-type Point = { config: Record<string, unknown>; result: PointResult | null; probe?: { write: { p99: number | null } } | null; verificationAfter?: { serviceMs: Latency } };
+type Point = { config: Record<string, unknown>; result: PointResult | null; probe?: { write: { p99: number | null }; query?: { p99: number | null } } | null; verificationAfter?: { serviceMs: Latency } };
 type Run = { run: string; commit: string; versions?: { api?: { commit?: string } }; points: Point[] };
 
 /** A run's file: the harness's envelope, or a directory of point records the bench Worker stored. */
@@ -159,6 +159,40 @@ const short = (commit: string) => commit.slice(0, 7);
     { name: "all queries p50", dashed: true, values: run.points.map((p) => ({ y: p.result!.summary.queryLatencyMs.p50, broke: false })) },
   ];
   writeFileSync(join(CHARTS, "query-latency.svg"), chart("Queries: latency by kind", "16 partitions seeded with 4,000 calls/s for 40 s; 30 s measured after 10 s warm-up; 0 errors at every point", "milliseconds", "queries a second (and writes a second alongside)", labels, series, null));
+}
+
+// 4. The One Piece corpus (1,566,181 facts, 16 partitions, 16 shards), queried from a pool of 1,612
+// queries with known answers.
+{
+  const rates = [250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 32_000];
+  const readOnly = (run: Run) => run.points.filter((p) => Number(p.config.rate) === 0 && p.result !== null);
+  const queryBroke = (s: Summary) => s.queryErrors + s.queryShed > 0.01 * s.queries;
+  const at = (points: readonly Point[], pick: (p: Point) => number | null | undefined) => rates.map((rate) => {
+    const p = points.find((q) => Number(q.config.readRate) === rate);
+    const y = p ? pick(p) : null;
+    return y === null || y === undefined || !p?.result ? null : { y, broke: queryBroke(p.result.summary) };
+  });
+  const recovered = [...readOnly(readRun("2026-11-30T121009Z-onepiece.json")), ...readOnly(readRun("2026-11-30T121750Z-onepiece-max.json"))];
+  const first = readOnly(readRun("2026-11-30T110624Z-onepiece.json"));
+  const ablation = readOnly(readRun("2026-11-30T121613Z-onepiece-ablation-format1-segments.json"));
+  const p99 = (p: Point) => p.result!.summary.queryLatencyMs.p99;
+  const series: Series[] = [
+    { name: "filters + ratio compaction: p99", values: at(recovered, p99) },
+    { name: "filters + ratio compaction: p50", dashed: true, values: at(recovered, (p) => p.result!.summary.queryLatencyMs.p50) },
+    { name: "first segments, first code: p99", values: at(first, p99) },
+    { name: "first segments, byte caches: p99", values: at(ablation, p99) },
+    { name: "laptop over HTTPS (10/s): p99", values: at(recovered, (p) => p.probe?.query?.p99) },
+  ];
+  writeFileSync(join(CHARTS, "onepiece-query-p99.svg"), chart("One Piece corpus: query latency against offered load",
+    "1.57M facts; drivers at 25 queries/s each via a service binding; hollow: > 1% errors or shed; every answer checked, none wrong",
+    "milliseconds", "queries a second offered", rates.map((r) => r.toLocaleString("en-US")), series, null));
+
+  const passing = readOnly(readRun("2026-11-30T121009Z-onepiece.json"));
+  const kinds = ["entity", "title", "links-resolved", "two-hop", "category-titles", "range"];
+  const byKind: Series[] = kinds.map((kind) => ({ name: `${kind}: p99`, values: passing.map((p) => ({ y: p.result!.summary.byKind[kind]!.latencyMs.p99, broke: false })) }));
+  writeFileSync(join(CHARTS, "onepiece-query-kinds.svg"), chart("One Piece corpus: query p99 by kind, 250 → 8,000 queries a second",
+    "Filters + ratio compaction; 30 s measured after 10 s warm-up; 0 errors, 0 shed, 0 wrong at every point",
+    "milliseconds", "queries a second offered", passing.map((p) => Number(p.config.readRate).toLocaleString("en-US")), byKind, null));
 }
 
 console.log(`charts in ${CHARTS}`);

@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 440" font-family="system-ui, sans-serif" font-size="12">
+<rect width="100%" height="100%" fill="white"/>
+<text x="70" y="24" font-size="15" font-weight="600">One Piece corpus: query latency against offered load</text>
+<text x="70" y="42" fill="#4b5563">1.57M facts; drivers at 25 queries/s each via a service binding; hollow: &gt; 1% errors or shed; every answer checked, none wrong</text>
+<line x1="70" x2="610" y1="384" y2="384" stroke="#e5e7eb"/>
+<text x="62" y="388" text-anchor="end" fill="#4b5563">0</text>
+<line x1="70" x2="610" y1="302.5" y2="302.5" stroke="#e5e7eb"/>
+<text x="62" y="306.5" text-anchor="end" fill="#4b5563">5,000</text>
+<line x1="70" x2="610" y1="221" y2="221" stroke="#e5e7eb"/>
+<text x="62" y="225" text-anchor="end" fill="#4b5563">10,000</text>
+<line x1="70" x2="610" y1="139.5" y2="139.5" stroke="#e5e7eb"/>
+<text x="62" y="143.5" text-anchor="end" fill="#4b5563">15,000</text>
+<line x1="70" x2="610" y1="58" y2="58" stroke="#e5e7eb"/>
+<text x="62" y="62" text-anchor="end" fill="#4b5563">20,000</text>
+<text transform="translate(18 221) rotate(-90)" text-anchor="middle" fill="#4b5563">milliseconds</text>
+<text x="70" y="404" text-anchor="middle" fill="#4b5563">250</text>
+<text x="147.14285714285714" y="404" text-anchor="middle" fill="#4b5563">500</text>
+<text x="224.28571428571428" y="404" text-anchor="middle" fill="#4b5563">1,000</text>
+<text x="301.42857142857144" y="404" text-anchor="middle" fill="#4b5563">2,000</text>
+<text x="378.57142857142856" y="404" text-anchor="middle" fill="#4b5563">4,000</text>
+<text x="455.7142857142857" y="404" text-anchor="middle" fill="#4b5563">8,000</text>
+<text x="532.8571428571429" y="404" text-anchor="middle" fill="#4b5563">16,000</text>
+<text x="610" y="404" text-anchor="middle" fill="#4b5563">32,000</text>
+<text x="340" y="428" text-anchor="middle" fill="#4b5563">queries a second offered</text>
+<line x1="70" y1="381.2453" x2="147.14285714285714" y2="381.8647" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="147.14285714285714" y1="381.8647" x2="224.28571428571428" y2="382.0277" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="224.28571428571428" y1="382.0277" x2="301.42857142857144" y2="381.9951" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="301.42857142857144" y1="381.9951" x2="378.57142857142856" y2="382.0114" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="378.57142857142856" y1="382.0114" x2="455.7142857142857" y2="381.8484" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="455.7142857142857" y1="381.8484" x2="532.8571428571429" y2="325.3852" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="532.8571428571429" y1="325.3852" x2="610" y2="131.4152" stroke="#2563eb" stroke-width="2.5"/>
+<circle cx="70" cy="381.2453" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>filters + ratio compaction: p99, 250: 169 milliseconds</title></circle>
+<circle cx="147.14285714285714" cy="381.8647" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>filters + ratio compaction: p99, 500: 131 milliseconds</title></circle>
+<circle cx="224.28571428571428" cy="382.0277" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>filters + ratio compaction: p99, 1,000: 121 milliseconds</title></circle>
+<circle cx="301.42857142857144" cy="381.9951" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>filters + ratio compaction: p99, 2,000: 123 milliseconds</title></circle>
+<circle cx="378.57142857142856" cy="382.0114" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>filters + ratio compaction: p99, 4,000: 122 milliseconds</title></circle>
+<circle cx="455.7142857142857" cy="381.8484" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>filters + ratio compaction: p99, 8,000: 132 milliseconds</title></circle>
+<circle cx="532.8571428571429" cy="325.3852" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>filters + ratio compaction: p99, 16,000: 3,596 milliseconds</title></circle>
+<circle cx="610" cy="131.4152" r="4" fill="white" stroke="#2563eb" stroke-width="2"><title>filters + ratio compaction: p99, 32,000: 15,496 milliseconds (broke)</title></circle>
+<text x="624" y="72" fill="#2563eb" font-weight="600">filters + ratio compaction: p99</text>
+<line x1="70" y1="383.9022" x2="147.14285714285714" y2="383.9022" stroke="#f97316" stroke-width="2.5" stroke-dasharray="4 3"/>
+<line x1="147.14285714285714" y1="383.9022" x2="224.28571428571428" y2="383.9022" stroke="#f97316" stroke-width="2.5" stroke-dasharray="4 3"/>
+<line x1="224.28571428571428" y1="383.9022" x2="301.42857142857144" y2="383.9022" stroke="#f97316" stroke-width="2.5" stroke-dasharray="4 3"/>
+<line x1="301.42857142857144" y1="383.9022" x2="378.57142857142856" y2="383.9022" stroke="#f97316" stroke-width="2.5" stroke-dasharray="4 3"/>
+<line x1="378.57142857142856" y1="383.9022" x2="455.7142857142857" y2="383.8859" stroke="#f97316" stroke-width="2.5" stroke-dasharray="4 3"/>
+<line x1="455.7142857142857" y1="383.8859" x2="532.8571428571429" y2="383.8696" stroke="#f97316" stroke-width="2.5" stroke-dasharray="4 3"/>
+<line x1="532.8571428571429" y1="383.8696" x2="610" y2="383.7881" stroke="#f97316" stroke-width="2.5" stroke-dasharray="4 3"/>
+<circle cx="70" cy="383.9022" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>filters + ratio compaction: p50, 250: 6 milliseconds</title></circle>
+<circle cx="147.14285714285714" cy="383.9022" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>filters + ratio compaction: p50, 500: 6 milliseconds</title></circle>
+<circle cx="224.28571428571428" cy="383.9022" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>filters + ratio compaction: p50, 1,000: 6 milliseconds</title></circle>
+<circle cx="301.42857142857144" cy="383.9022" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>filters + ratio compaction: p50, 2,000: 6 milliseconds</title></circle>
+<circle cx="378.57142857142856" cy="383.9022" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>filters + ratio compaction: p50, 4,000: 6 milliseconds</title></circle>
+<circle cx="455.7142857142857" cy="383.8859" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>filters + ratio compaction: p50, 8,000: 7 milliseconds</title></circle>
+<circle cx="532.8571428571429" cy="383.8696" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>filters + ratio compaction: p50, 16,000: 8 milliseconds</title></circle>
+<circle cx="610" cy="383.7881" r="4" fill="white" stroke="#f97316" stroke-width="2"><title>filters + ratio compaction: p50, 32,000: 13 milliseconds (broke)</title></circle>
+<text x="624" y="90" fill="#f97316" font-weight="600">filters + ratio compaction: p50</text>
+<circle cx="70" cy="192.93140000000002" r="4" fill="white" stroke="#16a34a" stroke-width="2"><title>first segments, first code: p99, 250: 11,722 milliseconds (broke)</title></circle>
+<text x="624" y="108" fill="#16a34a" font-weight="600">first segments, first code: p99</text>
+<circle cx="70" cy="241.701" r="4" fill="white" stroke="#9333ea" stroke-width="2"><title>first segments, byte caches: p99, 250: 8,730 milliseconds (broke)</title></circle>
+<text x="624" y="126" fill="#9333ea" font-weight="600">first segments, byte caches: p99</text>
+<line x1="70" y1="379.6479" x2="147.14285714285714" y2="379.3219" stroke="#dc2626" stroke-width="2.5"/>
+<line x1="147.14285714285714" y1="379.3219" x2="224.28571428571428" y2="379.2078" stroke="#dc2626" stroke-width="2.5"/>
+<line x1="224.28571428571428" y1="379.2078" x2="301.42857142857144" y2="379.0448" stroke="#dc2626" stroke-width="2.5"/>
+<line x1="301.42857142857144" y1="379.0448" x2="378.57142857142856" y2="380.2347" stroke="#dc2626" stroke-width="2.5"/>
+<line x1="378.57142857142856" y1="380.2347" x2="455.7142857142857" y2="379.0122" stroke="#dc2626" stroke-width="2.5"/>
+<line x1="455.7142857142857" y1="379.0122" x2="532.8571428571429" y2="372.4759" stroke="#dc2626" stroke-width="2.5"/>
+<line x1="532.8571428571429" y1="372.4759" x2="610" y2="377.6104" stroke="#dc2626" stroke-width="2.5"/>
+<circle cx="70" cy="379.6479" r="4" fill="#dc2626" stroke="#dc2626" stroke-width="2"><title>laptop over HTTPS (10/s): p99, 250: 267 milliseconds</title></circle>
+<circle cx="147.14285714285714" cy="379.3219" r="4" fill="#dc2626" stroke="#dc2626" stroke-width="2"><title>laptop over HTTPS (10/s): p99, 500: 287 milliseconds</title></circle>
+<circle cx="224.28571428571428" cy="379.2078" r="4" fill="#dc2626" stroke="#dc2626" stroke-width="2"><title>laptop over HTTPS (10/s): p99, 1,000: 294 milliseconds</title></circle>
+<circle cx="301.42857142857144" cy="379.0448" r="4" fill="#dc2626" stroke="#dc2626" stroke-width="2"><title>laptop over HTTPS (10/s): p99, 2,000: 304 milliseconds</title></circle>
+<circle cx="378.57142857142856" cy="380.2347" r="4" fill="#dc2626" stroke="#dc2626" stroke-width="2"><title>laptop over HTTPS (10/s): p99, 4,000: 231 milliseconds</title></circle>
+<circle cx="455.7142857142857" cy="379.0122" r="4" fill="#dc2626" stroke="#dc2626" stroke-width="2"><title>laptop over HTTPS (10/s): p99, 8,000: 306 milliseconds</title></circle>
+<circle cx="532.8571428571429" cy="372.4759" r="4" fill="#dc2626" stroke="#dc2626" stroke-width="2"><title>laptop over HTTPS (10/s): p99, 16,000: 707 milliseconds</title></circle>
+<circle cx="610" cy="377.6104" r="4" fill="white" stroke="#dc2626" stroke-width="2"><title>laptop over HTTPS (10/s): p99, 32,000: 392 milliseconds (broke)</title></circle>
+<text x="624" y="144" fill="#dc2626" font-weight="600">laptop over HTTPS (10/s): p99</text>
+</svg>

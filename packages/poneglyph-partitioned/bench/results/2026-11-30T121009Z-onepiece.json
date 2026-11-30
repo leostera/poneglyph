@@ -79,7 +79,7 @@
   },
   "notes": [
     "Open-loop load: call i of a driver is due at startAt + i / rate whatever earlier calls did; latency runs from when a call was due to its answer.",
-    "Drivers are Durable Objects of a separate Worker, created with the same locationHint as the partitions (advisory). Calls go driver → PoneglyphApi entrypoint (service binding RPC) → partition.",
+    "Drivers are Durable Objects of a separate Worker, created with the same locationHint as the partitions (advisory). Calls go driver \u2192 PoneglyphApi entrypoint (service binding RPC) \u2192 partition.",
     "Latency uses Date.now() inside Workers, which advances only across I/O: each sample spans an awaited RPC, to about 1 ms.",
     "Every point writes to a fresh graph. verification.lost counts acknowledged writes missing from the index once the watermark passed the end of the point.",
     "Index shards own field buckets (bucket = hash(field) mod 64, shard = bucket mod shards); a graph's shards default to ceil(partitions / 25). Reads use the default consistency (the watermark) unless noted; read-backs carry the write's read token.",
@@ -52143,6 +52143,12 @@
           }
         ]
       }
+    }
+  ],
+  "annotations": [
+    {
+      "at": "2026-11-30T12:40:00Z",
+      "note": "dirty: true is bench/run.ts alone, which printed the API's own time per kind, segments skipped, per-driver p99 and the slowest queries; both Workers ran d5e51ac. The change is committed in 2255344."
     }
   ]
 }
