@@ -114,10 +114,39 @@ export function encodeSegment(facts: readonly IndexedFact[], watermark: number):
   return { bytes, ref: { facts: facts.length, bytes: bytes.byteLength, headerBytes: headerBytes.byteLength, minEpoch: header.minEpoch, maxEpoch: header.maxEpoch } };
 }
 
-export type ReadMetrics = { r2Gets: number; bytesRead: number; blocksRead: number; cacheHits: number };
+/** Where segments are read from: R2, behind the data center's cache when there is one. */
+export type SegmentStore = Readonly<{
+  r2: R2Bucket;
+  /** A URL on the Worker's zone per byte range, for the Cache API. Segments never change, so entries never go stale. */
+  cacheKey: ((name: string, offset: number, length: number) => string) | null;
+}>;
+
+/** `cacheHits`: this isolate's memory. `edgeHits`: the data center's cache. `r2Gets`: reads from R2. */
+export type ReadMetrics = { r2Gets: number; edgeHits: number; bytesRead: number; blocksRead: number; cacheHits: number };
 
 export function emptyReadMetrics(): ReadMetrics {
-  return { r2Gets: 0, bytesRead: 0, blocksRead: 0, cacheHits: 0 };
+  return { r2Gets: 0, edgeHits: 0, bytesRead: 0, blocksRead: 0, cacheHits: 0 };
+}
+
+async function readRange(store: SegmentStore, name: string, offset: number, length: number, metrics: ReadMetrics): Promise<string> {
+  const cache = store.cacheKey !== null && typeof caches !== "undefined" ? caches.default : null;
+  const key = store.cacheKey?.(name, offset, length);
+  if (cache && key) {
+    const hit = await cache.match(key);
+    if (hit) {
+      metrics.edgeHits++;
+      return hit.text();
+    }
+  }
+  const object = await store.r2.get(name, { range: { offset, length } });
+  if (object === null) throw new Error(`segment ${name} is missing`);
+  const text = await object.text();
+  metrics.r2Gets++;
+  metrics.bytesRead += length;
+  if (cache && key) {
+    await cache.put(key, new Response(text, { headers: { "cache-control": "public, max-age=604800, immutable" } })).catch(() => undefined);
+  }
+  return text;
 }
 
 // Per-isolate caches; segments are immutable, so nothing here goes stale.
@@ -127,17 +156,13 @@ const headers = new Map<string, SegmentHeader>();
 const blockCache = new Map<string, readonly unknown[]>();
 let cachedEntries = 0;
 
-export async function readHeader(bucket: R2Bucket, ref: SegmentRef, metrics: ReadMetrics): Promise<SegmentHeader> {
+export async function readHeader(store: SegmentStore, ref: SegmentRef, metrics: ReadMetrics): Promise<SegmentHeader> {
   const cached = headers.get(ref.name);
   if (cached) {
     metrics.cacheHits++;
     return cached;
   }
-  const object = await bucket.get(ref.name, { range: { offset: 0, length: LENGTH_DIGITS + ref.headerBytes } });
-  if (object === null) throw new Error(`segment ${ref.name} is missing`);
-  const text = await object.text();
-  metrics.r2Gets++;
-  metrics.bytesRead += LENGTH_DIGITS + ref.headerBytes;
+  const text = await readRange(store, ref.name, 0, LENGTH_DIGITS + ref.headerBytes, metrics);
   const header = parseHeader(JSON.parse(text.slice(LENGTH_DIGITS)));
   if (headers.size >= HEADER_CACHE_ENTRIES) headers.delete(headers.keys().next().value!);
   headers.set(ref.name, header);
@@ -151,19 +176,15 @@ function parseHeader(input: unknown): SegmentHeader {
 }
 
 /** The entries of one block, as stored: WireFact for EAV, [integer?, value, count, WireFact] for AVE. */
-export async function readBlock(bucket: R2Bucket, ref: SegmentRef, section: Section, block: BlockRef, metrics: ReadMetrics): Promise<readonly unknown[]> {
+export async function readBlock(store: SegmentStore, ref: SegmentRef, section: Section, block: BlockRef, metrics: ReadMetrics): Promise<readonly unknown[]> {
   const key = `${ref.name}#${section}#${block.offset}`;
   const cached = blockCache.get(key);
   if (cached) {
     metrics.cacheHits++;
     return cached;
   }
-  const object = await bucket.get(ref.name, { range: { offset: LENGTH_DIGITS + ref.headerBytes + block.offset, length: block.length } });
-  if (object === null) throw new Error(`segment ${ref.name} is missing`);
-  const text = await object.text();
-  metrics.r2Gets++;
+  const text = await readRange(store, ref.name, LENGTH_DIGITS + ref.headerBytes + block.offset, block.length, metrics);
   metrics.blocksRead++;
-  metrics.bytesRead += block.length;
   const entries = JSON.parse(text) as unknown[];
   if (!Array.isArray(entries) || entries.length !== block.entries) throw new Error(`segment ${ref.name} has a damaged block`);
   while (cachedEntries + entries.length > BLOCK_CACHE_ENTRIES && blockCache.size > 0) {

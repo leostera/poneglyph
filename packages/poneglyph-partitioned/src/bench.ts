@@ -59,15 +59,20 @@ export type PointConfig = Readonly<{
   tokenShare: number;
   /** Share of writes followed by a query for what they wrote, with their read token. */
   readShare: number;
-  /** Calls a second one driver offers; more drivers if the rates need them. */
+  /** Writes a second one driver offers; more drivers if the rates need them. */
   perDriver: number;
+  /**
+   * Queries a second one driver offers. A service binding runs the API Worker on its caller's
+   * thread, so a driver's thread also evaluates its queries: keep this low.
+   */
+  perDriverReads: number;
   /** A driver sends no more than this many calls without answers; later calls are counted as shed. */
   maxInFlight: number;
 }>;
 
 const LIMITS = {
   partitions: [1, 512], shards: [0, 32], rate: [0, 200_000], readRate: [0, 50_000], warmupS: [0, 60], durationS: [1, 300], factsPerCall: [1, 1_000],
-  valueBytes: [1, 4_096], values: [0, 10_000_000], fields: [1, 1_000], entities: [1, 100_000_000], perDriver: [10, 5_000], maxInFlight: [1, 10_000],
+  valueBytes: [1, 4_096], values: [0, 10_000_000], fields: [1, 1_000], entities: [1, 100_000_000], perDriver: [10, 5_000], perDriverReads: [1, 1_000], maxInFlight: [1, 10_000],
 } as const;
 
 export function parsePointConfig(input: unknown): PointConfig {
@@ -98,7 +103,7 @@ export function parsePointConfig(input: unknown): PointConfig {
     warmupS: Math.round(num("warmupS", 10)), durationS: Math.round(num("durationS", 30)),
     factsPerCall: Math.round(num("factsPerCall", 2)), valueBytes: Math.round(num("valueBytes", 32)), values: Math.round(num("values", 0)),
     fields: Math.round(num("fields", 64)), entities: Math.round(num("entities", 1_000_000)), tokenShare: share("tokenShare"), readShare: share("readShare"),
-    perDriver: num("perDriver", 400), maxInFlight: Math.round(num("maxInFlight", 400)),
+    perDriver: num("perDriver", 400), perDriverReads: num("perDriverReads", 25), maxInFlight: Math.round(num("maxInFlight", 400)),
   };
   if (config.rate + config.readRate <= 0) throw new RangeError("a point offers writes, queries, or both");
   if (config.readRate > 0 && config.values === 0 && (config.queryMix[1]! > 0 || config.queryMix[2]! > 0)) throw new RangeError("value and join queries need values > 0");
@@ -127,7 +132,7 @@ export type SecondStats = {
   query: HistogramData;
 };
 
-export type KindStats = { n: number; errors: Record<string, number>; rows: number; r2Gets: number; blocksRead: number; cacheHits: number; tuplesRead: number; scans: number; latency: HistogramData };
+export type KindStats = { n: number; errors: Record<string, number>; rows: number; r2Gets: number; edgeHits: number; blocksRead: number; cacheHits: number; tuplesRead: number; scans: number; latency: HistogramData };
 
 export type DriverResult = Readonly<{
   driver: number; colo: string | null; isolate: string; seconds: SecondStats[]; kinds: Record<string, KindStats>;
@@ -244,7 +249,7 @@ export class LoadDriverDO extends DurableObject<BenchEnv> {
       const result = await api.query(input.graphId, { query: text });
       const latency = Date.now() - dueAt;
       s.queries++;
-      const stats = kinds.get(kind) ?? { n: 0, errors: {}, rows: 0, r2Gets: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0, latency: empty(), hist: new Histogram() };
+      const stats = kinds.get(kind) ?? { n: 0, errors: {}, rows: 0, r2Gets: 0, edgeHits: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0, latency: empty(), hist: new Histogram() };
       kinds.set(kind, stats);
       if (!result.ok) {
         s.queryErrors++;
@@ -259,6 +264,7 @@ export class LoadDriverDO extends DurableObject<BenchEnv> {
       stats.rows += result.value.rows.length;
       stats.hist.record(latency);
       if (m) {
+        stats.edgeHits += m.edgeHits;
         stats.r2Gets += m.r2Gets;
         stats.blocksRead += m.blocksRead;
         stats.cacheHits += m.cacheHits;
@@ -358,7 +364,7 @@ export default {
 async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progress) => Promise<void>) {
   const api = apiOf(env);
   const graphId = graphOf(config);
-  const drivers = Math.ceil((config.rate + config.readRate) / config.perDriver);
+  const drivers = Math.ceil(config.rate / config.perDriver + config.readRate / config.perDriverReads);
   const writeRate = config.rate / drivers, queryRate = config.readRate / drivers;
   const startAt = Date.now() + 3_000 + drivers * 5;
   const totalS = config.warmupS + config.durationS;
@@ -477,19 +483,19 @@ function summarize(config: PointConfig, results: readonly DriverResult[]) {
     const l = latencyOf(h.toData()), lq = latencyOf(hq.toData());
     perSecond.push({ second, due: sDue, ok: sOk, errors: sErr, p50: l.p50, p99: l.p99, queries: sQ, queryP99: lq.p99, lagMaxMs: sLag });
   }
-  const byKind: Record<string, Omit<KindStats, "latency"> & { latencyMs: ReturnType<typeof latencyOf>; rowsPerQuery: number; r2GetsPerQuery: number; tuplesPerQuery: number }> = {};
+  const byKind: Record<string, Omit<KindStats, "latency"> & { latencyMs: ReturnType<typeof latencyOf>; rowsPerQuery: number; r2GetsPerQuery: number; edgeHitsPerQuery: number; tuplesPerQuery: number }> = {};
   for (const kind of QUERY_KINDS) {
     const parts = results.map((r) => r.kinds[kind]).filter((k): k is KindStats => k !== undefined);
     if (parts.length === 0) continue;
     const h = new Histogram();
-    const sum = { n: 0, errors: {} as Record<string, number>, rows: 0, r2Gets: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0 };
+    const sum = { n: 0, errors: {} as Record<string, number>, rows: 0, r2Gets: 0, edgeHits: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0 };
     for (const p of parts) {
       h.merge(p.latency);
-      sum.n += p.n; sum.rows += p.rows; sum.r2Gets += p.r2Gets; sum.blocksRead += p.blocksRead; sum.cacheHits += p.cacheHits; sum.tuplesRead += p.tuplesRead; sum.scans += p.scans;
+      sum.n += p.n; sum.rows += p.rows; sum.r2Gets += p.r2Gets; sum.edgeHits += p.edgeHits; sum.blocksRead += p.blocksRead; sum.cacheHits += p.cacheHits; sum.tuplesRead += p.tuplesRead; sum.scans += p.scans;
       for (const [k, v] of Object.entries(p.errors)) sum.errors[k] = (sum.errors[k] ?? 0) + v;
     }
     const per = (x: number) => (sum.n === 0 ? 0 : x / sum.n);
-    byKind[kind] = { ...sum, latencyMs: latencyOf(h.toData()), rowsPerQuery: per(sum.rows), r2GetsPerQuery: per(sum.r2Gets), tuplesPerQuery: per(sum.tuplesRead) };
+    byKind[kind] = { ...sum, latencyMs: latencyOf(h.toData()), rowsPerQuery: per(sum.rows), r2GetsPerQuery: per(sum.r2Gets), edgeHitsPerQuery: per(sum.edgeHits), tuplesPerQuery: per(sum.tuplesRead) };
   }
   return {
     measuredS: config.durationS, offeredPerS: due / config.durationS, okPerS: ok / config.durationS,

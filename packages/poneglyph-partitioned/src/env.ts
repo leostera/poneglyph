@@ -1,5 +1,6 @@
 import type { AccessEnv } from "./access.ts";
 import type { PartitionDO } from "./partition.ts";
+import type { SegmentStore } from "./segment.ts";
 import type { GraphRootDO } from "./root.ts";
 import type { IndexShardDO } from "./shard.ts";
 
@@ -16,6 +17,8 @@ export interface Env extends AccessEnv {
   LOCATION_HINT: string;
   /** How long a partition keeps a row after the index has it, and so honours its client request tokens. */
   TOKEN_WINDOW_MS: string;
+  /** The Worker's own origin, for Cache API keys of segment ranges; empty to read R2 only. */
+  CACHE_ORIGIN: string;
 }
 
 export type Settings = Readonly<{ locationHint: DurableObjectLocationHint; tokenWindowMs: number; defaultPartitions: number }>;
@@ -63,6 +66,14 @@ export function shardStub(env: Env, graph: string, shard: number) {
 
 export function rootStub(env: Env, graph: string) {
   return env.ROOTS.get(env.ROOTS.idFromName(`${graph}/root`), { locationHint: settings(env).locationHint });
+}
+
+export function segmentStore(env: Env): SegmentStore {
+  const origin = env.CACHE_ORIGIN;
+  return {
+    r2: env.INDEX,
+    cacheKey: origin ? (name, offset, length) => `${origin}/_segments/${encodeURIComponent(name)}?o=${offset}&l=${length}` : null,
+  };
 }
 
 export function manifestKey(graph: string): string {

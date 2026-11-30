@@ -12,7 +12,7 @@ import { bucketOf, compareFacts, lastWrites, tupleKey, type IndexedFact } from "
 import { epochOf, lastTsOf } from "./keys.ts";
 import {
   aveEntriesOf, aveEntry, avePrefix, blockMayHold, eavFact, eavPrefix, readBlock, readHeader,
-  type AveEntry, type ReadMetrics, type Section, type SegmentRef,
+  type AveEntry, type ReadMetrics, type Section, type SegmentRef, type SegmentStore,
 } from "./segment.ts";
 
 export const BUCKETS = 64;
@@ -29,7 +29,7 @@ export class SegmentFactSource implements FactSource {
   private readonly maxTs: number;
 
   constructor(
-    private readonly bucket: R2Bucket,
+    private readonly store: SegmentStore,
     private readonly segments: Readonly<Record<string, readonly SegmentRef[]>>,
     watermark: number,
     /** The caller's writes above the watermark. */
@@ -61,10 +61,10 @@ export class SegmentFactSource implements FactSource {
   private async read(section: Section, field: string, prefix: string, signal: AbortSignal | undefined, keep?: (f: IndexedFact) => boolean): Promise<unknown[]> {
     const refs = (this.segments[String(bucketOf(field, BUCKETS))] ?? []).filter((r) => r.minEpoch <= epochOf(this.maxTs));
     const blocks = await Promise.all(refs.map(async (ref) => {
-      const header = await readHeader(this.bucket, ref, this.metrics);
+      const header = await readHeader(this.store, ref, this.metrics);
       const wanted = header[section].filter((b) => blockMayHold(b, prefix));
       if (wanted.length > 0) this.metrics.segmentsTouched++;
-      return Promise.all(wanted.map((b) => readBlock(this.bucket, ref, section, b, this.metrics)));
+      return Promise.all(wanted.map((b) => readBlock(this.store, ref, section, b, this.metrics)));
     }));
     signal?.throwIfAborted();
     const entries = blocks.flat(2);

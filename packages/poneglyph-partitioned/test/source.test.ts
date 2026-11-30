@@ -130,7 +130,7 @@ describe("SegmentFactSource", () => {
       const tail = writes.filter((f) => epochOf(f.ts) > graphWatermark && random() < 0.5);
       const visible = [...writes.filter((f) => epochOf(f.ts) <= graphWatermark), ...tail];
       const metrics = { ...emptyReadMetrics(), scans: 0, tuplesRead: 0, segmentsTouched: 0 };
-      const source = new SegmentFactSource(testEnv.INDEX, buckets, graphWatermark, tail, metrics);
+      const source = new SegmentFactSource({ r2: testEnv.INDEX, cacheKey: null }, buckets, graphWatermark, tail, metrics);
       const truth = new ActiveFacts(resolveActive(visible));
       for (const q of QUERIES) expect(await answer(source, q), `seed ${seed}: ${q}`).toEqual(await answer(truth, q));
     }

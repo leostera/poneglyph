@@ -6,6 +6,7 @@
 //   smoke      1 partition at 50 calls/s for 5 s: the harness and the target work
 //   partition  1 partition, 100 → 2,000 calls/s: one partition's ceiling at p99 < 100 ms
 //   graph      16, 64 and 200 partitions at 500 calls/s each (8,000 → 100,000 calls/s)
+//   wide       400 partitions at 250 calls/s each (100,000 calls/s)
 //   tokens     16 partitions at 8,000 calls/s, every call with a client request token
 //   ryw        16 partitions at 2,000 calls/s, a quarter of writes read back with their read token
 //   reads      seeds a 16-partition graph (about 320,000 facts), then queries it at 500 → 5,000/s
@@ -50,6 +51,8 @@ const SUITES: Record<string, { ramp: boolean; points: Point[] }> = {
   smoke: { ramp: false, points: [{ partitions: 1, rate: 50, warmupS: 1, durationS: 5, readShare: 0.2, tokenShare: 0.5, readRate: 20, values: 50, entities: 100 }] },
   partition: { ramp: true, points: [100, 250, 500, 750, 1_000, 1_500, 2_000].map((rate) => ({ partitions: 1, rate })) },
   graph: { ramp: true, points: [16, 64, 200].map((partitions) => ({ partitions, rate: partitions * 500 })) },
+  // The same 100,000 calls/s on twice the partitions: a partition packed three to an isolate then sees 750 calls/s on its thread, not 1,500.
+  wide: { ramp: false, points: [{ partitions: 400, rate: 100_000 }] },
   tokens: { ramp: false, points: [{ partitions: 16, rate: 8_000, tokenShare: 1 }] },
   ryw: { ramp: false, points: [{ partitions: 16, rate: 2_000, readShare: 0.25 }] },
   reads: {
@@ -105,7 +108,7 @@ for (const [i, point] of chosen.points.entries()) {
   const s = result.summary as {
     writeLatencyMs: Latency; okPerS: number; due: number; ok: number; shed: number; errors: Record<string, number>; rywMisses: number; reads: number; readLatencyMs: Latency; lagMaxMs: number;
     queries: number; queriesPerS: number; queryErrors: number; queryShed: number; queryLatencyMs: Latency;
-    byKind: Record<string, { n: number; latencyMs: Latency; rowsPerQuery: number; r2GetsPerQuery: number; tuplesPerQuery: number; errors: Record<string, number> }>;
+    byKind: Record<string, { n: number; latencyMs: Latency; rowsPerQuery: number; r2GetsPerQuery: number; edgeHitsPerQuery: number; tuplesPerQuery: number; errors: Record<string, number> }>;
   };
   const v = result.verification as { lostFacts: number | null; storedUnackedFacts: number | null; reachedWatermark: boolean } | null;
   const st = result.storage as { callsPerCommit: number | null; maxBatch: number; restarts: number };
@@ -119,7 +122,7 @@ for (const [i, point] of chosen.points.entries()) {
   if (s.queries > 0) {
     console.log(`  queries ${s.queriesPerS.toFixed(0)}/s  p50 ${s.queryLatencyMs.p50} ms  p95 ${s.queryLatencyMs.p95} ms  p99 ${s.queryLatencyMs.p99} ms  max ${s.queryLatencyMs.max} ms  errors ${s.queryErrors}  shed ${s.queryShed}`);
     for (const [kind, k] of Object.entries(s.byKind)) {
-      console.log(`    ${kind.padEnd(6)} n ${k.n}  p50 ${k.latencyMs.p50} ms  p99 ${k.latencyMs.p99} ms  rows/q ${k.rowsPerQuery.toFixed(1)}  tuples/q ${k.tuplesPerQuery.toFixed(0)}  R2 GETs/q ${k.r2GetsPerQuery.toFixed(2)}  errors ${JSON.stringify(k.errors)}`);
+      console.log(`    ${kind.padEnd(6)} n ${k.n}  p50 ${k.latencyMs.p50} ms  p99 ${k.latencyMs.p99} ms  rows/q ${k.rowsPerQuery.toFixed(1)}  tuples/q ${k.tuplesPerQuery.toFixed(0)}  R2 GETs/q ${k.r2GetsPerQuery.toFixed(2)}  edge hits/q ${k.edgeHitsPerQuery.toFixed(2)}  errors ${JSON.stringify(k.errors)}`);
     }
   }
   const writeBroke = s.due > 0 && (s.writeLatencyMs.p99 > 100 || (failed + s.shed) > 0.01 * s.due);

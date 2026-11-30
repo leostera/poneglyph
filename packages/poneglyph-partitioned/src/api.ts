@@ -7,7 +7,7 @@ import { parseDatalogQuery } from "../../poneglyph/src/datalog/parser.js";
 import { evaluateDatalog, QueryResultLimitExceeded } from "../../poneglyph/src/datalog/evaluator.js";
 import type { DatalogValue } from "../../poneglyph/src/datalog/value.js";
 import { MAX_QUERY_RESPONSE_BYTES, MAX_TRANSACTION_BYTES, MAX_TRANSACTION_FACTS } from "../../poneglyph/src/storage/constants.js";
-import { layoutOf, partitionStub, partitionsOf, rootStub, shardStub, type Env } from "./env.ts";
+import { layoutOf, partitionStub, partitionsOf, rootStub, segmentStore, shardStub, type Env } from "./env.ts";
 import { canonicalValue, factsOf } from "./facts.ts";
 import { afterRead, afterWrite, decodeToken, encodeToken, epochOf, hash32, newToken, wallEpoch, type Key, type RywToken } from "./keys.ts";
 import { emptyReadMetrics } from "./segment.ts";
@@ -119,7 +119,7 @@ export async function query(env: Env, graphInput: string, body: QueryBody): Prom
     const t2 = Date.now();
     const sourceMetrics: SourceMetrics = { ...emptyReadMetrics(), scans: 0, tuplesRead: 0, segmentsTouched: 0 };
     metrics.source = sourceMetrics;
-    const source = new SegmentFactSource(env.INDEX, manifest?.buckets ?? {}, watermark, tailFacts, sourceMetrics);
+    const source = new SegmentFactSource(segmentStore(env), manifest?.buckets ?? {}, watermark, tailFacts, sourceMetrics);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new DOMException("query time budget exceeded", "TimeoutError")), QUERY_TIMEOUT_MS);
     const rows: Record<string, DatalogValue>[] = [];

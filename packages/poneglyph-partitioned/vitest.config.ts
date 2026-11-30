@@ -12,6 +12,7 @@ export default defineConfig({
           DEFAULT_PARTITIONS: "4",
           LOCATION_HINT: "weur",
           TOKEN_WINDOW_MS: "10000",
+          CACHE_ORIGIN: "https://poneglyph.test",
           GIT_COMMIT: "test",
           ACCESS_TEAM_DOMAIN: "test.cloudflareaccess.com",
           ACCESS_AUD: "0".repeat(64),

@@ -18,9 +18,12 @@ const FLUSH_MS = 1_000;
 const IDLE_STOP_MS = 600_000; // stop scheduling itself; partitions start it again on their next write
 // Bounds the transactions a flush scans; a shard keeps only its buckets' facts, about 1/shards of them.
 const TXS_PER_FLUSH = 60_000;
-const COMPACT_AT = 8; // small segments in a row
-const SMALL_SEGMENT = 2_000; // facts
-const MAX_MERGED = 40_000; // facts in one compaction
+// Size-tiered compaction: tier 0 holds segments under TIER_BASE facts, each tier TIER_FANOUT times
+// the last. TIER_FANOUT segments of a tier in a row merge into one of the next, so a bucket keeps
+// fewer than TIER_FANOUT segments a tier, and a lookup reads a few segments, not one per flush.
+const TIER_FANOUT = 4;
+const TIER_BASE = 2_000;
+const MAX_MERGED = 100_000; // facts in one merge: what a shard holds in memory to write it
 const RETIRE_AFTER_MS = 60_000; // readers holding an older manifest may still read retired segments
 
 export type ShardInput = Readonly<{ graph: string; partitions: number; shards: number; shard: number }>;
@@ -216,18 +219,29 @@ export class IndexShardDO extends DurableObject<Env> {
   }
 }
 
+export function tierOf(facts: number): number {
+  let tier = 0;
+  for (let cap = TIER_BASE; facts >= cap; cap *= TIER_FANOUT) tier++;
+  return tier;
+}
+
 /**
- * The run of small segments to merge in a bucket, if there is one: consecutive segments under
- * SMALL_SEGMENT facts, none holding a write above the graph's watermark. Merging above it would
+ * The run to merge in a bucket, if there is one: the newest TIER_FANOUT or more consecutive
+ * segments of one tier, none holding a write above the graph's watermark. Merging above it would
  * drop writes a reader at an older watermark still needs.
  */
 export function compactionRun(refs: readonly SegmentRef[], graphWatermark: number): { start: number; end: number } | null {
   let end = refs.length;
   while (end > 0 && refs[end - 1]!.maxEpoch > graphWatermark) end--;
-  let start = end, total = 0;
-  while (start > 0 && refs[start - 1]!.facts < SMALL_SEGMENT && total + refs[start - 1]!.facts <= MAX_MERGED) {
-    total += refs[start - 1]!.facts;
-    start--;
+  for (let i = end; i > 0;) {
+    const tier = tierOf(refs[i - 1]!.facts);
+    let start = i, total = 0;
+    while (start > 0 && tierOf(refs[start - 1]!.facts) === tier && total + refs[start - 1]!.facts <= MAX_MERGED) {
+      total += refs[start - 1]!.facts;
+      start--;
+    }
+    if (i - start >= TIER_FANOUT) return { start, end: i };
+    i = start < i ? start : i - 1;
   }
-  return end - start >= COMPACT_AT ? { start, end } : null;
+  return null;
 }
