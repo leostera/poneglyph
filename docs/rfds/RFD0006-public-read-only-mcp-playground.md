@@ -2,6 +2,8 @@
 
 ## Status
 
+**Removed (2026-11-30).** At the owner's request, both applications this RFD describes were deleted after RFD0008's storage cutover, code and hosted Workers: the One Piece playground (`sites/onepiece.poneglyph.dev`) and the MemoryBench site. In the account they ran in, the Workers `playground-poneglyph-leostera-dev` and `poneglyph-memorybench` and the MemoryBench Access application `d8ba61a5-16b6-4c6b-be3b-f361f47e1168` were deleted, so `onepiece.poneglyph.dev` and `memorybench.poneglyph.dev` no longer serve. The service Worker they bound to, `poneglyph-service-worker`, no longer existed. `@leostera/poneglyph-mcp` and `@leostera/poneglyph-worker` remain, with no application bound to them. The rest of this RFD records what the applications were.
+
 Implemented prototype and initial bounded deployment (2026-10-14), at the user's explicit request: Agents SDK, initially anonymous rate-limited MCP, six synthetic facts, then a generic private RPC service and tiny playground composition. The initial dedicated database/public Worker deployed from `3592158`; its seed committed at `6c000bb`. The central-service cutover is recorded separately below. Prior hosted load/query receipts and DNS failures are historical evidence only. On 2026-10-16 the owner removed the prior deployment and Durable Object namespaces; the routing-version-9 graph was freshly deployed with no migration or corpus import. A later authorized smoke test added six active synthetic fixture facts to the graph. Canonical storage's bounded correctness/performance evidence remains in [RFD0005](./RFD0005-write-path-experiment.md); it does not establish universal correctness or hosted performance.
 
 ## Current deployment: public, no Access (2026-10-25)
@@ -38,7 +40,7 @@ At the user's request the site became a developer-facing browser playground (Rea
 
 ## MemoryBench MCP application (2026-10-22)
 
-**Removed (2026-11-30).** The owner dropped MemoryBench in the RFD0008 storage cutover: the site, its 2,040 service grants, and the splitting of grants across variables that only they needed were deleted, not ported. The links below point at files that remain in git history. The hosted site Worker and Access application named below were not deleted with the code.
+**Removed (2026-11-30).** The owner dropped MemoryBench in the RFD0008 storage cutover: the site, its 2,040 service grants, and the splitting of grants across variables that only they needed were deleted, not ported. The links below point at files that remain in git history. Its hosted Worker and Access application were deleted the same day (see Status).
 
 **Status: implementation contract, not deployed or measured.** The owner requested full LoCoMo and LongMemEval runs through a new `memorybench.poneglyph.dev` application, comparing deterministic conversation facts (A) with grounded LLM extraction plus those same raw facts (B). This extends the reusable MCP application boundary rather than introducing another database. On 2026-10-22 the owner explicitly chose to leave One Piece as it is and removed cost as an approval gate. Its load stopped with 3,144/3,155 acknowledged batches (1,560,719/1,566,181 facts); 11 unknown transactions remain unresolved. Do not modify/reconcile those transactions as part of this benchmark or describe that graph as complete.
 
