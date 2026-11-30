@@ -15,10 +15,11 @@ export const VERSION = "0.1.0";
 
 export const BENEFITS = [
   { title: "Nothing to operate", body: "No servers, clusters or capacity planning. You deploy a Worker to your Cloudflare account and Cloudflare runs everything underneath." },
-  { title: "Storage grows on its own", body: "Facts are spread across many Durable Objects. When a shard fills up it splits in two, so a graph keeps growing without a migration." },
-  { title: "Writes run in parallel", body: "Writes to different entities run side by side. Only writes that touch the same entity take turns." },
-  { title: "Lookups go straight to the data", body: "A query that names an entity or a value reads only the shards that hold it. Wider queries read their shards in parallel." },
-  { title: "Never half-written", body: "A write is saved completely or not at all, even across many entities and shards. Queries never see half of one." },
+  { title: "Storage grows on its own", body: "A graph's index is immutable files in R2, so it keeps growing without a migration or a size limit to plan for." },
+  { title: "Writes run in parallel", body: "Each write is one entry in one of the graph's logs, so writes never wait for each other, even to the same entity." },
+  { title: "Lookups go straight to the data", body: "The index keeps each field sorted by entity and by value, so a query that names one reads only the blocks that hold it." },
+  { title: "Read your own writes", body: "The index trails writes by a few seconds, but the client's read token lets each query add your newest writes, so you always see them." },
+  { title: "Never half-written", body: "A write is saved completely or not at all, however many entities it touches. Queries never see half of one." },
   { title: "Nothing is overwritten", body: "Every fact records who said it. To correct one, retract it and add a new one; the history stays." },
   { title: "Retries are safe", body: "Lost the response? Send the same request again and you get the original result, not a duplicate." },
 ] as const;
