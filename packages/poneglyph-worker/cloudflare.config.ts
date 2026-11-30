@@ -36,19 +36,26 @@ function makeServiceWorker(name: string, grants: GrantJson) {
     previewUrls: false,
     domains: [],
     observability: { enabled: true, headSamplingRate: 0.01, logs: { enabled: true, headSamplingRate: 0.01 }, traces: { enabled: true, headSamplingRate: 0.01 } },
+    // A query reads segments from R2 and the caller's writes from partitions: one subrequest each.
+    limits: { cpuMs: 30_000, subrequests: 100_000 },
+    // No zone serves this Worker, so no CACHE_ORIGIN: segments are read from R2, and cached in the isolate.
     env: {
-      GRAPH_FACADES: bindings.durableObject({ worker: name, exportName: "GraphCoordinatorDO" }),
-      GRAPH_LEDGERS: bindings.durableObject({ worker: name, exportName: "GraphLedgerDO" }),
-      GRAPH_TREES: bindings.durableObject({ worker: name, exportName: "GraphTreeDO" }),
-      GRAPH_SHARDS: bindings.durableObject({ worker: name, exportName: "GraphShardDO" }),
+      PARTITIONS: bindings.durableObject({ worker: name, exportName: "PartitionDO" }),
+      SHARDS: bindings.durableObject({ worker: name, exportName: "IndexShardDO" }),
+      ROOTS: bindings.durableObject({ worker: name, exportName: "GraphRootDO" }),
+      INDEX: bindings.r2({ name: `${name}-index` }),
       GRAPH_GRANTS: bindings.json(GRAPH_GRANTS),
       ...Object.fromEntries(Object.entries(extraGrants).map(([key, value]) => [key, bindings.json(value)])),
     },
     exports: {
-      GraphCoordinatorDO: exports.durableObject({ storage: "sqlite" }),
-      GraphLedgerDO: exports.durableObject({ storage: "sqlite" }),
-      GraphTreeDO: exports.durableObject({ storage: "sqlite" }),
-      GraphShardDO: exports.durableObject({ storage: "sqlite" }),
+      PartitionDO: exports.durableObject({ storage: "sqlite" }),
+      IndexShardDO: exports.durableObject({ storage: "sqlite" }),
+      GraphRootDO: exports.durableObject({ storage: "sqlite" }),
+      // The storage RFD0008 replaced. Deleting a class deletes its objects: no graph is carried over.
+      GraphCoordinatorDO: exports.durableObject({ state: "deleted" }),
+      GraphLedgerDO: exports.durableObject({ state: "deleted" }),
+      GraphTreeDO: exports.durableObject({ state: "deleted" }),
+      GraphShardDO: exports.durableObject({ state: "deleted" }),
     },
   };
 }

@@ -1,24 +1,28 @@
 import { RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import {
-  createDatabase, PoneglyphInputError, PoneglyphNetworkError,
-  PoneglyphProtocolError, PoneglyphRequestError, type FactInput, type GraphClient,
-  type GraphId, type TransactionOptions, type TransactionReceipt, type GraphSchemaObservation, parseClientRequestToken,
+  createDatabase, PoneglyphInputError, PoneglyphNetworkError, PoneglyphProtocolError, PoneglyphRequestError,
+  type FactInput, type GraphClient, type GraphId, type GraphSchemaObservation, type QueryOptions, type QueryResult,
+  type TransactionOptions, type TransactionReceipt,
 } from "@leostera/poneglyph";
 import type { InferEnv } from "cf/config";
 import type { serviceWorker } from "../cloudflare.config.ts";
-import { dispatchGraphRequest } from "../../poneglyph/src/storage/implementation.js";
-import { dispatchInternalTransaction } from "../../poneglyph/src/storage/transaction-request.js";
-import { parseFactBatch } from "../../poneglyph/src/domain/fact.js";
-import { parseTransactionId } from "../../poneglyph/src/domain/identifiers.js";
-import { executeWorkerQuery } from "./query-coordinator.js";
 import type { StorageEnv } from "../../poneglyph/src/storage/environment.js";
+import { handleGraphRequest, jsonResponse } from "../../poneglyph/src/storage/http.js";
 import { authorizeGraph, GraphAuthorizationError, parseGraphRequest, parseIdentity, authorizerFromBindings } from "./authorization.js";
 
-export { GraphCoordinatorDO, GraphLedgerDO, GraphTreeDO, GraphShardDO } from "../../poneglyph/src/storage/implementation.js";
+export { PartitionDO } from "../../poneglyph/src/storage/partition.js";
+export { IndexShardDO } from "../../poneglyph/src/storage/shard.js";
+export { GraphRootDO } from "../../poneglyph/src/storage/root.js";
 export { staticAuthorizer, type GraphAuthorizer, type GraphGrants } from "./authorization.js";
-export type GraphWriteOptions = Readonly<{ clientRequestToken?: string }>;
-export type ApprovedBatchReceipt = Readonly<{txId: string; commitSeq: number; status: "committed"}>;
-type ServiceEnv = InferEnv<{ env: typeof serviceWorker.env }>;
+
+/**
+ * A graph handle reads its own writes for as long as the caller holds it. To read them in a later
+ * request, as an app's next page load does, pass back the readToken of an earlier answer.
+ */
+export type GraphReadOptions = Readonly<Pick<QueryOptions, "readToken" | "consistency">>;
+export type GraphWriteOptions = Readonly<Pick<TransactionOptions, "clientRequestToken" | "readToken">>;
+// The config names the storage classes only by export name; the classes are these.
+type ServiceEnv = InferEnv<{ env: typeof serviceWorker.env }> & StorageEnv;
 
 // Only safe, small serializable public error fields cross RPC. In particular,
 // never serialize backend causes/stacks. Disconnection still means unknown
@@ -43,77 +47,54 @@ async function runGraphOperation<T>(run: () => Promise<T>, operation: "read" | "
     throw new Error(operation === "write" ? "Graph write failed; delivery may be unknown" : "Graph read failed; a complete answer is unavailable");
   }
 }
+
 function bindGraph(env: StorageEnv, graphId: GraphId): GraphClient {
-  // One canonical dispatcher and public client parser, not a second RPC database
-  // implementation. This is an in-process adapter, never public network fetch.
+  // The public client over the graph routes, in process: one parser and one code path, never a
+  // network fetch, and no second database implementation.
   return createDatabase({ url: "https://poneglyph.internal", graphId,
-    fetch: (input, init) => dispatchGraphRequest(new Request(input, init), env, graphId),
+    fetch: async (input, init) => (await handleGraphRequest(new Request(input, init), env)) ?? jsonResponse({ error: "not found", retryable: false }, 404),
   });
 }
 
-function parseWriteOptions(input: unknown): GraphWriteOptions {
-  if (typeof input !== "object" || input === null || Array.isArray(input) ||
-      Object.keys(input).some(key => key !== "clientRequestToken")) {
-    throw new PoneglyphInputError("RPC writes accept only an optional clientRequestToken");
+/** RPC options name only known keys: no AbortSignal, and nothing the caller could use to widen its authority. */
+function parseOptions(input: unknown, keys: readonly string[], what: string): Readonly<Record<string, unknown>> {
+  if (input === undefined) return {};
+  if (typeof input !== "object" || input === null || Array.isArray(input) || Object.keys(input).some((key) => !keys.includes(key))) {
+    throw new PoneglyphInputError(`RPC ${what} accept only ${keys.join(", ")}`);
   }
-  const token = "clientRequestToken" in input && input.clientRequestToken !== undefined
-    ? parseClientRequestToken(input.clientRequestToken)
-    : undefined;
-  if (token !== undefined && !token.ok) throw new PoneglyphInputError(token.error.message, token.error);
-  return Object.freeze(token === undefined ? {} : {clientRequestToken: token.value});
+  return input as Readonly<Record<string, unknown>>;
+}
+
+const readOptions = (input: unknown): GraphReadOptions => parseOptions(input, ["readToken", "consistency"], "reads") as GraphReadOptions;
+const writeOptions = (input: unknown): GraphWriteOptions => parseOptions(input, ["clientRequestToken", "readToken"], "writes") as GraphWriteOptions;
+
+/** Plain objects for RPC: the client's rows have no prototype, and its answers are frozen. */
+function plainResult(result: QueryResult): QueryResult {
+  return { ...result, rows: result.rows.map((row) => ({ ...row })), metrics: { ...result.metrics, source: { ...result.metrics.source } } };
 }
 
 export class ReadGraph extends RpcTarget {
   #graph: GraphClient;
-  #env: StorageEnv;
-  constructor(graph: GraphClient, env: StorageEnv) { super(); this.#graph = graph; this.#env = env; }
+  constructor(graph: GraphClient) { super(); this.#graph = graph; }
   get id(): GraphId { return this.#graph.id; }
-  query(source: string) {
-    return runGraphOperation(async () => {
-      const result = await executeWorkerQuery(this.#env, this.#graph.id, source);
-      return { rows: result.rows.map(row => ({ ...row })), snapshotSeq: result.snapshotSeq, metrics: { ...result.metrics } };
-    });
+  query(source: string, options?: GraphReadOptions): Promise<QueryResult> {
+    return runGraphOperation(async () => plainResult(await this.#graph.query(source, readOptions(options))));
   }
-  getSchema(): Promise<GraphSchemaObservation> {
-    return runGraphOperation(() => this.#graph.getSchema());
+  getSchema(options?: GraphReadOptions): Promise<GraphSchemaObservation> {
+    return runGraphOperation(async () => {
+      const schema = await this.#graph.getSchema(readOptions(options));
+      return { ...schema, fields: schema.fields.map((field) => ({ ...field, valueTags: [...field.valueTags] })) };
+    });
   }
   // Stable API shape, but no write implementation/capability on a read handle.
   async transact(_facts: readonly FactInput[], _options?: GraphWriteOptions): Promise<TransactionReceipt> { throw new GraphAuthorizationError(); }
-  async transactApprovedBatch(_facts: readonly FactInput[], _options: Readonly<{txId: string}>): Promise<ApprovedBatchReceipt> {
-    throw new GraphAuthorizationError();
-  }
 }
+
 export class ReadWriteGraph extends ReadGraph {
   #graph: GraphClient;
-  #env: StorageEnv;
-  constructor(graph: GraphClient, env: StorageEnv) { super(graph, env); this.#graph = graph; this.#env = env; }
-  transact(facts: readonly FactInput[], options: GraphWriteOptions = {}) {
-    const parsed = parseWriteOptions(options);
-    return runGraphOperation(() => this.#graph.transact(facts, parsed), "write");
-  }
-  transactApprovedBatch(facts: readonly FactInput[], options: Readonly<{txId: string}>): Promise<ApprovedBatchReceipt> {
-    const txId = parseTransactionId(options?.txId, "options.txId");
-    if (!txId.ok) throw new PoneglyphInputError(txId.error.message, txId.error);
-    const batch = parseFactBatch({
-      txId: txId.value,
-      facts: facts.map(fact => ({...fact, retraction: fact.retraction ?? false})),
-    });
-    if (!batch.ok) throw new PoneglyphInputError(batch.error.message, batch.error);
-    return runGraphOperation(async () => {
-      const response = await dispatchInternalTransaction(this.#env, this.#graph.id, batch.value);
-      const body: unknown = await response.json().catch(() => undefined);
-      if (!response.ok) {
-        const message = typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
-          ? body.error : "Approved transaction was not acknowledged";
-        throw new PoneglyphRequestError({status: response.status, message, retryable: response.status >= 500});
-      }
-      if (typeof body !== "object" || body === null || !("txId" in body) || body.txId !== txId.value ||
-          !("status" in body) || body.status !== "committed" || !("commitSeq" in body) ||
-          typeof body.commitSeq !== "number" || !Number.isSafeInteger(body.commitSeq) || body.commitSeq < 1) {
-        throw new PoneglyphProtocolError("Approved transaction returned an invalid internal receipt");
-      }
-      return {txId: txId.value, commitSeq: body.commitSeq, status: "committed"};
-    }, "write");
+  constructor(graph: GraphClient) { super(graph); this.#graph = graph; }
+  override transact(facts: readonly FactInput[], options?: GraphWriteOptions): Promise<TransactionReceipt> {
+    return runGraphOperation(async () => ({ ...(await this.#graph.transact(facts, writeOptions(options))) }), "write");
   }
 }
 
@@ -121,15 +102,13 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
   // A top-level RPC returning only data has its own execution context. Calls on
   // one long-lived RpcTarget instead share the getGraph invocation's budgets.
   // Authorize every one-shot call; this is not a caller-supplied capability.
-  async query(input: {graphId: string; query: string}) {
+  async query(input: { graphId: string; query: string } & GraphReadOptions): Promise<QueryResult> {
     const identity = parseIdentity(this.ctx.props);
-    if (typeof input !== "object" || input === null || Array.isArray(input) ||
-        Object.keys(input).some(key => key !== "graphId" && key !== "query") || typeof input.query !== "string") {
-      throw new PoneglyphInputError("query requires a graphId and Datalog string");
-    }
-    const request = parseGraphRequest({graphId: input.graphId});
+    const { graphId, query, ...options } = parseOptions(input, ["graphId", "query", "readToken", "consistency"], "queries");
+    if (typeof query !== "string") throw new PoneglyphInputError("query requires a graphId and Datalog string");
+    const request = parseGraphRequest({ graphId });
     await authorizeGraph(authorizerFromBindings(this.env), identity, request);
-    return runGraphOperation(() => executeWorkerQuery(this.env, request.graphId, input.query));
+    return runGraphOperation(async () => plainResult(await bindGraph(this.env, request.graphId).query(query, readOptions(options))));
   }
 
   async getGraph(input: { graphId: string }): Promise<ReadGraph> {
@@ -139,7 +118,7 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
     const permissions = await authorizeGraph(authorizer, identity, request);
     // Acquiring a capability creates no durable objects or graph data.
     const graph = bindGraph(this.env, request.graphId);
-    return permissions.includes("write") ? new ReadWriteGraph(graph, this.env) : new ReadGraph(graph, this.env);
+    return permissions.includes("write") ? new ReadWriteGraph(graph) : new ReadGraph(graph);
   }
   async fetch(): Promise<Response> { return new Response("Not found", { status: 404 }); }
 }
