@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 440" font-family="system-ui, sans-serif" font-size="12">
+<rect width="100%" height="100%" fill="white"/>
+<text x="70" y="24" font-size="15" font-weight="600">One partition: write p99 against offered load</text>
+<text x="70" y="42" fill="#4b5563">Four runs on fresh partitions, 30 s measured after 10 s warm-up; a run stops at its first broken point</text>
+<line x1="70" x2="610" y1="384" y2="384" stroke="#e5e7eb"/>
+<text x="62" y="388" text-anchor="end" fill="#4b5563">0</text>
+<line x1="70" x2="610" y1="302.5" y2="302.5" stroke="#e5e7eb"/>
+<text x="62" y="306.5" text-anchor="end" fill="#4b5563">100</text>
+<line x1="70" x2="610" y1="221" y2="221" stroke="#e5e7eb"/>
+<text x="62" y="225" text-anchor="end" fill="#4b5563">200</text>
+<line x1="70" x2="610" y1="139.5" y2="139.5" stroke="#e5e7eb"/>
+<text x="62" y="143.5" text-anchor="end" fill="#4b5563">300</text>
+<line x1="70" x2="610" y1="58" y2="58" stroke="#e5e7eb"/>
+<text x="62" y="62" text-anchor="end" fill="#4b5563">400</text>
+<line x1="70" x2="610" y1="302.5" y2="302.5" stroke="#dc2626" stroke-dasharray="6 4"/>
+<text x="74" y="296.5" fill="#dc2626">budget 100 milliseconds</text>
+<text transform="translate(18 221) rotate(-90)" text-anchor="middle" fill="#4b5563">milliseconds</text>
+<text x="70" y="404" text-anchor="middle" fill="#4b5563">100</text>
+<text x="160" y="404" text-anchor="middle" fill="#4b5563">250</text>
+<text x="250" y="404" text-anchor="middle" fill="#4b5563">500</text>
+<text x="340" y="404" text-anchor="middle" fill="#4b5563">750</text>
+<text x="430" y="404" text-anchor="middle" fill="#4b5563">1,000</text>
+<text x="520" y="404" text-anchor="middle" fill="#4b5563">1,500</text>
+<text x="610" y="404" text-anchor="middle" fill="#4b5563">2,000</text>
+<text x="340" y="428" text-anchor="middle" fill="#4b5563">calls a second offered to one partition</text>
+<line x1="70" y1="342.435" x2="160" y2="317.17" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="160" y1="317.17" x2="250" y2="310.65" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="250" y1="310.65" x2="340" y2="320.43" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="340" y1="320.43" x2="430" y2="317.985" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="430" y1="317.985" x2="520" y2="331.84" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="520" y1="331.84" x2="610" y2="246.26500000000001" stroke="#2563eb" stroke-width="2.5"/>
+<circle cx="70" cy="342.435" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>first prototype · c9f9392, 100: 51 milliseconds</title></circle>
+<circle cx="160" cy="317.17" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>first prototype · c9f9392, 250: 82 milliseconds</title></circle>
+<circle cx="250" cy="310.65" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>first prototype · c9f9392, 500: 90 milliseconds</title></circle>
+<circle cx="340" cy="320.43" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>first prototype · c9f9392, 750: 78 milliseconds</title></circle>
+<circle cx="430" cy="317.985" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>first prototype · c9f9392, 1,000: 81 milliseconds</title></circle>
+<circle cx="520" cy="331.84" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>first prototype · c9f9392, 1,500: 64 milliseconds</title></circle>
+<circle cx="610" cy="246.26500000000001" r="4" fill="white" stroke="#2563eb" stroke-width="2"><title>first prototype · c9f9392, 2,000: 169 milliseconds (broke)</title></circle>
+<text x="624" y="72" fill="#2563eb" font-weight="600">first prototype · c9f9392</text>
+<line x1="70" y1="361.18" x2="160" y2="290.275" stroke="#f97316" stroke-width="2.5"/>
+<circle cx="70" cy="361.18" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>043228Z-partition · 4de9c5d, 100: 28 milliseconds</title></circle>
+<circle cx="160" cy="290.275" r="4" fill="white" stroke="#f97316" stroke-width="2"><title>043228Z-partition · 4de9c5d, 250: 115 milliseconds (broke)</title></circle>
+<text x="624" y="90" fill="#f97316" font-weight="600">043228Z-partition · 4de9c5d</text>
+<circle cx="70" cy="277.235" r="4" fill="white" stroke="#16a34a" stroke-width="2"><title>043502Z-partition-rep-a · 51cb2ba · in AMS, 100: 131 milliseconds (broke)</title></circle>
+<text x="624" y="108" fill="#16a34a" font-weight="600">043502Z-partition-rep-a · 51cb2ba · in AMS</text>
+<line x1="70" y1="353.03" x2="160" y2="330.21" stroke="#9333ea" stroke-width="2.5"/>
+<line x1="160" y1="330.21" x2="250" y2="332.655" stroke="#9333ea" stroke-width="2.5"/>
+<line x1="250" y1="332.655" x2="340" y2="338.36" stroke="#9333ea" stroke-width="2.5"/>
+<line x1="340" y1="338.36" x2="430" y2="105.26999999999998" stroke="#9333ea" stroke-width="2.5"/>
+<circle cx="70" cy="353.03" r="4" fill="#9333ea" stroke="#9333ea" stroke-width="2"><title>043552Z-partition-rep-b · 51cb2ba · in LHR, 100: 38 milliseconds</title></circle>
+<circle cx="160" cy="330.21" r="4" fill="#9333ea" stroke="#9333ea" stroke-width="2"><title>043552Z-partition-rep-b · 51cb2ba · in LHR, 250: 66 milliseconds</title></circle>
+<circle cx="250" cy="332.655" r="4" fill="#9333ea" stroke="#9333ea" stroke-width="2"><title>043552Z-partition-rep-b · 51cb2ba · in LHR, 500: 63 milliseconds</title></circle>
+<circle cx="340" cy="338.36" r="4" fill="#9333ea" stroke="#9333ea" stroke-width="2"><title>043552Z-partition-rep-b · 51cb2ba · in LHR, 750: 56 milliseconds</title></circle>
+<circle cx="430" cy="105.26999999999998" r="4" fill="white" stroke="#9333ea" stroke-width="2"><title>043552Z-partition-rep-b · 51cb2ba · in LHR, 1,000: 342 milliseconds (broke)</title></circle>
+<text x="624" y="126" fill="#9333ea" font-weight="600">043552Z-partition-rep-b · 51cb2ba · in LHR</text>
+</svg>

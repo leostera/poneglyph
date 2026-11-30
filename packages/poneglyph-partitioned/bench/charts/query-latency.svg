@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 440" font-family="system-ui, sans-serif" font-size="12">
+<rect width="100%" height="100%" fill="white"/>
+<text x="70" y="24" font-size="15" font-weight="600">Queries: latency by kind</text>
+<text x="70" y="42" fill="#4b5563">16 partitions seeded with 4,000 calls/s for 40 s; 30 s measured after 10 s warm-up; 0 errors at every point</text>
+<line x1="70" x2="610" y1="384" y2="384" stroke="#e5e7eb"/>
+<text x="62" y="388" text-anchor="end" fill="#4b5563">0</text>
+<line x1="70" x2="610" y1="275.33333333333337" y2="275.33333333333337" stroke="#e5e7eb"/>
+<text x="62" y="279.33333333333337" text-anchor="end" fill="#4b5563">100</text>
+<line x1="70" x2="610" y1="166.66666666666669" y2="166.66666666666669" stroke="#e5e7eb"/>
+<text x="62" y="170.66666666666669" text-anchor="end" fill="#4b5563">200</text>
+<line x1="70" x2="610" y1="58" y2="58" stroke="#e5e7eb"/>
+<text x="62" y="62" text-anchor="end" fill="#4b5563">300</text>
+<text transform="translate(18 221) rotate(-90)" text-anchor="middle" fill="#4b5563">milliseconds</text>
+<text x="70" y="404" text-anchor="middle" fill="#4b5563">500/s</text>
+<text x="250" y="404" text-anchor="middle" fill="#4b5563">2,000/s</text>
+<text x="430" y="404" text-anchor="middle" fill="#4b5563">5,000/s</text>
+<text x="610" y="404" text-anchor="middle" fill="#4b5563">2,000/s + 4,000 writes/s</text>
+<text x="340" y="428" text-anchor="middle" fill="#4b5563">queries a second (and writes a second alongside)</text>
+<line x1="70" y1="334.0133333333333" x2="250" y2="342.70666666666665" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="250" y1="342.70666666666665" x2="430" y2="335.1" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="430" y1="335.1" x2="610" y2="268.81333333333333" stroke="#2563eb" stroke-width="2.5"/>
+<circle cx="70" cy="334.0133333333333" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>entity p99, 500/s: 46 milliseconds</title></circle>
+<circle cx="250" cy="342.70666666666665" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>entity p99, 2,000/s: 38 milliseconds</title></circle>
+<circle cx="430" cy="335.1" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>entity p99, 5,000/s: 45 milliseconds</title></circle>
+<circle cx="610" cy="268.81333333333333" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>entity p99, 2,000/s + 4,000 writes/s: 106 milliseconds</title></circle>
+<text x="624" y="72" fill="#2563eb" font-weight="600">entity p99</text>
+<line x1="70" y1="328.58" x2="250" y2="341.62" stroke="#f97316" stroke-width="2.5"/>
+<line x1="250" y1="341.62" x2="430" y2="334.0133333333333" stroke="#f97316" stroke-width="2.5"/>
+<line x1="430" y1="334.0133333333333" x2="610" y2="264.4666666666667" stroke="#f97316" stroke-width="2.5"/>
+<circle cx="70" cy="328.58" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>value p99, 500/s: 51 milliseconds</title></circle>
+<circle cx="250" cy="341.62" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>value p99, 2,000/s: 39 milliseconds</title></circle>
+<circle cx="430" cy="334.0133333333333" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>value p99, 5,000/s: 46 milliseconds</title></circle>
+<circle cx="610" cy="264.4666666666667" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>value p99, 2,000/s + 4,000 writes/s: 110 milliseconds</title></circle>
+<text x="624" y="90" fill="#f97316" font-weight="600">value p99</text>
+<line x1="70" y1="303.58666666666664" x2="250" y2="323.14666666666665" stroke="#16a34a" stroke-width="2.5"/>
+<line x1="250" y1="323.14666666666665" x2="430" y2="319.88666666666666" stroke="#16a34a" stroke-width="2.5"/>
+<line x1="430" y1="319.88666666666666" x2="610" y2="136.24" stroke="#16a34a" stroke-width="2.5"/>
+<circle cx="70" cy="303.58666666666664" r="4" fill="#16a34a" stroke="#16a34a" stroke-width="2"><title>join p99, 500/s: 74 milliseconds</title></circle>
+<circle cx="250" cy="323.14666666666665" r="4" fill="#16a34a" stroke="#16a34a" stroke-width="2"><title>join p99, 2,000/s: 56 milliseconds</title></circle>
+<circle cx="430" cy="319.88666666666666" r="4" fill="#16a34a" stroke="#16a34a" stroke-width="2"><title>join p99, 5,000/s: 59 milliseconds</title></circle>
+<circle cx="610" cy="136.24" r="4" fill="#16a34a" stroke="#16a34a" stroke-width="2"><title>join p99, 2,000/s + 4,000 writes/s: 228 milliseconds</title></circle>
+<text x="624" y="108" fill="#16a34a" font-weight="600">join p99</text>
+<line x1="70" y1="378.56666666666666" x2="250" y2="379.6533333333333" stroke="#9333ea" stroke-width="2.5" stroke-dasharray="4 3"/>
+<line x1="250" y1="379.6533333333333" x2="430" y2="379.6533333333333" stroke="#9333ea" stroke-width="2.5" stroke-dasharray="4 3"/>
+<line x1="430" y1="379.6533333333333" x2="610" y2="376.3933333333333" stroke="#9333ea" stroke-width="2.5" stroke-dasharray="4 3"/>
+<circle cx="70" cy="378.56666666666666" r="4" fill="#9333ea" stroke="#9333ea" stroke-width="2"><title>all queries p50, 500/s: 5 milliseconds</title></circle>
+<circle cx="250" cy="379.6533333333333" r="4" fill="#9333ea" stroke="#9333ea" stroke-width="2"><title>all queries p50, 2,000/s: 4 milliseconds</title></circle>
+<circle cx="430" cy="379.6533333333333" r="4" fill="#9333ea" stroke="#9333ea" stroke-width="2"><title>all queries p50, 5,000/s: 4 milliseconds</title></circle>
+<circle cx="610" cy="376.3933333333333" r="4" fill="#9333ea" stroke="#9333ea" stroke-width="2"><title>all queries p50, 2,000/s + 4,000 writes/s: 7 milliseconds</title></circle>
+<text x="624" y="126" fill="#9333ea" font-weight="600">all queries p50</text>
+</svg>

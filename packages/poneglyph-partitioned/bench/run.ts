@@ -122,7 +122,7 @@ for (const [i, point] of chosen.points.entries()) {
   if (s.due > 0) {
     console.log(`  writes ${s.okPerS.toFixed(0)}/s  p50 ${s.writeLatencyMs.p50} ms  p95 ${s.writeLatencyMs.p95} ms  p99 ${s.writeLatencyMs.p99} ms  max ${s.writeLatencyMs.max} ms  errors ${failed}  shed ${s.shed}  lag ${s.lagMaxMs} ms`);
     console.log(`  driver colos ${JSON.stringify(result.colos)}  partition colos ${JSON.stringify(result.partitionColos)}  partition service ${JSON.stringify((result.storage as { serviceMs: unknown }).serviceMs)}`);
-    console.log(`  calls/commit ${st.callsPerCommit?.toFixed(2)}  max batch ${st.maxBatch}  restarts ${st.restarts}  index lag p50 ${ix.shardStalenessMs.p50} ms p99 ${ix.shardStalenessMs.p99} ms` + (v ? `  lost facts ${v.lostFacts}  stored-unacked ${v.storedUnackedFacts}  watermark reached ${v.reachedWatermark}` : ""));
+    console.log(`  calls/commit ${st.callsPerCommit?.toFixed(2)}  max batch ${st.maxBatch}  restarts ${st.restarts}  index lag p50 ${ix.shardStalenessMs.p50} ms p99 ${ix.shardStalenessMs.p99} ms` + (v ? `  lost facts ${v.lostFacts}  stored-unacked ${v.storedUnackedFacts}${probeSummary ? ` (the probe's own writes: ${probeSummary.write.n})` : ""}  watermark reached ${v.reachedWatermark}` : ""));
   }
   if (s.reads > 0) console.log(`  read-backs ${s.reads}  p50 ${s.readLatencyMs.p50} ms  p99 ${s.readLatencyMs.p99} ms  ryw misses ${s.rywMisses}`);
   if (s.queries > 0) {

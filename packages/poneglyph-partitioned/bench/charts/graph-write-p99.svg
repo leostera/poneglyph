@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 440" font-family="system-ui, sans-serif" font-size="12">
+<rect width="100%" height="100%" fill="white"/>
+<text x="70" y="24" font-size="15" font-weight="600">A graph: write p99 at 8,000 → 100,000 calls a second</text>
+<text x="70" y="42" fill="#4b5563">Drivers at 400 calls/s each; the probe runs over HTTPS through Access and WARP, so its floor is about 90 ms</text>
+<line x1="70" x2="610" y1="384" y2="384" stroke="#e5e7eb"/>
+<text x="62" y="388" text-anchor="end" fill="#4b5563">0</text>
+<line x1="70" x2="610" y1="302.5" y2="302.5" stroke="#e5e7eb"/>
+<text x="62" y="306.5" text-anchor="end" fill="#4b5563">500</text>
+<line x1="70" x2="610" y1="221" y2="221" stroke="#e5e7eb"/>
+<text x="62" y="225" text-anchor="end" fill="#4b5563">1,000</text>
+<line x1="70" x2="610" y1="139.5" y2="139.5" stroke="#e5e7eb"/>
+<text x="62" y="143.5" text-anchor="end" fill="#4b5563">1,500</text>
+<line x1="70" x2="610" y1="58" y2="58" stroke="#e5e7eb"/>
+<text x="62" y="62" text-anchor="end" fill="#4b5563">2,000</text>
+<line x1="70" x2="610" y1="367.7" y2="367.7" stroke="#dc2626" stroke-dasharray="6 4"/>
+<text x="74" y="361.7" fill="#dc2626">budget 100 milliseconds</text>
+<text transform="translate(18 221) rotate(-90)" text-anchor="middle" fill="#4b5563">milliseconds</text>
+<text x="70" y="404" text-anchor="middle" fill="#4b5563">16 × 500/s</text>
+<text x="250" y="404" text-anchor="middle" fill="#4b5563">64 × 500/s</text>
+<text x="430" y="404" text-anchor="middle" fill="#4b5563">200 × 500/s</text>
+<text x="610" y="404" text-anchor="middle" fill="#4b5563">400 × 250/s</text>
+<text x="340" y="428" text-anchor="middle" fill="#4b5563">partitions × calls a second each</text>
+<line x1="70" y1="369.167" x2="250" y2="363.136" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="250" y1="363.136" x2="430" y2="174.54500000000002" stroke="#2563eb" stroke-width="2.5"/>
+<line x1="430" y1="174.54500000000002" x2="610" y2="106.411" stroke="#2563eb" stroke-width="2.5"/>
+<circle cx="70" cy="369.167" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>drivers (client side), 16 × 500/s: 91 milliseconds</title></circle>
+<circle cx="250" cy="363.136" r="4" fill="white" stroke="#2563eb" stroke-width="2"><title>drivers (client side), 64 × 500/s: 128 milliseconds (broke)</title></circle>
+<circle cx="430" cy="174.54500000000002" r="4" fill="white" stroke="#2563eb" stroke-width="2"><title>drivers (client side), 200 × 500/s: 1,285 milliseconds (broke)</title></circle>
+<circle cx="610" cy="106.411" r="4" fill="white" stroke="#2563eb" stroke-width="2"><title>drivers (client side), 400 × 250/s: 1,703 milliseconds (broke)</title></circle>
+<text x="624" y="72" fill="#2563eb" font-weight="600">drivers (client side)</text>
+<line x1="70" y1="375.035" x2="250" y2="373.242" stroke="#f97316" stroke-width="2.5"/>
+<line x1="250" y1="373.242" x2="430" y2="365.092" stroke="#f97316" stroke-width="2.5"/>
+<line x1="430" y1="365.092" x2="610" y2="375.687" stroke="#f97316" stroke-width="2.5"/>
+<circle cx="70" cy="375.035" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>partitions' service time, 16 × 500/s: 55 milliseconds</title></circle>
+<circle cx="250" cy="373.242" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>partitions' service time, 64 × 500/s: 66 milliseconds</title></circle>
+<circle cx="430" cy="365.092" r="4" fill="white" stroke="#f97316" stroke-width="2"><title>partitions' service time, 200 × 500/s: 116 milliseconds (broke)</title></circle>
+<circle cx="610" cy="375.687" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>partitions' service time, 400 × 250/s: 51 milliseconds</title></circle>
+<text x="624" y="90" fill="#f97316" font-weight="600">partitions' service time</text>
+<line x1="70" y1="341.457" x2="250" y2="352.867" stroke="#16a34a" stroke-width="2.5" stroke-dasharray="4 3"/>
+<line x1="250" y1="352.867" x2="430" y2="285.874" stroke="#16a34a" stroke-width="2.5" stroke-dasharray="4 3"/>
+<line x1="430" y1="285.874" x2="610" y2="350.585" stroke="#16a34a" stroke-width="2.5" stroke-dasharray="4 3"/>
+<circle cx="70" cy="341.457" r="4" fill="#16a34a" stroke="#16a34a" stroke-width="2"><title>probe from a laptop (London), 16 × 500/s: 261 milliseconds</title></circle>
+<circle cx="250" cy="352.867" r="4" fill="#16a34a" stroke="#16a34a" stroke-width="2"><title>probe from a laptop (London), 64 × 500/s: 191 milliseconds</title></circle>
+<circle cx="430" cy="285.874" r="4" fill="#16a34a" stroke="#16a34a" stroke-width="2"><title>probe from a laptop (London), 200 × 500/s: 602 milliseconds</title></circle>
+<circle cx="610" cy="350.585" r="4" fill="#16a34a" stroke="#16a34a" stroke-width="2"><title>probe from a laptop (London), 400 × 250/s: 205 milliseconds</title></circle>
+<text x="624" y="108" fill="#16a34a" font-weight="600">probe from a laptop (London)</text>
+</svg>

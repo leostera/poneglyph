@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 440" font-family="system-ui, sans-serif" font-size="12">
+<rect width="100%" height="100%" fill="white"/>
+<text x="70" y="24" font-size="15" font-weight="600">A graph: how far the index trails the writes</text>
+<text x="70" y="42" fill="#4b5563">Shard watermark staleness sampled every 2 s during the point</text>
+<line x1="70" x2="610" y1="384" y2="384" stroke="#e5e7eb"/>
+<text x="62" y="388" text-anchor="end" fill="#4b5563">0</text>
+<line x1="70" x2="610" y1="275.33333333333337" y2="275.33333333333337" stroke="#e5e7eb"/>
+<text x="62" y="279.33333333333337" text-anchor="end" fill="#4b5563">2,000</text>
+<line x1="70" x2="610" y1="166.66666666666669" y2="166.66666666666669" stroke="#e5e7eb"/>
+<text x="62" y="170.66666666666669" text-anchor="end" fill="#4b5563">4,000</text>
+<line x1="70" x2="610" y1="58" y2="58" stroke="#e5e7eb"/>
+<text x="62" y="62" text-anchor="end" fill="#4b5563">6,000</text>
+<text transform="translate(18 221) rotate(-90)" text-anchor="middle" fill="#4b5563">milliseconds</text>
+<text x="70" y="404" text-anchor="middle" fill="#4b5563">16 × 500/s</text>
+<text x="250" y="404" text-anchor="middle" fill="#4b5563">64 × 500/s</text>
+<text x="430" y="404" text-anchor="middle" fill="#4b5563">200 × 500/s</text>
+<text x="610" y="404" text-anchor="middle" fill="#4b5563">400 × 250/s</text>
+<text x="340" y="428" text-anchor="middle" fill="#4b5563">partitions × calls a second each</text>
+<line x1="70" y1="306.7923333333333" x2="250" y2="353.62766666666664" stroke="#2563eb" stroke-width="2.5"/>
+<circle cx="70" cy="306.7923333333333" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>index lag p50, 16 × 500/s: 1,421 milliseconds</title></circle>
+<circle cx="250" cy="353.62766666666664" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>index lag p50, 64 × 500/s: 559 milliseconds</title></circle>
+<circle cx="610" cy="342.00033333333334" r="4" fill="#2563eb" stroke="#2563eb" stroke-width="2"><title>index lag p50, 400 × 250/s: 773 milliseconds</title></circle>
+<text x="624" y="72" fill="#2563eb" font-weight="600">index lag p50</text>
+<line x1="70" y1="76.52766666666668" x2="250" y2="301.4676666666667" stroke="#f97316" stroke-width="2.5"/>
+<circle cx="70" cy="76.52766666666668" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>index lag p99, 16 × 500/s: 5,659 milliseconds</title></circle>
+<circle cx="250" cy="301.4676666666667" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>index lag p99, 64 × 500/s: 1,519 milliseconds</title></circle>
+<circle cx="610" cy="137.27233333333334" r="4" fill="#f97316" stroke="#f97316" stroke-width="2"><title>index lag p99, 400 × 250/s: 4,541 milliseconds</title></circle>
+<text x="624" y="90" fill="#f97316" font-weight="600">index lag p99</text>
+</svg>

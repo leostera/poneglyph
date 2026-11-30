@@ -1,0 +1,864 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-11-30T04:35:02.942Z",
+  "run": "2026-11-30T043502Z-partition-rep-a",
+  "suite": "partition",
+  "commit": "51cb2badcc6825ccf3ba4d024579d375f772c2c5",
+  "dirty": false,
+  "runner": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "bun": "1.4.4"
+  },
+  "environment": {
+    "account": "lostera-individual-account",
+    "locationHint": "weur",
+    "compatibilityDate": "2026-10-06",
+    "api": "https://poneglyph.lostera.me.cloudflare.dev",
+    "bench": "https://poneglyph-bench.lostera.me.cloudflare.dev"
+  },
+  "versions": {
+    "bench": {
+      "id": "87353262-42ba-46c5-987e-7ad413d0287c",
+      "commit": "51cb2badcc6825ccf3ba4d024579d375f772c2c5"
+    },
+    "api": {
+      "id": "9ab3e40c-8f3c-473b-8020-ad3d0966e5e1",
+      "tag": "",
+      "commit": "51cb2badcc6825ccf3ba4d024579d375f772c2c5"
+    }
+  },
+  "config": {
+    "warmupS": 10,
+    "durationS": 30,
+    "overrides": {},
+    "points": [
+      {
+        "partitions": 1,
+        "rate": 100
+      },
+      {
+        "partitions": 1,
+        "rate": 250
+      },
+      {
+        "partitions": 1,
+        "rate": 500
+      },
+      {
+        "partitions": 1,
+        "rate": 750
+      },
+      {
+        "partitions": 1,
+        "rate": 1000
+      },
+      {
+        "partitions": 1,
+        "rate": 1500
+      },
+      {
+        "partitions": 1,
+        "rate": 2000
+      }
+    ]
+  },
+  "notes": [
+    "Open-loop load: call i of a driver is due at startAt + i / rate whatever earlier calls did; latency runs from when a call was due to its answer.",
+    "Drivers are Durable Objects of a separate Worker, created with the same locationHint as the partitions (advisory). Calls go driver → PoneglyphApi entrypoint (service binding RPC) → partition.",
+    "Latency uses Date.now() inside Workers, which advances only across I/O: each sample spans an awaited RPC, to about 1 ms.",
+    "Every point writes to a fresh graph. verification.lost counts acknowledged writes missing from the index once the watermark passed the end of the point.",
+    "Index shards own field buckets (bucket = hash(field) mod 64, shard = bucket mod shards); a graph's shards default to ceil(partitions / 25). Reads use the default consistency (the watermark) unless noted; read-backs carry the write's read token.",
+    "The probe (--probe) runs on the machine that started the run, over HTTPS to the public hostname through Access: its latency includes the network to the nearest Cloudflare location.",
+    "Queries read sorted R2 segments by byte range: an entity lookup reads the EAV blocks under (field, entity), a value lookup the AVE blocks under (field, value); headers and blocks are cached per isolate."
+  ],
+  "points": [
+    {
+      "config": {
+        "warmupS": 10,
+        "durationS": 30,
+        "partitions": 1,
+        "rate": 100,
+        "point": "2026-11-30t043502z-parti-0"
+      },
+      "result": {
+        "kind": "result",
+        "key": "2026-11-30t043502z-parti-0.json",
+        "schemaVersion": 2,
+        "generatedAt": "2026-11-30T04:35:51.971Z",
+        "graph": "2026-11-30t043502z-parti-0-p1",
+        "config": {
+          "point": "2026-11-30t043502z-parti-0",
+          "graph": null,
+          "partitions": 1,
+          "shards": 0,
+          "rate": 100,
+          "readRate": 0,
+          "queryMix": [
+            0.5,
+            0.3,
+            0.2,
+            0
+          ],
+          "warmupS": 10,
+          "durationS": 30,
+          "factsPerCall": 2,
+          "valueBytes": 32,
+          "values": 0,
+          "fields": 64,
+          "entities": 1000000,
+          "tokenShare": 0,
+          "readShare": 0,
+          "perDriver": 400,
+          "perDriverReads": 25,
+          "maxInFlight": 400
+        },
+        "drivers": 1,
+        "writeRate": 100,
+        "queryRate": 0,
+        "startAt": 1796013306338,
+        "endAt": 1796013346338,
+        "bench": {
+          "versionId": "87353262-42ba-46c5-987e-7ad413d0287c",
+          "commit": "51cb2badcc6825ccf3ba4d024579d375f772c2c5",
+          "locationHint": "weur"
+        },
+        "api": {
+          "id": "9ab3e40c-8f3c-473b-8020-ad3d0966e5e1",
+          "tag": "",
+          "commit": "51cb2badcc6825ccf3ba4d024579d375f772c2c5"
+        },
+        "colos": {
+          "LHR": 1
+        },
+        "packing": {
+          "drivers": {
+            "isolates": 1,
+            "most": 1
+          },
+          "partitions": {
+            "isolates": 1,
+            "most": 1
+          }
+        },
+        "partitionColos": {
+          "AMS": 1
+        },
+        "summary": {
+          "measuredS": 30,
+          "offeredPerS": 100,
+          "okPerS": 100,
+          "due": 3000,
+          "sent": 3000,
+          "shed": 0,
+          "ok": 3000,
+          "replayed": 0,
+          "errors": {},
+          "writeLatencyMs": {
+            "p50": 42,
+            "p95": 49,
+            "p99": 131,
+            "max": 223
+          },
+          "reads": 0,
+          "readErrors": 0,
+          "rywMisses": 0,
+          "readLatencyMs": {
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "queries": 0,
+          "queriesPerS": 0,
+          "queryErrors": 0,
+          "queryShed": 0,
+          "queryLatencyMs": {
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "byKind": {},
+          "lagMaxMs": 0,
+          "perSecond": [
+            {
+              "second": 0,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 44,
+              "p99": 291,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 1,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 48,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 2,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 49,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 3,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 43,
+              "p99": 65,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 4,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 51,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 5,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 43,
+              "p99": 120,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 6,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 48,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 7,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 49,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 8,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 62,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 9,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 49,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 10,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 43,
+              "p99": 50,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 11,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 50,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 12,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 50,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 13,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 43,
+              "p99": 51,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 14,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 49,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 15,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 218,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 16,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 40,
+              "p99": 47,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 17,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 49,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 18,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 40,
+              "p99": 48,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 19,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 49,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 20,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 53,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 21,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 49,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 22,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 51,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 23,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 49,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 24,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 51,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 25,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 43,
+              "p99": 50,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 26,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 49,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 27,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 51,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 28,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 221,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 29,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 51,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 30,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 51,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 31,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 48,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 32,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 97,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 33,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 48,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 34,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 48,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 35,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 42,
+              "p99": 168,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 36,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 49,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 37,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 48,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 38,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 48,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            },
+            {
+              "second": 39,
+              "due": 100,
+              "ok": 100,
+              "errors": 0,
+              "p50": 41,
+              "p99": 50,
+              "queries": 0,
+              "queryP99": 0,
+              "lagMaxMs": 0
+            }
+          ]
+        },
+        "verification": {
+          "acked": 4000,
+          "ackedFacts": 8000,
+          "unknown": 0,
+          "indexedFacts": 8000,
+          "needs": 35920266927,
+          "waitedMs": 4027,
+          "failedDrivers": 0,
+          "reachedWatermark": true,
+          "lostFacts": 0,
+          "storedUnackedFacts": 0
+        },
+        "storage": {
+          "commits": 3399,
+          "txs": 4000,
+          "callsPerCommit": 1.1768167107972933,
+          "maxBatch": 27,
+          "restarts": 0,
+          "root": {
+            "counters": {
+              "reports": 29,
+              "alarms": 28,
+              "lastAlarmMs": 107,
+              "maxAlarmMs": 150,
+              "notifyRounds": 28,
+              "lastNotifyMs": 16,
+              "skippedNotifies": 0
+            },
+            "manifests": 28,
+            "errors": []
+          },
+          "serviceMs": {
+            "p50": 17,
+            "p95": 23,
+            "p99": 144,
+            "max": 197
+          },
+          "shards": [
+            {
+              "shard": 0,
+              "watermark": 35920267019,
+              "graphWatermark": 35920267019,
+              "facts": 8000,
+              "segments": 95,
+              "errors": []
+            }
+          ]
+        },
+        "watermarks": [
+          {
+            "at": 1796013305558,
+            "watermark": 0,
+            "stalenessMs": 0,
+            "shardWatermarks": []
+          },
+          {
+            "at": 1796013307572,
+            "watermark": 0,
+            "stalenessMs": 0,
+            "shardWatermarks": []
+          },
+          {
+            "at": 1796013309582,
+            "watermark": 35920266157,
+            "stalenessMs": 1679,
+            "shardWatermarks": [
+              35920266157
+            ]
+          },
+          {
+            "at": 1796013311590,
+            "watermark": 35920266199,
+            "stalenessMs": 1587,
+            "shardWatermarks": [
+              35920266199
+            ]
+          },
+          {
+            "at": 1796013313598,
+            "watermark": 35920266220,
+            "stalenessMs": 2546,
+            "shardWatermarks": [
+              35920266220
+            ]
+          },
+          {
+            "at": 1796013315608,
+            "watermark": 35920266240,
+            "stalenessMs": 3556,
+            "shardWatermarks": [
+              35920266240
+            ]
+          },
+          {
+            "at": 1796013317621,
+            "watermark": 35920266321,
+            "stalenessMs": 1516,
+            "shardWatermarks": [
+              35920266321
+            ]
+          },
+          {
+            "at": 1796013319628,
+            "watermark": 35920266321,
+            "stalenessMs": 3527,
+            "shardWatermarks": [
+              35920266321
+            ]
+          },
+          {
+            "at": 1796013321640,
+            "watermark": 35920266396,
+            "stalenessMs": 1787,
+            "shardWatermarks": [
+              35920266396
+            ]
+          },
+          {
+            "at": 1796013323648,
+            "watermark": 35920266418,
+            "stalenessMs": 2696,
+            "shardWatermarks": [
+              35920266418
+            ]
+          },
+          {
+            "at": 1796013325657,
+            "watermark": 35920266438,
+            "stalenessMs": 3703,
+            "shardWatermarks": [
+              35920266491
+            ]
+          },
+          {
+            "at": 1796013327669,
+            "watermark": 35920266512,
+            "stalenessMs": 2017,
+            "shardWatermarks": [
+              35920266512
+            ]
+          },
+          {
+            "at": 1796013329678,
+            "watermark": 35920266532,
+            "stalenessMs": 3024,
+            "shardWatermarks": [
+              35920266532
+            ]
+          },
+          {
+            "at": 1796013331690,
+            "watermark": 35920266589,
+            "stalenessMs": 2187,
+            "shardWatermarks": [
+              35920266613
+            ]
+          },
+          {
+            "at": 1796013333698,
+            "watermark": 35920266613,
+            "stalenessMs": 2996,
+            "shardWatermarks": [
+              35920266613
+            ]
+          },
+          {
+            "at": 1796013335709,
+            "watermark": 35920266684,
+            "stalenessMs": 1455,
+            "shardWatermarks": [
+              35920266684
+            ]
+          },
+          {
+            "at": 1796013337718,
+            "watermark": 35920266708,
+            "stalenessMs": 2266,
+            "shardWatermarks": [
+              35920266708
+            ]
+          },
+          {
+            "at": 1796013339727,
+            "watermark": 35920266728,
+            "stalenessMs": 3274,
+            "shardWatermarks": [
+              35920266728
+            ]
+          },
+          {
+            "at": 1796013341736,
+            "watermark": 35920266807,
+            "stalenessMs": 1333,
+            "shardWatermarks": [
+              35920266807
+            ]
+          },
+          {
+            "at": 1796013343748,
+            "watermark": 35920266807,
+            "stalenessMs": 3346,
+            "shardWatermarks": [
+              35920266807
+            ]
+          },
+          {
+            "at": 1796013345757,
+            "watermark": 35920266879,
+            "stalenessMs": 1754,
+            "shardWatermarks": [
+              35920266879
+            ]
+          },
+          {
+            "at": 1796013347767,
+            "watermark": 35920266903,
+            "stalenessMs": 2565,
+            "shardWatermarks": [
+              35920266903
+            ]
+          }
+        ],
+        "failedDrivers": [],
+        "errorSamples": [],
+        "indexing": {
+          "flushes": 29,
+          "facts": 8000,
+          "shardStalenessMs": {
+            "p50": 1026,
+            "p99": 2980,
+            "max": 2980
+          }
+        }
+      },
+      "probe": null
+    }
+  ]
+}
