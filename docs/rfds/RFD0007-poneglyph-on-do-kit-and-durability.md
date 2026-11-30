@@ -2,6 +2,8 @@
 
 ## Status
 
+Superseded by [RFD0008](RFD0008-fast-state-facts.md) (2026-11-30), which drops graph-wide snapshot reads at the latest write: that is the answer to [question 1](#before-acceptance) this evaluation assumed would be "keep". Kept for its account of today's write rounds and of what do-kit and Durability offer. Nothing in it is built.
+
 Proposal (2026-11-28). An evaluation: nothing in it is built. It needs one decision before any code is written: whether Poneglyph keeps graph-wide snapshot reads ([question 1](#before-acceptance)). The recommendation below assumes it does.
 
 ## Summary

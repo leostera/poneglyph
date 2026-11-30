@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposal (2026-11-29). A design: nothing in it is built or measured. Its protocol is checked in [`specs/partitioned-writes.ts`](../../specs/partitioned-writes.ts). It needs one decision before code is written ([before acceptance](#before-acceptance)): what a read with a token promises. If accepted, it supersedes RFD0007 (branch `docs/rfd0007-do-kit`, not merged), and question 2 asks what to do with that branch.
+Accepted (2026-11-30), as Poneglyph's storage architecture, by a hard cutover: today's storage is deleted, not migrated, and no existing graph is carried over. It supersedes [RFD0007](RFD0007-poneglyph-on-do-kit-and-durability.md). Its protocol is checked in [`specs/partitioned-writes.ts`](../../specs/partitioned-writes.ts). A prototype (branch `exp/partitioned-writes`, throwaway resources in `lostera-individual-account`) built slices 2 to 4 and measured them; [what it measured](#prototype-results-measured) and the changes it forced are below. The cutover (slice 5) starts from that prototype.
 
 ## Summary
 
@@ -19,6 +19,13 @@ Make a write one Durable Object commit. A graph gets a fixed set of **partitions
 5. A write's p99 must be under 100 ms.
 6. The target is about 100,000 writes (`transact` calls; earlier RFDs call it `stateFacts`) per second per graph.
 7. Spikes may deploy throwaway Workers and R2 buckets, to the `lostera-individual-account` Cloudflare account (`776b37f0f2474156eb01cf93c764b2e9`) only.
+
+### Decided at acceptance (2026-11-30)
+
+8. A read with a token returns the snapshot at the watermark plus the caller's newer writes (`consistency: "own-writes"`, the default); `consistency: "snapshot"` waits until the watermark covers them ([question 1](#before-acceptance), option c).
+9. RFD0007 is kept, marked superseded ([question 2](#before-acceptance), option a).
+10. The cutover is a hard cutover: no migration of today's data, no compatibility layer, and the public API changes where this design changes what it promises (`snapshotSeq` becomes `watermark`, receipts and queries carry read tokens).
+11. A token lives in the log row of the commit that stores its transaction, and in a map in the partition's memory rebuilt from those rows, for a window of 5 minutes past the watermark.
 
 ### What a write does today
 
@@ -192,11 +199,38 @@ At 100,000 calls/s sustained, 8.64 billion calls a day. `c` is the number of cal
 
 Client request tokens add no rows: they ride in the row of the commit that stores their transaction. R2 storage grows by about 8.6 TB a day at 100 bytes per index entry (an assumption), about $130 a month more for each day of writes.
 
+## Prototype results (measured)
+
+Measured on the prototype (`exp/partitioned-writes`) in `lostera-individual-account`, location hint `weur`. Drivers were Durable Objects calling the API through a service binding, open loop, 30 s measured after 10 s of warm-up; raw records and the scripts that produce them are kept with the code. A service binding runs the API on its caller's thread, so from about 32,000 calls/s, and 16,000 queries/s, client-side latency measures the load generator too: those points are reported, not trusted. No hosted baseline of today's storage was taken on the same harness; the comparison with today is by the numbers above, from other harnesses.
+
+| | Measured |
+| --- | --- |
+| One partition, write p99 under 100 ms | up to 100 to 1,500 calls/s, by data center and isolate placement (four runs) |
+| 16 partitions × 500 calls/s | 8,000 calls/s, write p99 91 ms, 4.6 calls a commit |
+| 64 × 500 | 32,000 calls/s, write p99 92 to 128 ms (the higher with 231 ms of driver lag) |
+| 200 × 500, 400 × 250 | about 99,000 calls/s; partitions' own service time p99 51 to 116 ms; client p99 1.3 to 1.7 s, from the load generator |
+| Index lag (watermark behind writes) | p50 0.3 to 1.5 s, p99 0.5 to 5.7 s |
+| Read-your-writes | about 30,000 read-backs, 0 misses |
+| One Piece corpus, 1,566,181 facts, 16 partitions, 16 shards | loaded in 47 s (33,000 facts/s), indexed 4.8 s after the last call |
+| Its 1,612 queries with known answers | 250 to 8,000 queries/s at p99 121 to 169 ms, 0 errors; 2,575,454 answers checked under load, 0 wrong |
+| The same, with 2,000 writes/s | queries p99 157 ms, writes p99 97 ms, index lag p99 507 ms |
+
+What the prototype changed in this design:
+
+- **Index shards and a root**, not one indexer: one indexer stopped at about 35,500 transactions/s. Shards own field buckets (bucket = hash(field) mod 64, shard = bucket mod shards); the graph's watermark is the lowest shard's; the root writes the manifest at most once a second.
+- **Bounds in bytes and facts, never in transactions.** A handoff covers whole epochs, at least one, up to a budget of facts read and of bytes handed over (8 MB a flush); merges are bounded in segment bytes (16 MB) and run after a flush, one at a time in an isolate; caches are bounded in bytes. Each bound replaced one that let an object pass its 128 MB and be reset.
+- **Segments with Bloom filters, compacted by size ratio.** Without them a point lookup read a block in each of a bucket's 12 to 24 segments, joins in up to 745, and 6% of queries at 250 queries/s took over 10 s.
+- **Segments are read through the data center's cache** before R2: steady-state R2 reads fell to about 0 a query.
+- **Partitions keep the index running.** A partition holding rows the index has not reached starts the shards every 30 s: a shard that failed and used up its alarm's retries otherwise stayed stopped until the next write.
+- **Sizing:** plan on 250 calls/s a partition, not 500: one partition's capacity depended on where it ran.
+
+Still open from the prototype: a hot field's index lives on one shard (one shard caught up at about 10,000 facts/s); index shards share isolates with partitions, so a merge can stall writes; segments take 480 to 740 bytes a fact; and a stuck partition stops the watermark.
+
 ## Validation
 
 - **Spec first.** `specs/partitioned-writes.ts` is in `bun run specs:check` and CI. Specs to write before their code: resizing a graph's partitions, compaction against readers that hold an old manifest, and index shards merging epochs across a restart.
 - **The oracle.** The model in `tests/conformance/model.ts` changes in three ways: an inactive retraction is stored, a write's position comes from its key, and a read is checked against the model at its watermark plus the caller's session. The tests that expect 422 `inactive-fact-retraction` (`packages/poneglyph/tests/integrated-storage.test.ts:502`, `packages/poneglyph/tests/transaction-diagnostics.test.ts:7`) change with it. The focused tier gates each slice and the small tier the cutover.
-- **Measurements.** Raw data and the scripts that produce it are kept for every run (leo-code-bench). Every result is compared with a hosted baseline of today's `main` taken on the same harness in the same account.
+- **Measurements.** Raw data and the scripts that produce it are kept for every run (leo-code-bench). The hosted baseline of today's storage was not taken before the cutover; the owner judged the prototype's results enough to decide (2026-11-30).
 
 ## Slices
 
@@ -208,6 +242,8 @@ Client request tokens add no rows: they ride in the row of the commit that store
 6. **Resizing.** Spec, then growing a graph's partitions (the epoch scheme of Durability PR #129).
 
 Slice 1 can land on its own. Slices 2 to 4 are each a branch, landed when its gate passes.
+
+Progress (2026-11-30): slices 2 to 4 were built in the prototype and measured above. Slice 1 is folded into the cutover: there is no old storage left to change. Slice 5 is the hard cutover: the prototype becomes `packages/poneglyph/src/storage/`, today's storage is deleted, and the small tier is rebuilt against the new oracle. Slice 6 is not started.
 
 ## Alternatives
 
@@ -248,8 +284,10 @@ Writes stay at their measured local p99 of about 1.1–1.3 s and a few hundred p
 
 ### Before acceptance
 
-1. **What does a read with a token promise?** (a) The snapshot plus the caller's writes on top, as described. (b) Wait until the watermark covers the caller's writes, a true snapshot about a second later. (c) (a) by default, and (b) when asked. Recommended: (c).
-2. **RFD0007.** (a) Merge it marked "Superseded by RFD0008", to keep the analysis. (b) Drop its branch. Recommended: (a).
+Both answered at acceptance (decisions 8 and 9).
+
+1. **What does a read with a token promise?** (a) The snapshot plus the caller's writes on top, as described. (b) Wait until the watermark covers the caller's writes, a true snapshot about a second later. (c) (a) by default, and (b) when asked. Decided: (c).
+2. **RFD0007.** (a) Merge it marked "Superseded by RFD0008", to keep the analysis. (b) Drop its branch. Decided: (a).
 
 ### During implementation
 
@@ -283,6 +321,6 @@ Writes stay at their measured local p99 of about 1.1–1.3 s and a few hundred p
 
 - [`specs/partitioned-writes.ts`](../../specs/partitioned-writes.ts): the protocol and its rules.
 - [RFD0004](RFD0004-expandable-cloudflare-sharding.md) and [RFD0005](RFD0005-write-path-experiment.md): today's storage, its measurements, and the transaction API.
-- RFD0007, branch `docs/rfd0007-do-kit`: the do-kit alternative and today's write rounds.
+- [RFD0007](RFD0007-poneglyph-on-do-kit-and-durability.md): the do-kit alternative and today's write rounds.
 - Durability [PR #129](https://github.com/avenceslau/durability/pull/129), stacked on #124: the partitioned queue.
 - Cloudflare: [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [limits](https://developers.cloudflare.com/durable-objects/platform/limits/), [R2 pricing](https://developers.cloudflare.com/r2/pricing/), [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/).

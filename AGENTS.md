@@ -17,7 +17,7 @@ These instructions apply to the whole repository unless a deeper `AGENTS.md` ove
 - The reusable graph semantics are append-only facts; entities, indexes, and search-oriented views are derived/replayable projections.
 - The repository contains package examples, validation harnesses and a user-requested read-only MCP playground under `sites/`. The playground is an application of Poneglyph, not a separate database implementation; see RFD0006.
 
-Architectural decisions should align with [RFD0003](docs/rfds/RFD0003-cloudflare-native-graph-database.md) for the historical fixed-leaf checkpoint and [RFD0004](docs/rfds/RFD0004-expandable-cloudflare-sharding.md) for the current expandable routing, capacity, and migration implementation contract, unless the user explicitly changes direction.
+Architectural decisions align with [RFD0008](docs/rfds/RFD0008-fast-state-facts.md), accepted on 2026-11-30: partitioned logs, index shards and immutable segments in R2, reads at a watermark plus the caller's own writes. It replaces today's storage by a hard cutover, with no migration; until the cutover lands, `packages/poneglyph/src/storage/` is still the implementation [RFD0004](docs/rfds/RFD0004-expandable-cloudflare-sharding.md) and [RFD0005](docs/rfds/RFD0005-write-path-experiment.md) describe. [RFD0003](docs/rfds/RFD0003-cloudflare-native-graph-database.md) records the earlier fixed-leaf checkpoint.
 
 ## Working rules
 
