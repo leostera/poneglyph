@@ -488,13 +488,11 @@ async function verify(): Promise<void> {
       tuplesPerQuery: ok.reduce((n, o) => n + (o.metrics?.tuplesRead ?? 0), 0) / Math.max(1, ok.length),
     };
   }
-  const matched = outcomes.filter((o) => o.match);
+  // In candidate order, not the order answers came back in, so verifying again writes the same pool.
+  const matchedIds = new Set(outcomes.filter((o) => o.match).map((o) => o.id));
   const pool: QueryPool = {
     name: poolName, corpus: CORPUS_ID,
-    queries: matched.map((o): PoolQuery => {
-      const c = all.find((x) => x.id === o.id)!;
-      return { id: c.id, kind: c.kind, query: c.query, rows: c.expected.length, digest: rowsDigest(c.expected) };
-    }),
+    queries: all.filter((c) => matchedIds.has(c.id)).map((c): PoolQuery => ({ id: c.id, kind: c.kind, query: c.query, rows: c.expected.length, digest: rowsDigest(c.expected) })),
   };
   const run = `${stamp()}-onepiece-verify`;
   save(join(RESULTS_DIR, `${run}.json`), {
@@ -512,7 +510,7 @@ async function verify(): Promise<void> {
   for (const [kind, s] of Object.entries(summary)) {
     console.log(`  ${kind.padEnd(22)} n ${String(s.n).padStart(4)}  matched ${String(s.matched).padStart(4)}  wrong ${s.wrong}  errors ${JSON.stringify(s.errors)}  p50 ${s.p50} ms  p99 ${s.p99} ms  rows/q ${s.rowsPerQuery.toFixed(1)}  tuples/q ${s.tuplesPerQuery.toFixed(0)}`);
   }
-  console.log(`${matched.length} of ${all.length} answered right in ${(wallMs / 1_000).toFixed(1)} s; pool ${poolName} uploaded with ${pool.queries.length} queries`);
+  console.log(`${matchedIds.size} of ${all.length} answered right in ${(wallMs / 1_000).toFixed(1)} s; pool ${poolName} uploaded with ${pool.queries.length} queries`);
   for (const o of outcomes.filter((o) => !o.match).slice(0, 15)) console.log(`  ✗ ${o.id} ${o.status} rows ${o.rows} expected ${o.expectedRows}${o.missing !== undefined ? ` missing ${o.missing} extra ${o.extra}` : ""} ${o.error ?? ""}  ${o.query.slice(0, 120)}`);
 }
 
