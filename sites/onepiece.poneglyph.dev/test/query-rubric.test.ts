@@ -51,8 +51,8 @@ describe("published One Piece query contract", () => {
   });
 
   it("publishes the value-index access path and the complete read metrics contract", () => {
-    assert.match(QUERY_RUBRIC.physicalOperators.join(" "), /value_key index.*exact typed-value predicates/i);
-    assert.match(DATASET.resultContract, /distinct shards touched.*read leases/i);
+    assert.match(QUERY_RUBRIC.physicalOperators.join(" "), /value-ordered index.*exact typed-value predicates/i);
+    assert.match(DATASET.resultContract, /watermark.*segments/i);
   });
 
   it("keeps the documented boundary: positive facts required, builtins bind-only, no negation or unsupported calls", () => {

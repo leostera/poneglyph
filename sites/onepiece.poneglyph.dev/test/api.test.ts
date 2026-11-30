@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { ANONYMOUS_AUTHOR, createApiHandler, type ApiEnv } from "../src/api.js";
+import { encodeReadToken, newReadToken } from "@leostera/poneglyph";
+import { ANONYMOUS_AUTHOR, createApiHandler, READ_TOKEN_HEADER, type ApiEnv } from "../src/api.js";
 
 const ORIGIN = "https://onepiece.poneglyph.dev";
 const handler = createApiHandler({ host: "onepiece.poneglyph.dev", graphId: "onepiece-wiki", session: {} });
@@ -34,9 +35,9 @@ describe("playground API admission and outcome classification", () => {
 
   it("reports storage 4xx as definitive and everything else as unknown delivery", async () => {
     const env = (error: unknown): ApiEnv => ({ API_RATE_LIMITER: allow, WRITE_RATE_LIMITER: allow, PONEGLYPH_WRITER: writer(error) });
-    const aborted = await handler(post("/api/facts", write), env({ name: "PoneglyphRequestError", status: 422, message: "Transaction aborted" }));
-    assert.equal(aborted.status, 422);
-    assert.equal((await aborted.json() as { delivery: string }).delivery, "rejected");
+    const conflict = await handler(post("/api/facts", write), env({ name: "PoneglyphRequestError", status: 409, message: "client request token was used with different facts" }));
+    assert.equal(conflict.status, 409);
+    assert.equal((await conflict.json() as { delivery: string }).delivery, "rejected");
     const invalid = await handler(post("/api/facts", write), env({ name: "PoneglyphInputError", message: "bad uri" }));
     assert.equal(invalid.status, 400);
     for (const failure of [{ name: "PoneglyphRequestError", status: 503, message: "x" }, { name: "PoneglyphNetworkError" }, new Error("disconnected")]) {
@@ -46,6 +47,36 @@ describe("playground API admission and outcome classification", () => {
       assert.equal(body.delivery, "unknown");
       assert.equal(body.requestToken, "token-1234");
     }
+  });
+
+  it("passes the visitor's read token to storage and answers with the next one, and refuses a malformed one first", async () => {
+    const sent = encodeReadToken(newReadToken("visitor-session"));
+    const next = encodeReadToken({ ...newReadToken("visitor-session"), after: 7, watermark: 0, partitions: [2] });
+    const seen: unknown[] = [];
+    const metrics = { totalMs: 2, manifestMs: 1, tailMs: 0, evaluationMs: 1, waitedMs: 0, restarts: 0, tailTxs: 0,
+      source: { scans: 1, tuplesRead: 1, segmentsTouched: 1, blocksRead: 1, bytesRead: 10, r2Gets: 1, edgeHits: 0, cacheHits: 0 } };
+    const env: ApiEnv = {
+      API_RATE_LIMITER: allow, WRITE_RATE_LIMITER: allow,
+      PONEGLYPH: {
+        query: async (input) => { seen.push(input.readToken); return { rows: [], watermark: 3, consistency: "own-writes", readToken: next as never, metrics }; },
+        getGraph: async () => ({ getSchema: async (options) => { seen.push(options?.readToken); return { watermark: 3, consistency: "own-writes", readToken: next as never, fields: [] }; }, [Symbol.dispose]() {} }),
+      },
+      PONEGLYPH_WRITER: { getGraph: async () => ({ transact: async (_facts, options) => { seen.push(options.readToken); return { txId: "poneglyph:tx:1" as never, replayed: false, readToken: next as never }; }, [Symbol.dispose]() {} }) },
+    };
+    const queried = await (await handler(post("/api/query", { query: "a(B, C)", readToken: sent }), env)).json() as { watermark: number; readToken: string };
+    assert.deepEqual(queried.readToken, next);
+    assert.equal(queried.watermark, 3);
+    const wrote = await (await handler(post("/api/facts", { ...write, readToken: sent }), env)).json() as { readToken: string };
+    assert.equal(wrote.readToken, next);
+    const { timing: _timing, ...schema } = await (await handler(new Request(`${ORIGIN}/api/schema`, { headers: { [READ_TOKEN_HEADER]: sent } }), env)).json() as { schema: unknown; readToken: string; timing: unknown };
+    assert.deepEqual(schema, { schema: { watermark: 3, fields: [] }, readToken: next });
+    assert.deepEqual(seen, [sent, sent, sent]);
+    for (const response of [
+      await handler(post("/api/query", { query: "a(B, C)", readToken: "rw1.forged" }), env),
+      await handler(post("/api/facts", { ...write, readToken: 42 }), env),
+      await handler(new Request(`${ORIGIN}/api/schema`, { headers: { [READ_TOKEN_HEADER]: "nope" } }), env),
+    ]) assert.equal(response.status, 400);
+    assert.equal(seen.length, 3, "a malformed token never reaches storage");
   });
 
   it("never forwards backend detail for unavailable reads", async () => {

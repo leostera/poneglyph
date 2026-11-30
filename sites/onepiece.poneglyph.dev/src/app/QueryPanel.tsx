@@ -36,7 +36,7 @@ export function QueryPanel({ session, record, pending }: {
       for (let index = 0; index < times; index++) {
         last = await runQuery(source);
         record(last.ok
-          ? { kind: "query", label: source, ok: true, roundTripMs: last.roundTripMs, serverMs: last.serverMs, databaseMs: last.metrics.timing?.executionMs, rows: last.rows.length, snapshotSeq: last.snapshotSeq }
+          ? { kind: "query", label: source, ok: true, roundTripMs: last.roundTripMs, serverMs: last.serverMs, databaseMs: last.metrics.totalMs, rows: last.rows.length, watermark: last.watermark }
           : { kind: "query", label: source, ok: false, roundTripMs: last.roundTripMs, serverMs: last.serverMs });
         if (!last.ok) break;
         samples.push(last.roundTripMs);
@@ -120,7 +120,7 @@ function Result({ outcome }: { outcome: { query: string; result: QueryOutcome; r
         {outcome.repeat && <Text variant="secondary" size="xs">5 runs: {outcome.repeat.map(ms => formatMs(ms)).join(" · ")}</Text>}
       </LayerCard.Secondary>
       <LayerCard.Primary className="flex flex-col gap-4">
-        <QueryStats roundTripMs={result.roundTripMs} serverMs={result.serverMs} metrics={result.metrics} rows={result.rows.length} snapshotSeq={result.snapshotSeq} />
+        <QueryStats roundTripMs={result.roundTripMs} serverMs={result.serverMs} metrics={result.metrics} rows={result.rows.length} watermark={result.watermark} />
         {result.rows.length === 0 ? (
           <Empty size="sm" icon={<LightningIcon size={32} />} title="No matches" />
         ) : (

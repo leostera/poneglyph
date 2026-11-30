@@ -1,5 +1,5 @@
-// Local, offline preview of the browser playground against real canonical
-// SQLite actors. Embeds the built client (run `bun run build:client` first) and loads the v5 overlay plus a slice of pinned base
+// Local, offline preview of the browser playground against real partitions,
+// index shards and R2. Embeds the built client (run `bun run build:client` first) and loads the v5 overlay plus a slice of pinned base
 // batches into a temporary graph. No Cloudflare credentials or network.
 //
 //   bun run preview:local [-- --base-batches=40 --port=8790]
@@ -37,21 +37,23 @@ const runtime = new Miniflare({ port, host: "127.0.0.1", resourcePersistencePath
       MCP_RATE_LIMITER: { type: "rate-limit", ...RATE_LIMIT }, API_RATE_LIMITER: { type: "rate-limit", ...API_RATE_LIMIT }, WRITE_RATE_LIMITER: { type: "rate-limit", ...WRITE_RATE_LIMIT },
     } } },
   { config: { name: "database", manifest: manifest(await readFile(resolve(directory, "database.mjs"), "utf8")), compatibilityDate: COMPATIBILITY_DATE, compatibilityFlags: ["nodejs_compat"], env: {
-      GRAPH_FACADES: { type: "durable-object", worker: "database", exportName: "GraphCoordinatorDO" },
-      GRAPH_LEDGERS: { type: "durable-object", worker: "database", exportName: "GraphLedgerDO" },
-      GRAPH_TREES: { type: "durable-object", worker: "database", exportName: "GraphTreeDO" },
-      GRAPH_SHARDS: { type: "durable-object", worker: "database", exportName: "GraphShardDO" },
+      PARTITIONS: { type: "durable-object", worker: "database", exportName: "PartitionDO" },
+      SHARDS: { type: "durable-object", worker: "database", exportName: "IndexShardDO" },
+      ROOTS: { type: "durable-object", worker: "database", exportName: "GraphRootDO" },
+      INDEX: { type: "r2" },
       GRAPH_GRANTS: { type: "json", value: grants },
-    }, exports: { GraphCoordinatorDO: { type: "durable-object", storage: "sqlite" }, GraphLedgerDO: { type: "durable-object", storage: "sqlite" }, GraphTreeDO: { type: "durable-object", storage: "sqlite" }, GraphShardDO: { type: "durable-object", storage: "sqlite" } } } },
+    }, exports: { PartitionDO: { type: "durable-object", storage: "sqlite" }, IndexShardDO: { type: "durable-object", storage: "sqlite" }, GraphRootDO: { type: "durable-object", storage: "sqlite" } } } },
   { config: { name: "operator", manifest: manifest(await readFile(resolve(directory, "operator.mjs"), "utf8")), compatibilityDate: COMPATIBILITY_DATE, compatibilityFlags: ["nodejs_compat"],
     env: { PONEGLYPH: { type: "worker", worker: "database", props: { clientId: "playground-loader" } } } } },
 ] });
 await runtime.ready;
 const operator = await runtime.getWorker("operator");
-async function load(txId: string, facts: unknown[]): Promise<void> {
-  const response = await operator.fetch("http://127.0.0.1/load", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txId, facts }) });
-  if (!response.ok) throw new Error(`local load ${txId} failed: ${await response.text()}`);
-  await response.text();
+const post = (path: string, body: unknown) => operator.fetch(`http://127.0.0.1${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+let readToken: string | undefined;
+async function load(requestToken: string, facts: unknown[]): Promise<void> {
+  const response = await post("/load", { requestToken, facts, ...(readToken === undefined ? {} : { readToken }) });
+  if (!response.ok) throw new Error(`local load ${requestToken} failed: ${await response.text()}`);
+  readToken = (await response.json() as { readToken: string }).readToken;
 }
 const overlay = (await readFile(resolve(site, "../../packages/write-path-bench/.data/onepiece-enrichment-v5-1446ff8fca4b/facts.ndjson"), "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line) as unknown);
 for (let index = 0; index < overlay.length; index += 500) await load(`local:preview:overlay:${index}`, overlay.slice(index, index + 500));
@@ -61,8 +63,15 @@ for (const segment of ["pages10", "remainder90"] as const) {
   const plan = parseImportPlan(JSON.parse(await readFile(resolve(importDirectory, segment, "manifest.json"), "utf8")) as unknown);
   for (let index = 0; index < plan.batches.length && loadedBase < baseBatches; index++, loadedBase++) {
     const approved = await parseApprovedBatch(await readFile(resolve(importDirectory, segment, `${index}.json`)), plan);
-    await load(approved.batch.txId, [...approved.batch.facts]);
+    await load(approved.requestToken, [...approved.facts]);
   }
+}
+// Visitors read at the watermark: wait until it covers the load (a snapshot read waits up to 5 s).
+for (let attempt = 1; ; attempt++) {
+  const indexed = await post("/query", { query: 'wiki:page:title(Page, "Monkey D. Luffy")', readToken, consistency: "snapshot" });
+  await indexed.text();
+  if (indexed.ok) break;
+  if (attempt === 60) throw new Error("the local index did not cover the preview's load");
 }
 console.log(JSON.stringify({ event: "preview-ready", url: `http://127.0.0.1:${port}/`, overlayFacts: overlay.length, baseBatches: loadedBase, state: directory }));
 process.on("SIGINT", () => { void runtime.dispose().then(() => process.exit(0)); });

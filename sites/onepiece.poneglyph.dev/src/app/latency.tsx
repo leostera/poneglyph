@@ -7,7 +7,7 @@ import { formatBytes, formatMs, percentile } from "./values.tsx";
 
 export type HistoryEntry = Readonly<{
   id: number; at: Date; kind: "query" | "write" | "schema"; label: string; ok: boolean;
-  roundTripMs: number; serverMs?: number; databaseMs?: number; rows?: number; snapshotSeq?: number;
+  roundTripMs: number; serverMs?: number; databaseMs?: number; rows?: number; watermark?: number;
 }>;
 
 function Stat({ label, value, hint, accent }: { label: string; value: string; hint: string; accent?: boolean }) {
@@ -21,13 +21,12 @@ function Stat({ label, value, hint, accent }: { label: string; value: string; hi
 
 // Where the time went for one query, from the browser's perspective inward.
 export function LatencyBreakdown({ roundTripMs, serverMs, metrics }: { roundTripMs: number; serverMs: number; metrics?: QueryMetrics }) {
-  const timing = metrics?.timing;
   const segments = [
     { label: "Network + edge", ms: Math.max(0, roundTripMs - serverMs), className: "bg-kumo-line", hint: "Your browser to Cloudflare and back." },
-    { label: "Worker + RPC", ms: Math.max(0, serverMs - (timing?.executionMs ?? 0)), className: "bg-kumo-badge-purple", hint: "The playground Worker and its call to Poneglyph." },
-    { label: "Snapshot", ms: timing?.snapshotMs ?? 0, className: "bg-kumo-warning", hint: "Pick a consistent point to read from." },
-    { label: "Evaluate", ms: timing?.evaluationMs ?? 0, className: "bg-kumo-brand", hint: "Scanning and joining." },
-    { label: "Release", ms: timing?.releaseMs ?? 0, className: "bg-kumo-success", hint: "Clean up after reading." },
+    { label: "Worker + RPC", ms: Math.max(0, serverMs - (metrics?.totalMs ?? 0)), className: "bg-kumo-badge-purple", hint: "The playground Worker and its call to Poneglyph." },
+    { label: "Watermark", ms: metrics?.manifestMs ?? 0, className: "bg-kumo-warning", hint: "Find the index's latest watermark." },
+    { label: "Your writes", ms: metrics?.tailMs ?? 0, className: "bg-kumo-success", hint: "Read your own writes the index doesn't have yet." },
+    { label: "Evaluate", ms: metrics?.evaluationMs ?? 0, className: "bg-kumo-brand", hint: "Scanning and joining." },
   ];
   const total = Math.max(1, segments.reduce((sum, segment) => sum + segment.ms, 0));
   return (
@@ -48,30 +47,30 @@ export function LatencyBreakdown({ roundTripMs, serverMs, metrics }: { roundTrip
   );
 }
 
-export function QueryStats({ roundTripMs, serverMs, metrics, rows, snapshotSeq }: { roundTripMs: number; serverMs: number; metrics: QueryMetrics; rows: number; snapshotSeq: number }) {
+export function QueryStats({ roundTripMs, serverMs, metrics, rows, watermark }: { roundTripMs: number; serverMs: number; metrics: QueryMetrics; rows: number; watermark: number }) {
   return (
     <div className="flex flex-col gap-3">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <Stat accent label="Round trip" value={formatMs(roundTripMs)} hint="In your browser." />
         <Stat label="Worker" value={formatMs(serverMs)} hint="In the playground Worker." />
-        <Stat label="Database" value={formatMs(metrics.timing?.executionMs)} hint="Inside Poneglyph." />
-        <Stat label="Evaluation" value={formatMs(metrics.timing?.evaluationMs)} hint="Scanning and joining." />
+        <Stat label="Database" value={formatMs(metrics.totalMs)} hint="Inside Poneglyph." />
+        <Stat label="Evaluation" value={formatMs(metrics.evaluationMs)} hint="Scanning and joining." />
       </div>
       <LatencyBreakdown roundTripMs={roundTripMs} serverMs={serverMs} metrics={metrics} />
       <div className="flex flex-wrap gap-1.5">
         <Badge variant="neutral">{rows} {rows === 1 ? "row" : "rows"}</Badge>
-        {(metrics.cacheHits ?? 0) > 0 && <Tooltip content="Served from cache; nothing changed since the last identical query."><Badge variant="success">cache hit</Badge></Tooltip>}
-        <Badge variant="outline">{metrics.shardRequests} shard requests</Badge>
-        <Badge variant="outline">{metrics.tuplesRead.toLocaleString()} facts scanned</Badge>
-        <Badge variant="outline">{formatBytes(metrics.bytesRead)} read</Badge>
+        <Badge variant="outline">{metrics.source.segmentsTouched} segments</Badge>
+        <Badge variant="outline">{metrics.source.tuplesRead.toLocaleString()} facts scanned</Badge>
+        <Badge variant="outline">{formatBytes(metrics.source.bytesRead)} read</Badge>
       </div>
       <details className="text-xs text-kumo-subtle">
         <summary className="cursor-pointer select-none">Details</summary>
         <div className="mt-2 flex flex-wrap gap-1.5">
-          <Tooltip content="Every row was read from the same consistent point in time. The number isn't comparable across queries."><Badge variant="neutral">snapshot {snapshotSeq}</Badge></Tooltip>
-          <Badge variant="outline">{metrics.scanCalls} scans</Badge>
-          {metrics.distinctShardsTouched !== undefined && <Badge variant="outline">{metrics.distinctShardsTouched} shards touched</Badge>}
-          {metrics.treeReadLeaseAcquisitions !== undefined && <Badge variant="outline">{metrics.treeReadLeaseAcquisitions} read leases</Badge>}
+          <Tooltip content="The answer includes every write up to this point in the graph's order, and your own writes after it. Others' writes of the last few seconds may be missing."><Badge variant="neutral">watermark {watermark}</Badge></Tooltip>
+          <Badge variant="outline">{metrics.source.scans} scans</Badge>
+          <Badge variant="outline">{metrics.source.r2Gets} R2 reads</Badge>
+          <Badge variant="outline">{metrics.source.cacheHits + metrics.source.edgeHits} cached reads</Badge>
+          {metrics.tailTxs > 0 && <Badge variant="outline">{metrics.tailTxs} of your writes not yet indexed</Badge>}
         </div>
       </details>
     </div>

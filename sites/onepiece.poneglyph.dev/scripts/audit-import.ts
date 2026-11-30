@@ -70,13 +70,13 @@ for (let ordinal = 0; ordinal < plan.batches.length; ordinal++) {
     const originalHash = createHash("sha256").update(originalBytes).digest("hex");
     if (originalHash !== retry.supersedesSha256) throw new Error("Superseded retry body checksum mismatch");
     const original = await parseApprovedBatch(originalBytes, plan);
-    assert.deepEqual(approved.batch.facts, original.batch.facts, "retry must preserve every original typed fact");
+    assert.deepEqual(approved.facts, original.facts, "retry must preserve every original typed fact");
   }
-  assert.equal(approved.batch.facts.length, metadata.facts);
-  assert.equal(approved.batch.facts[0]?.field, "wiki:page:title", "batches must begin at a whole-page boundary");
+  assert.equal(approved.facts.length, metadata.facts);
+  assert.equal(approved.facts[0]?.field, "wiki:page:title", "batches must begin at a whole-page boundary");
   let batchPages = 0;
   let currentEntity: string | undefined;
-  for (const actual of approved.batch.facts) {
+  for (const actual of approved.facts) {
     if (actual.field === "wiki:page:title") {
       batchPages++;
       currentEntity = actual.entity;

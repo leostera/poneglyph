@@ -8,7 +8,7 @@ export const QUERY_PREDICATE_INVENTORY = Object.freeze([
 ] as const);
 
 export const QUERY_RUBRIC = Object.freeze({
-  dataScope: "The generic engine accepts any valid URI predicate; an unknown predicate is not a schema error and normally has no matching facts. Use get_schema to observe fields and FactValue tags present at a declared read snapshot. The graph contains base wiki:page:* metadata/link predicates and the v5 onepiece:* semantic overlay predicates.",
+  dataScope: "The generic engine accepts any valid URI predicate; an unknown predicate is not a schema error and normally has no matching facts. Use get_schema to observe fields and FactValue tags present at one watermark. The graph contains base wiki:page:* metadata/link predicates and the v5 onepiece:* semantic overlay predicates.",
   relation: {
     form: "field(Entity, Value)",
     arity: 2,
@@ -16,10 +16,10 @@ export const QUERY_RUBRIC = Object.freeze({
     totalClauseLimit: 64,
   },
   bindings: Object.freeze([
-    {id: "entity-and-value-constant", entity: "constant", value: "constant", expectedAccess: "exact lookup; entity route can select one tree root"},
-    {id: "entity-constant-value-variable", entity: "constant", value: "variable", expectedAccess: "enumerate values for one entity and field"},
-    {id: "entity-variable-value-constant", entity: "variable", value: "constant", expectedAccess: "value search across eligible leaves"},
-    {id: "both-variables", entity: "variable", value: "variable", expectedAccess: "full relation scan; subject to tuple/result/byte/fanout budgets"},
+    {id: "entity-and-value-constant", entity: "constant", value: "constant", expectedAccess: "point lookup in the field's entity-ordered index; segments whose filters rule it out are skipped"},
+    {id: "entity-constant-value-variable", entity: "constant", value: "variable", expectedAccess: "one entity's range of the field's entity-ordered index"},
+    {id: "entity-variable-value-constant", entity: "variable", value: "constant", expectedAccess: "one value's range of the field's value-ordered index"},
+    {id: "both-variables", entity: "variable", value: "variable", expectedAccess: "full scan of the field; subject to tuple/result/byte budgets"},
     {id: "wildcard-terms", entity: "wildcard-or-bound", value: "wildcard-or-bound", expectedAccess: "wildcards do not bind or appear in result rows"},
   ] as const),
   terms: Object.freeze([
@@ -47,14 +47,15 @@ export const QUERY_RUBRIC = Object.freeze({
     "Rows have bag semantics: repeated fact combinations produce repeated rows; rows are unordered and complete or the query fails.",
   ] as const),
   physicalOperators: Object.freeze([
-    "A bound Datalog value seeks existing canonical FactValue keys through the value_key index, then retains exact typed-value predicates; this does not reduce full-root fanout for an unbound entity.",
-    "Two clauses with a constant first value and the same entity variable can use an owner-local SQL bag join.",
+    "Facts are indexed by field in two orders: entity then value, and value then entity. A relation with a constant entity reads the entity-ordered index; with only a constant value, the value-ordered index, then retains exact typed-value predicates.",
+    "A relation with neither a constant entity nor value reads the whole field, within the tuple budget.",
+    "Clauses run in source order, each scanned with the values earlier clauses bound, so the most selective clause belongs first.",
     "A three-clause final value-to-entity join has a bounded four-scan concurrent wave for the recognized plan shape.",
-    "A single positive relation with a valid literal entity URI leases only that entity's tree root; joins and unbound entities use the complete read vector.",
+    "Answers are at the graph's watermark, a few seconds behind writes.",
   ] as const),
   unsupported: Object.freeze([
     "No negation, disjunction, rule definitions, recursive rules, aggregation, projection, ordering, LIMIT, OFFSET, or pagination.",
     "No full article text, inference, entity merging, or schema constraints are provided by this hosted corpus.",
   ] as const),
-  budgets: Object.freeze({queryCharacters: 8192, clauses: 64, resultRows: 2000, tuplesRead: 50000, shardRequests: 20000, scanBytes: 20000000, databaseResponseBytes: 2000000, durationSeconds: 20, leafFanout: 256, directoryNodes: 511}),
+  budgets: Object.freeze({queryCharacters: 8192, clauses: 64, resultRows: 10000, tuplesRead: 50000, databaseResponseBytes: 2000000, durationSeconds: 10}),
 });

@@ -1,10 +1,15 @@
-import type { FactInput, FactValue, QueryResult, TransactionReceipt } from "@leostera/poneglyph";
+import { parseReadToken, type FactInput, type FactValue, type GraphSchemaObservation, type QueryResult, type TransactionReceipt } from "@leostera/poneglyph";
 
 // The browser playground's HTTP surface. It owns no storage: reads use the
 // read-only service principal, writes use a separate principal granted write on
 // exactly one graph. The playground is public: every visitor shares the
 // "anonymous" author and is rate limited per edge IP. Caller headers, cookies
 // and body fields never select a principal.
+//
+// Reads are at the graph's watermark, a few seconds behind writes. Every answer
+// carries a read token; a browser that sends back its latest one reads its own
+// writes at once (RFD0008): in the body of queries and writes, and in the
+// poneglyph-read-token header of a schema read.
 
 export const API_RATE_LIMIT = { namespace: "2026102101", simple: { limit: 120, period: 60 as const } };
 export const WRITE_RATE_LIMIT = { namespace: "2026102102", simple: { limit: 20, period: 60 as const } };
@@ -18,12 +23,13 @@ export const API_LIMITS = Object.freeze({
 export const WRITABLE_VALUE_TYPES = ["text", "number", "boolean", "reference", "date", "date_time"] as const;
 type WritableValueType = typeof WRITABLE_VALUE_TYPES[number];
 
+type ReadOptions = Readonly<{ readToken?: string }>;
 interface ReadService {
-  query(input: { graphId: string; query: string }): Promise<QueryResult>;
+  query(input: { graphId: string; query: string } & ReadOptions): Promise<QueryResult>;
   getGraph(input: { graphId: string }): Promise<SchemaGraph>;
 }
-interface SchemaGraph extends Disposable { getSchema(): Promise<unknown> }
-interface WriteGraph extends Disposable { transact(facts: readonly FactInput[], options: { clientRequestToken: string }): Promise<TransactionReceipt> }
+interface SchemaGraph extends Disposable { getSchema(options?: ReadOptions): Promise<GraphSchemaObservation> }
+interface WriteGraph extends Disposable { transact(facts: readonly FactInput[], options: { clientRequestToken: string } & ReadOptions): Promise<TransactionReceipt> }
 interface WriteService { getGraph(input: { graphId: string }): Promise<WriteGraph> }
 type Limiter = Pick<RateLimit, "limit">;
 
@@ -76,7 +82,7 @@ export function createApiHandler(options: ApiOptions) {
     if (route === "GET /api/session") {
       return json({ ...options.session, graphId: options.graphId, user: { author: visitor.author }, limits: API_LIMITS, writableValueTypes: WRITABLE_VALUE_TYPES });
     }
-    if (route === "GET /api/schema") return schema(env, options.graphId);
+    if (route === "GET /api/schema") return schema(env, options.graphId, request.headers.get(READ_TOKEN_HEADER) ?? undefined);
     const body = await readJson(request);
     if (!body.ok) return body.response;
     if (route === "POST /api/query") return query(env, options.graphId, body.value);
@@ -131,6 +137,14 @@ async function readJson(request: Request): Promise<Parsed<Record<string, unknown
   } catch { return { ok: false, response: fail(400, "Expected a JSON object body") }; }
 }
 
+export const READ_TOKEN_HEADER = "poneglyph-read-token";
+
+/** A read token the browser sent: absent, or one from an earlier answer. */
+function readOptions(input: unknown): ReadOptions | string {
+  if (input === undefined) return {};
+  return parseReadToken(input).ok ? { readToken: input as string } : "readToken must be the read token of an earlier answer";
+}
+
 function elapsed(started: number): number { return Math.round((performance.now() - started) * 100) / 100; }
 function serverTiming(entries: Record<string, number | undefined>): string {
   return Object.entries(entries).filter(([, value]) => value !== undefined).map(([name, value]) => `${name};dur=${value}`).join(", ");
@@ -149,17 +163,19 @@ function safeFailure(error: unknown): SafeFailure {
 }
 
 async function query(env: ApiEnv, graphId: string, body: Record<string, unknown>): Promise<Response> {
-  if (Object.keys(body).some(key => key !== "query") || typeof body["query"] !== "string") return fail(400, "Expected {\"query\": \"...\"}");
+  if (Object.keys(body).some(key => key !== "query" && key !== "readToken") || typeof body["query"] !== "string") return fail(400, "Expected {\"query\": \"...\", \"readToken\"?: \"...\"}");
   const source = body["query"];
   if (source.trim().length === 0) return fail(400, "Query is empty");
   if (source.length > API_LIMITS.queryCharacters) return fail(400, `Query exceeds ${API_LIMITS.queryCharacters} characters`);
+  const read = readOptions(body["readToken"]);
+  if (typeof read === "string") return fail(400, read);
   if (!env.PONEGLYPH) return fail(503, "Database binding is unavailable");
   const started = performance.now();
   try {
-    const result = await env.PONEGLYPH.query({ graphId, query: source });
+    const result = await env.PONEGLYPH.query({ graphId, query: source, ...read });
     const serverMs = elapsed(started);
-    return json({ rows: result.rows, snapshotSeq: result.snapshotSeq, metrics: result.metrics, timing: { serverMs } }, 200, {
-      "server-timing": serverTiming({ worker: serverMs, db: result.metrics.timing?.executionMs, eval: result.metrics.timing?.evaluationMs }),
+    return json({ rows: result.rows, watermark: result.watermark, readToken: result.readToken, metrics: result.metrics, timing: { serverMs } }, 200, {
+      "server-timing": serverTiming({ worker: serverMs, db: result.metrics.totalMs, eval: result.metrics.evaluationMs }),
     });
   } catch (error) {
     const failure = safeFailure(error);
@@ -172,13 +188,15 @@ async function query(env: ApiEnv, graphId: string, body: Record<string, unknown>
   }
 }
 
-async function schema(env: ApiEnv, graphId: string): Promise<Response> {
+async function schema(env: ApiEnv, graphId: string, token: string | undefined): Promise<Response> {
+  const read = readOptions(token);
+  if (typeof read === "string") return fail(400, read);
   if (!env.PONEGLYPH) return fail(503, "Database binding is unavailable");
   const started = performance.now();
   try {
     using graph = await env.PONEGLYPH.getGraph({ graphId });
-    const observed = await graph.getSchema();
-    return json({ schema: observed, timing: { serverMs: elapsed(started) } });
+    const observed = await graph.getSchema(read);
+    return json({ schema: { watermark: observed.watermark, fields: observed.fields }, readToken: observed.readToken, timing: { serverMs: elapsed(started) } });
   } catch (error) {
     const failure = safeFailure(error);
     console.error(JSON.stringify({ event: "playground-schema-unavailable", status: failure.status }));
@@ -186,11 +204,13 @@ async function schema(env: ApiEnv, graphId: string): Promise<Response> {
   }
 }
 
-type WriteRequest = Readonly<{ facts: readonly FactInput[]; requestToken: string }>;
+type WriteRequest = Readonly<{ facts: readonly FactInput[]; requestToken: string } & ReadOptions>;
 const TOKEN = /^[A-Za-z0-9-]{8,64}$/;
 
 export function parseWriteRequest(body: Record<string, unknown>, author: string): { ok: true; value: WriteRequest } | { ok: false; error: string } {
-  if (Object.keys(body).some(key => key !== "facts" && key !== "requestToken")) return { ok: false, error: "Expected {\"facts\": [...], \"requestToken\": \"...\"}" };
+  if (Object.keys(body).some(key => key !== "facts" && key !== "requestToken" && key !== "readToken")) return { ok: false, error: "Expected {\"facts\": [...], \"requestToken\": \"...\", \"readToken\"?: \"...\"}" };
+  const read = readOptions(body["readToken"]);
+  if (typeof read === "string") return { ok: false, error: read };
   const token = body["requestToken"];
   if (typeof token !== "string" || !TOKEN.test(token)) return { ok: false, error: "requestToken must be 8–64 letters, digits or hyphens" };
   const input = body["facts"];
@@ -202,7 +222,7 @@ export function parseWriteRequest(body: Record<string, unknown>, author: string)
     if (typeof fact === "string") return { ok: false, error: `facts[${index}]: ${fact}` };
     facts.push(fact);
   }
-  return { ok: true, value: { facts, requestToken: token } };
+  return { ok: true, value: { facts, requestToken: token, ...read } };
 }
 
 function parseFact(input: unknown, author: string): FactInput | string {
@@ -243,9 +263,9 @@ async function write(env: ApiEnv, graphId: string, visitor: Visitor, body: Recor
   const started = performance.now();
   try {
     using graph = await env.PONEGLYPH_WRITER.getGraph({ graphId });
-    const receipt = await graph.transact(parsed.value.facts, { clientRequestToken });
+    const receipt = await graph.transact(parsed.value.facts, { clientRequestToken, ...(parsed.value.readToken === undefined ? {} : { readToken: parsed.value.readToken }) });
     const serverMs = elapsed(started);
-    return json({ txId: receipt.txId, facts: parsed.value.facts, requestToken: parsed.value.requestToken, timing: { serverMs } }, 200, {
+    return json({ txId: receipt.txId, facts: parsed.value.facts, requestToken: parsed.value.requestToken, readToken: receipt.readToken, timing: { serverMs } }, 200, {
       "server-timing": serverTiming({ worker: serverMs }),
     });
   } catch (error) {

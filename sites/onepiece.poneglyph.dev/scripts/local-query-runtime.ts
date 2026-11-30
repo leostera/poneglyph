@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Miniflare, Log, LogLevel, type MiniflareOptions } from "miniflare";
-import { createDatabase, type GraphClient } from "@leostera/poneglyph";
+import { createDatabase, PoneglyphRequestError, type GraphClient } from "@leostera/poneglyph";
 import { parseApprovedBatch, parseImportPlan, type ImportPlan } from "../src/import-contract.js";
 
 export type LocalGraph = Readonly<{ graph: GraphClient; close(): Promise<void> }>;
@@ -28,17 +28,16 @@ export async function openLocalGraph(graphId: string, runtimeDirectory: string):
       manifest,
       compatibilityDate: "2026-10-06",
       env: {
-        GRAPH_FACADES: worker("GraphCoordinatorDO"),
-        GRAPH_LEDGERS: worker("GraphLedgerDO"),
-        GRAPH_TREES: worker("GraphTreeDO"),
-        GRAPH_SHARDS: worker("GraphShardDO"),
+        PARTITIONS: worker("PartitionDO"),
+        SHARDS: worker("IndexShardDO"),
+        ROOTS: worker("GraphRootDO"),
+        INDEX: {type: "r2"},
         TODO_HUBS: worker("TodoHubDO"),
       },
       exports: {
-        GraphCoordinatorDO: sqlite,
-        GraphLedgerDO: sqlite,
-        GraphTreeDO: sqlite,
-        GraphShardDO: sqlite,
+        PartitionDO: sqlite,
+        IndexShardDO: sqlite,
+        GraphRootDO: sqlite,
         TodoHubDO: sqlite,
       },
     }}],
@@ -46,7 +45,7 @@ export async function openLocalGraph(graphId: string, runtimeDirectory: string):
   const miniflare = new Miniflare(options);
   try {
     const baseUrl = (await miniflare.ready).origin;
-    const response = await fetch(`${baseUrl}/v1/graphs/${graphId}/entities?uri=${encodeURIComponent("wiki:onepiece:page:local-ready")}`, {
+    const response = await fetch(`${baseUrl}/v1/graphs/${graphId}/status`, {
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) throw new Error(`isolated local Worker readiness failed (HTTP ${response.status})`);
@@ -87,14 +86,14 @@ export async function replayReceiptPrefixLocally(
       const bodyName = retry === undefined ? `${ordinal}.json` : `${ordinal}-retry${retry.attempt}.json`;
       const bytes = await readFile(resolve(importDirectory, segment, bodyName));
       const parsed = await parseApprovedBatch(bytes, plan);
-      if (parsed.ordinal !== ordinal || parsed.batch.facts.length !== approved.facts) {
+      if (parsed.ordinal !== ordinal || parsed.facts.length !== approved.facts) {
         throw new Error(`pinned ${segment} payload ${ordinal} disagrees with its plan`);
       }
 
       // Replay the exact committed facts into a fresh local graph with a new
       // local identity. No hosted writer, import route, or retry is involved.
       const clientRequestToken = `local:query-rubric:${runId}:${segment}:${ordinal}`;
-      const receipt = await graph.transact(parsed.batch.facts, {clientRequestToken});
+      const receipt = await graph.transact(parsed.facts, {clientRequestToken});
       if (typeof receipt.txId !== "string") throw new Error(`local ${segment} batch ${ordinal} did not return a transaction witness`);
       loadedBatches++;
       pages += approved.pages;
@@ -105,5 +104,22 @@ export async function replayReceiptPrefixLocally(
     }
   }
   if (pages !== prefix.pages || facts !== prefix.facts) throw new Error("local receipt replay totals disagree with the pinned query prefix");
+  await waitForIndex(graph);
   return Object.freeze({batches: loadedBatches, pages, facts});
+}
+
+/**
+ * Waits until the graph's watermark covers the client's writes, so queries read the index rather
+ * than the partitions' unindexed rows: a snapshot read waits up to 5 s, and answers 503 until then.
+ */
+async function waitForIndex(graph: GraphClient, timeoutMs = 15 * 60_000): Promise<void> {
+  const started = Date.now();
+  for (;;) {
+    try {
+      await graph.query('wiki:page:title(Page, "Monkey D. Luffy")', {consistency: "snapshot"});
+      return;
+    } catch (error) {
+      if (!(error instanceof PoneglyphRequestError) || !error.retryable || Date.now() - started > timeoutMs) throw error;
+    }
+  }
 }

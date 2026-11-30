@@ -6,7 +6,8 @@ import { test } from "vitest";
 import { build, type Plugin } from "esbuild";
 import { Miniflare, Log, LogLevel } from "miniflare";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { API_LIMITS, API_RATE_LIMIT, WRITE_RATE_LIMIT } from "../src/api.js";
+import { encodeReadToken, newReadToken } from "@leostera/poneglyph";
+import { API_LIMITS, API_RATE_LIMIT, READ_TOKEN_HEADER, WRITE_RATE_LIMIT } from "../src/api.js";
 import { EXAMPLE_QUERIES, MCP_URL, PUBLIC_HOST } from "../src/dataset.js";
 import { RATE_LIMIT } from "../src/rate-limit.js";
 import { COMPATIBILITY_DATE, GRAPH_ID } from "../src/runtime.js";
@@ -28,7 +29,7 @@ const luffy = "wiki:onepiece:page:Monkey%20D.%20Luffy";
 const zoro = "wiki:onepiece:page:Roronoa%20Zoro";
 const crew = "onepiece:crew:7802a7e4-aeb6-58c5-8999-f08deccc5902";
 const SOURCE = "fixture:onepiece-playground-test";
-const FIXTURE_TX = "wiki:import:fixture:playground-test:0";
+const FIXTURE_TOKEN = "wiki:import:fixture:playground-test:0";
 const text = (value: string) => ({ type: "text", value });
 const FIXTURE_FACTS = [
   { source: SOURCE, entity: luffy, field: "wiki:page:title", value: text("Monkey D. Luffy"), retraction: false },
@@ -47,8 +48,8 @@ const jsonPost = (body: unknown, headers: Record<string, string> = {}) => ({
   method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, "sec-fetch-site": "same-origin", ...headers }, body: JSON.stringify(body),
 });
 
-// Finite native integration over real canonical SQLite actors with tiny
-// fixture facts. Not a corpus load, hosted test or benchmark.
+// Finite native integration over real partitions, index shards and R2 with
+// tiny fixture facts. Not a corpus load, hosted test or benchmark.
 test("browser API, MCP and loader operator reach the canonical runtime within their boundaries", async () => {
   const directory = await mkdtemp(resolve(tmpdir(), "poneglyph-playground-test-"));
   let complete = false;
@@ -77,17 +78,19 @@ test("browser API, MCP and loader operator reach the canonical runtime within th
           compatibilityDate: COMPATIBILITY_DATE,
           compatibilityFlags: ["nodejs_compat"],
           env: {
-            GRAPH_FACADES: { type: "durable-object", worker: "database", exportName: "GraphCoordinatorDO" },
-            GRAPH_LEDGERS: { type: "durable-object", worker: "database", exportName: "GraphLedgerDO" },
-            GRAPH_TREES: { type: "durable-object", worker: "database", exportName: "GraphTreeDO" },
-            GRAPH_SHARDS: { type: "durable-object", worker: "database", exportName: "GraphShardDO" },
+            PARTITIONS: { type: "durable-object", worker: "database", exportName: "PartitionDO" },
+            SHARDS: { type: "durable-object", worker: "database", exportName: "IndexShardDO" },
+            ROOTS: { type: "durable-object", worker: "database", exportName: "GraphRootDO" },
+            INDEX: { type: "r2" },
+            DEFAULT_PARTITIONS: { type: "text", value: "4" },
+            TOKEN_WINDOW_MS: { type: "text", value: "10000" },
+            INDEX_CHECK_MS: { type: "text", value: "600000" },
             GRAPH_GRANTS: { type: "json", value: grants },
           },
           exports: {
-            GraphCoordinatorDO: { type: "durable-object", storage: "sqlite" },
-            GraphLedgerDO: { type: "durable-object", storage: "sqlite" },
-            GraphTreeDO: { type: "durable-object", storage: "sqlite" },
-            GraphShardDO: { type: "durable-object", storage: "sqlite" },
+            PartitionDO: { type: "durable-object", storage: "sqlite" },
+            IndexShardDO: { type: "durable-object", storage: "sqlite" },
+            GraphRootDO: { type: "durable-object", storage: "sqlite" },
           },
         } },
         { config: { name: "operator", manifest: manifest(await readFile(resolve(directory, "operator.mjs"), "utf8")), compatibilityDate: COMPATIBILITY_DATE, compatibilityFlags: ["nodejs_compat"],
@@ -99,7 +102,7 @@ test("browser API, MCP and loader operator reach the canonical runtime within th
     await runtime.ready;
     const active = runtime;
 
-    // Loader operator: loopback-only, stable IDs, idempotent same-ID replay.
+    // Loader operator: loopback-only, stable request tokens, idempotent replay.
     const operator = await active.getWorker("operator");
     for (const [url, init, status] of [
       ["https://onepiece.poneglyph.dev/load", { method: "POST" }, 403],
@@ -109,15 +112,20 @@ test("browser API, MCP and loader operator reach the canonical runtime within th
     ] as const) {
       const denied = await operator.fetch(url, init); assert.equal(denied.status, status); await denied.text();
     }
-    const load = () => operator.fetch("http://127.0.0.1/load", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ txId: FIXTURE_TX, facts: FIXTURE_FACTS }) });
-    const loaded = await (await load()).json() as Record<string, unknown>;
-    assert.equal(loaded.status, "committed");
-    assert.equal(loaded.txId, FIXTURE_TX);
+    const operatorPost = (path: string, body: unknown) => operator.fetch(`http://127.0.0.1${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const load = () => operatorPost("/load", { requestToken: FIXTURE_TOKEN, facts: FIXTURE_FACTS });
+    const loaded = await (await load()).json() as { txId: string; replayed: boolean; readToken: string; graphId: string };
+    assert.match(loaded.txId, /^poneglyph:tx:/);
+    assert.equal(loaded.replayed, false);
     assert.equal(loaded.graphId, GRAPH_ID);
-    const replayed = await (await load()).json() as Record<string, unknown>;
-    assert.deepEqual(replayed, loaded);
-    const operatorQuery = await (await operator.fetch("http://127.0.0.1/query", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query: luffyPageQuery }) })).json() as { rows: unknown[] };
+    const replayed = await (await load()).json() as typeof loaded;
+    assert.deepEqual([replayed.txId, replayed.replayed], [loaded.txId, true]);
+    const operatorQuery = await (await operatorPost("/query", { query: luffyPageQuery, readToken: loaded.readToken })).json() as { rows: unknown[] };
     assert.deepEqual(operatorQuery.rows, [{ Page: { type: "string", value: luffy } }]);
+    // Other principals read at the watermark: wait until it covers the load.
+    const indexed = await operatorPost("/query", { query: luffyPageQuery, readToken: loaded.readToken, consistency: "snapshot" });
+    assert.equal(indexed.status, 200, await indexed.clone().text());
+    await indexed.text();
 
     // Host routing and static assets with security headers.
     assert.equal((await active.dispatchFetch("https://attacker.example/")).status, 403);
@@ -161,10 +169,11 @@ test("browser API, MCP and loader operator reach the canonical runtime within th
     const answered = await query({ query: EXAMPLE_QUERIES.find(example => example.id === "luffy-links")!.query });
     assert.equal(answered.status, 200);
     assert.match(answered.headers.get("server-timing") ?? "", /worker;dur=.*db;dur=/);
-    const answer = await answered.json() as { rows: unknown[]; snapshotSeq: number; metrics: { shardRequests: number; timing: { executionMs: number } }; timing: { serverMs: number } };
+    const answer = await answered.json() as { rows: unknown[]; watermark: number; readToken: string; metrics: { totalMs: number; source: { segmentsTouched: number } }; timing: { serverMs: number } };
     assert.deepEqual(answer.rows, [{ Page: { type: "string", value: luffy }, TargetTitle: { type: "string", value: "Roronoa Zoro" }, TargetPage: { type: "string", value: zoro } }]);
-    assert.ok(answer.snapshotSeq >= 1);
-    assert.ok(answer.metrics.shardRequests > 0);
+    assert.ok(answer.watermark >= 1);
+    assert.ok(answer.metrics.source.segmentsTouched > 0);
+    assert.equal(typeof answer.readToken, "string");
     assert.ok(answer.timing.serverMs >= 0);
 
     // Writes: playground-assigned source, bounded shape, idempotent token.
@@ -188,21 +197,28 @@ test("browser API, MCP and loader operator reach the canonical runtime within th
       assert.equal(response.status, 400, JSON.stringify(invalid).slice(0, 120));
       assert.notEqual((await response.json() as { delivery: string }).delivery, "unknown");
     }
-    const committed = await facts({ facts: draft, requestToken: "token-1234" });
+    // A visitor's tab sends its session's read token with every call, so it reads its own writes at once.
+    const visitor = encodeReadToken(newReadToken("visitor-1234"));
+    for (const invalid of [{ facts: draft, requestToken: "token-1234", readToken: "rw1.forged" }, { facts: draft, requestToken: "token-1234", readToken: 7 }]) {
+      assert.equal((await facts(invalid)).status, 400);
+    }
+    const committed = await facts({ facts: draft, requestToken: "token-1234", readToken: visitor });
     assert.equal(committed.status, 200);
-    const receipt = await committed.json() as { txId: string; facts: { source?: string }[] };
+    const receipt = await committed.json() as { txId: string; readToken: string; facts: { source?: string }[] };
     assert.match(receipt.txId, /^poneglyph:tx:/);
-    const retry = await (await facts({ facts: draft, requestToken: "token-1234" })).json() as { txId: string };
+    const retry = await (await facts({ facts: draft, requestToken: "token-1234", readToken: visitor })).json() as { txId: string };
     assert.equal(retry.txId, receipt.txId);
-    const readBack = await (await query({ query: `onepiece:name(Crew, "Straw Hat Pirates"), onepiece:member_of(Member, Crew), onepiece:name(Member, Name), onepiece:bounty(Member, Bounty)` })).json() as { rows: unknown[] };
+    const readBack = await (await query({ query: `onepiece:name(Crew, "Straw Hat Pirates"), onepiece:member_of(Member, Crew), onepiece:name(Member, Name), onepiece:bounty(Member, Bounty)`, readToken: receipt.readToken })).json() as { rows: unknown[]; readToken: string };
     assert.deepEqual(readBack.rows, [{ Crew: { type: "string", value: crew }, Member: { type: "string", value: pirate }, Name: { type: "string", value: "Captain Test" }, Bounty: { type: "integer", value: "1500000000" } }]);
-    const retracted = await facts({ facts: [{ ...draft[2], retraction: true }], requestToken: "token-5678" });
+    const retracted = await facts({ facts: [{ ...draft[2], retraction: true }], requestToken: "token-5678", readToken: readBack.readToken });
     assert.equal(retracted.status, 200);
-    const afterRetraction = await (await query({ query: `onepiece:bounty(${JSON.stringify(pirate)}, Bounty)` })).json() as { rows: unknown[] };
+    const retraction = await retracted.json() as { readToken: string };
+    const afterRetraction = await (await query({ query: `onepiece:bounty(${JSON.stringify(pirate)}, Bounty)`, readToken: retraction.readToken })).json() as { rows: unknown[] };
     assert.deepEqual(afterRetraction.rows, []);
 
-    const schema = await (await active.dispatchFetch(`${ORIGIN}/api/schema`)).json() as { schema: { fields: { field: string }[] } };
+    const schema = await (await active.dispatchFetch(`${ORIGIN}/api/schema`, { headers: { [READ_TOKEN_HEADER]: retraction.readToken } })).json() as { schema: { watermark: number; fields: { field: string }[] }; readToken: string };
     assert.ok(schema.schema.fields.some(field => field.field === "onepiece:member_of"));
+    assert.equal(typeof schema.readToken, "string");
 
     // A deployment without limiters fails closed rather than unlimited.
     const unadmittedWorker = await active.getWorker("unadmitted");

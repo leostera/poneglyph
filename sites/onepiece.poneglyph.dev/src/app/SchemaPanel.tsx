@@ -20,7 +20,7 @@ export function SchemaPanel({ record, openQuery }: { record: RecordEntry; openQu
     try {
       const result = await getSchema();
       setOutcome(result);
-      record({ kind: "schema", label: "get_schema", ok: result.ok, roundTripMs: result.roundTripMs, ...(result.ok ? { serverMs: result.serverMs, snapshotSeq: result.snapshotSeq, rows: result.fields.length } : {}) });
+      record({ kind: "schema", label: "get_schema", ok: result.ok, roundTripMs: result.roundTripMs, ...(result.ok ? { serverMs: result.serverMs, watermark: result.watermark, rows: result.fields.length } : {}) });
     } finally { setLoading(false); }
   };
   return (
@@ -37,7 +37,7 @@ export function SchemaPanel({ record, openQuery }: { record: RecordEntry; openQu
         <LayerCard>
           <LayerCard.Secondary className="flex flex-wrap items-center gap-2">
             <span>{outcome.fields.length} fields</span>
-            {outcome.snapshotSeq !== undefined && <Badge variant="neutral">snapshot {outcome.snapshotSeq}</Badge>}
+            <Badge variant="neutral">watermark {outcome.watermark}</Badge>
             <Badge variant="outline">round trip {formatMs(outcome.roundTripMs)}</Badge>
           </LayerCard.Secondary>
           <LayerCard.Primary className="p-0">

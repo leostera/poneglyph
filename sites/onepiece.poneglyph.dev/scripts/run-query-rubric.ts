@@ -54,15 +54,24 @@ interface QueryCase {
   readonly clauses: number;
   readonly expected: readonly Row[];
 }
+/** A query's metrics as the graph reports them (QueryMetrics): its phases, and what it read. */
 interface QueryMetricsSample {
-  readonly scanCalls: number;
-  readonly shardRequests: number;
-  readonly distinctShardsTouched: number;
-  readonly treeReadLeaseAcquisitions: number;
-  readonly tuplesRead: number;
-  readonly bytesRead: number;
-  readonly directoryRequests: number;
-  readonly timing: Readonly<{executionMs: number; snapshotMs: number; evaluationMs: number; releaseMs: number}>;
+  readonly totalMs: number;
+  readonly manifestMs: number;
+  readonly tailMs: number;
+  readonly evaluationMs: number;
+  readonly waitedMs: number;
+  readonly restarts: number;
+  readonly tailTxs: number;
+  readonly source: Readonly<Record<typeof READ_COSTS[number], number>>;
+}
+const PHASES = ["totalMs", "manifestMs", "tailMs", "evaluationMs", "waitedMs", "restarts", "tailTxs"] as const;
+const READ_COSTS = ["scans", "tuplesRead", "segmentsTouched", "blocksRead", "bytesRead", "r2Gets", "edgeHits", "cacheHits"] as const;
+function metricsSample(metrics: unknown, path: string): QueryMetricsSample {
+  assert.ok(isRecord(metrics) && isRecord(metrics["source"]), "QUERY_METRICS_MISSING");
+  const source = metrics["source"];
+  const phases = Object.fromEntries(PHASES.map(field => [field, int(metrics[field], `${path}.${field}`)])) as Record<typeof PHASES[number], number>;
+  return {...phases, source: Object.fromEntries(READ_COSTS.map(field => [field, int(source[field], `${path}.source.${field}`)])) as QueryMetricsSample["source"]};
 }
 interface SuccessfulSample {
   readonly index: number;
@@ -78,7 +87,8 @@ interface SuccessfulSample {
   readonly rowSha256: string;
   readonly expectedRowSha256: string;
   readonly exactIndependentTypedMultiset: true;
-  readonly snapshotSeq: number;
+  /** Every write in an epoch at or below it is reflected. */
+  readonly watermark: number;
   readonly metrics: QueryMetricsSample;
 }
 interface FailedSample {
@@ -436,29 +446,13 @@ async function runLocalBatch(input: Readonly<{
         if (JSON.stringify(canonicalBag(actual)) !== JSON.stringify(canonicalBag(spec.expected))) {
           throw new Error("INDEPENDENT_TYPED_RESULT_MISMATCH");
         }
-        const metrics = result.metrics;
-        const normalizedMetrics: Record<string, number> = {};
-        for (const field of ["scanCalls", "shardRequests", "distinctShardsTouched", "treeReadLeaseAcquisitions", "tuplesRead", "bytesRead", "directoryRequests"] as const) {
-          normalizedMetrics[field] = int(metrics[field], `local metrics.${field}`);
-        }
-        assert.ok(metrics.timing, "LOCAL_QUERY_TIMING_MISSING");
-        const timing = {
-          executionMs: int(metrics.timing.executionMs, "local timing.executionMs"),
-          snapshotMs: int(metrics.timing.snapshotMs, "local timing.snapshotMs"),
-          evaluationMs: int(metrics.timing.evaluationMs, "local timing.evaluationMs"),
-          releaseMs: int(metrics.timing.releaseMs, "local timing.releaseMs"),
-        };
         const sample: SuccessfulSample = {
           index: index + 1, queryKey: spec.key, family: spec.family, outcome: "matched", sent: true,
           startedAt, completedAt: new Date().toISOString(), clientRoundTripMs,
           rows: actual.length, expectedRows: spec.expected.length,
           rowSha256: digestRows(actual), expectedRowSha256: digestRows(spec.expected),
-          exactIndependentTypedMultiset: true, snapshotSeq: result.snapshotSeq,
-          metrics: {
-            scanCalls: normalizedMetrics["scanCalls"]!, shardRequests: normalizedMetrics["shardRequests"]!,
-            distinctShardsTouched: normalizedMetrics["distinctShardsTouched"]!, treeReadLeaseAcquisitions: normalizedMetrics["treeReadLeaseAcquisitions"]!,
-            tuplesRead: normalizedMetrics["tuplesRead"]!, bytesRead: normalizedMetrics["bytesRead"]!, directoryRequests: normalizedMetrics["directoryRequests"]!, timing,
-          },
+          exactIndependentTypedMultiset: true, watermark: result.watermark,
+          metrics: metricsSample(result.metrics, "local metrics"),
         };
         samples.push(sample);
         console.log(JSON.stringify({index: index + 1, queryKey: spec.key, outcome: "matched", clientRoundTripMs, rows: actual.length}));
@@ -479,17 +473,17 @@ async function runLocalBatch(input: Readonly<{
     const evidence = {
       formatVersion: 1,
       observedAt: new Date().toISOString(),
-      classification: "local canonical SQLite-backed Durable Objects correctness run against the exact receipt-verified hosted prefix; not hosted performance evidence",
+      classification: "local partitioned-storage correctness run (Miniflare partitions, index shards and R2) against the exact receipt-verified prefix; not hosted performance evidence",
       complete: samples.length === input.cases.length,
       allCasesMatched,
-      graph: {logicalGraphId: "onepiece", localGraphId, snapshotSeqMeaning: "local owner-vector snapshot; not a graph-global clock"},
+      graph: {logicalGraphId: "onepiece", localGraphId, watermarkMeaning: "every write in an epoch at or below it is reflected; the run waits for it to cover the load"},
       source: input.prefix,
       localLoad: {...loaded, hostedWrites: 0, enrichmentFacts: 0, txIdentity: "fresh local-only transaction IDs", temporaryDatabaseRemovedAfterCompletion: true},
       methodology: {
         requestCount: input.cases.length,
         uniqueQueryCount: input.uniqueQueryCount,
         repetitionsPerQuery: input.repetitionsPerQuery,
-        execution: "serial Poneglyph HTTP client calls to an isolated Miniflare runtime with SQLite Durable Objects",
+        execution: "serial Poneglyph HTTP client calls to an isolated Miniflare runtime with partitions, index shards and R2",
         independentOracle: "typed multiset evaluation over the receipt-verified normalized corpus prefix",
         requestRetries: 0,
         perCaseFailures: "recorded and later cases continue; no query is automatically retried",
@@ -590,39 +584,21 @@ async function main(): Promise<void> {
         throw new Error("INDEPENDENT_TYPED_RESULT_MISMATCH");
       }
       stage = "metrics-validation";
-      const metrics = data["metrics"];
-      assert.ok(isRecord(metrics), "QUERY_METRICS_MISSING");
-      const normalizedMetrics: Record<string, number> = {};
-      for (const field of ["scanCalls", "shardRequests", "distinctShardsTouched", "treeReadLeaseAcquisitions", "tuplesRead", "bytesRead", "directoryRequests"]) normalizedMetrics[field] = int(metrics[field], `metrics.${field}`);
-      const timing = metrics["timing"];
-      assert.ok(isRecord(timing), "QUERY_TIMING_MISSING");
-      const normalizedTiming: Record<string, number> = {};
-      for (const field of ["executionMs", "snapshotMs", "evaluationMs", "releaseMs"]) normalizedTiming[field] = int(timing[field], `metrics.timing.${field}`);
-      const expectedLeaseCount = ["fully-bound-one-relation", "entity-bound-one-relation"].includes(spec.family) ? 1 : undefined;
-      if (expectedLeaseCount !== undefined) {
-        if (normalizedMetrics["treeReadLeaseAcquisitions"] !== expectedLeaseCount) throw new Error("TARGETED_READ_CUT_LEASE_COUNT_MISMATCH");
-        if (normalizedMetrics["distinctShardsTouched"] !== 1) throw new Error("TARGETED_READ_CUT_SHARD_COUNT_MISMATCH");
-      }
-      const snapshotSeq = int(data["snapshotSeq"], "snapshotSeq");
+      const metrics = metricsSample(data["metrics"], "metrics");
+      const watermark = int(data["watermark"], "watermark");
       const clientRoundTripMs = Math.round((performance.now() - started) * 100) / 100;
-      const metricsSample: QueryMetricsSample = {
-        scanCalls: normalizedMetrics["scanCalls"]!, shardRequests: normalizedMetrics["shardRequests"]!,
-        distinctShardsTouched: normalizedMetrics["distinctShardsTouched"]!, treeReadLeaseAcquisitions: normalizedMetrics["treeReadLeaseAcquisitions"]!,
-        tuplesRead: normalizedMetrics["tuplesRead"]!, bytesRead: normalizedMetrics["bytesRead"]!, directoryRequests: normalizedMetrics["directoryRequests"]!,
-        timing: {executionMs: normalizedTiming["executionMs"]!, snapshotMs: normalizedTiming["snapshotMs"]!, evaluationMs: normalizedTiming["evaluationMs"]!, releaseMs: normalizedTiming["releaseMs"]!},
-      };
       const sample: SuccessfulSample = {
         index: index + 1, queryKey: spec.key, family: spec.family, outcome: "matched", sent: true,
         startedAt, completedAt: new Date().toISOString(), clientRoundTripMs, rows: actual.length, expectedRows: spec.expected.length,
         rowSha256: digestRows(actual as Row[]), expectedRowSha256: digestRows(spec.expected), exactIndependentTypedMultiset: true,
-        snapshotSeq, metrics: metricsSample,
+        watermark, metrics,
       };
       samples.push(sample);
-      console.log(JSON.stringify({index: index + 1, queryKey: spec.key, outcome: "matched", clientRoundTripMs, rows: actual.length, shardRequests: metricsSample.shardRequests, distinctShardsTouched: metricsSample.distinctShardsTouched, treeReadLeaseAcquisitions: metricsSample.treeReadLeaseAcquisitions, snapshotMs: metricsSample.timing.snapshotMs, evaluationMs: metricsSample.timing.evaluationMs}));
+      console.log(JSON.stringify({index: index + 1, queryKey: spec.key, outcome: "matched", clientRoundTripMs, rows: actual.length, totalMs: metrics.totalMs, evaluationMs: metrics.evaluationMs, segmentsTouched: metrics.source.segmentsTouched, r2Gets: metrics.source.r2Gets}));
     } catch (cause) {
       const clientRoundTripMs = Math.round((performance.now() - started) * 100) / 100;
       const message = cause instanceof Error ? cause.message : "";
-      const failure = /^HOSTED_HTTP_[0-9]{3}$/.test(message) || /^MCP_TOOL_ERROR:[a-z0-9_-]+$/.test(message) || ["MCP_JSON_RPC_ERROR", "INDEPENDENT_TYPED_RESULT_MISMATCH", "TARGETED_READ_CUT_LEASE_COUNT_MISMATCH", "TARGETED_READ_CUT_SHARD_COUNT_MISMATCH"].includes(message)
+      const failure = /^HOSTED_HTTP_[0-9]{3}$/.test(message) || /^MCP_TOOL_ERROR:[a-z0-9_-]+$/.test(message) || ["MCP_JSON_RPC_ERROR", "INDEPENDENT_TYPED_RESULT_MISMATCH"].includes(message)
         ? message
         : `${stage}:${cause instanceof Error ? cause.name : "UnknownError"}`;
       const sample: FailedSample = {index: index + 1, queryKey: spec.key, family: spec.family, outcome: "error", sent, startedAt, completedAt: new Date().toISOString(), clientRoundTripMs, failure};
@@ -636,16 +612,15 @@ async function main(): Promise<void> {
     const attempts = samples.filter(sample => sample.family === family);
     const group = attempts.filter((sample): sample is SuccessfulSample => sample.outcome === "matched");
     const times = group.map(sample => sample.clientRoundTripMs);
-    const phase = (name: keyof QueryMetricsSample["timing"]) => group.map(sample => sample.metrics.timing[name]);
+    const phase = (name: "totalMs" | "evaluationMs") => group.map(sample => sample.metrics[name]);
     const summarize = (values: readonly number[]) => values.length ? {min: Math.min(...values), median: median(values), max: Math.max(...values)} : null;
     return {
       family, attempts: attempts.length, matched: group.length, failed: attempts.length - group.length,
       failureCodes: attempts.filter((sample): sample is FailedSample => sample.outcome === "error").map(sample => sample.failure),
       clientRoundTripMs: summarize(times),
-      distinctShardsTouched: group.map(sample => sample.metrics.distinctShardsTouched),
-      treeReadLeaseAcquisitions: group.map(sample => sample.metrics.treeReadLeaseAcquisitions),
-      shardRequests: group.map(sample => sample.metrics.shardRequests),
-      snapshotMs: summarize(phase("snapshotMs")),
+      segmentsTouched: group.map(sample => sample.metrics.source.segmentsTouched),
+      r2Gets: group.map(sample => sample.metrics.source.r2Gets),
+      totalMs: summarize(phase("totalMs")),
       evaluationMs: summarize(phase("evaluationMs")),
     };
   });
@@ -658,7 +633,7 @@ async function main(): Promise<void> {
     complete,
     allCasesMatched,
     hostedEndpoint: accessEndpoint,
-    graph: {graphId: "onepiece", snapshotSeqMeaning: "snapshotSeq summarizes the leased owner vector; it is not a graph-global transaction clock"},
+    graph: {graphId: "onepiece", watermarkMeaning: "every write in an epoch at or below it is reflected; writes of the last few seconds may not be"},
     source: prefix,
     inventory: plan.inventory,
     methodology: {caseCount: cases.length, uniqueQueryCount: uniqueCases.length, repetitionsPerQuery: repetitionsPerCase, requestsPerCase: 1, serial: true, minimumStartSpacingMs: PACE_MS, independentOracle: "typed multiset evaluation over the exact receipt-verified normalized corpus prefix", expectedMultisetSha256: "SHA-256 of sorted typed rows; duplicate rows retained", cpu: "not measured; no trace-sampling or deployment change was made", requestRetries: 0, perCaseFailures: "recorded and later cases continue; no failed query is automatically retried"},

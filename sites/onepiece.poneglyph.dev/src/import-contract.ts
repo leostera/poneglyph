@@ -1,6 +1,10 @@
 // Offline verifier for the pinned, audited corpus batches. These plans are
 // historical source manifests; the corpus loader re-verifies their bytes.
-import { parseFactBatch, type FactBatch } from "@leostera/poneglyph";
+//
+// A batch's `txId` was its transaction ID in the storage RFD0008 replaced,
+// which let callers choose one. It still names the batch, and the loader sends
+// it as the batch's client request token.
+import { parseFactDrafts, type FactDraft } from "@leostera/poneglyph";
 
 export const IMPORT_BODY_BYTES = 800_000;
 export const IMPORT_BATCH_FACTS = 500;
@@ -64,7 +68,9 @@ export function parseImportPlan(input: unknown): ImportPlan {
     openedAt: plan.openedAt, expiresAt: plan.expiresAt, batches: Object.freeze(batches), ...(retry === undefined ? {} : { retry }) });
 }
 
-export async function parseApprovedBatch(bytes: Uint8Array, plan: ImportPlan): Promise<{ ordinal: number; batch: FactBatch }> {
+export type ApprovedBatch = Readonly<{ ordinal: number; requestToken: string; facts: readonly FactDraft[] }>;
+
+export async function parseApprovedBatch(bytes: Uint8Array, plan: ImportPlan): Promise<ApprovedBatch> {
   if (bytes.byteLength > IMPORT_BODY_BYTES) throw new Error("Import body exceeds byte limit");
   const input: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   if (typeof input !== "object" || input === null || Array.isArray(input)
@@ -76,8 +82,8 @@ export async function parseApprovedBatch(bytes: Uint8Array, plan: ImportPlan): P
   if (!approved || bytes.byteLength !== approved.bytes) throw new Error("Batch is not in the approved plan");
   const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(bytes))), byte => byte.toString(16).padStart(2, "0")).join("");
   if (hash !== approved.sha256) throw new Error("Batch payload does not match approved SHA-256");
-  const batch = parseFactBatch(input);
-  if (!batch.ok || batch.value.txId !== approved.txId || batch.value.facts.length !== approved.facts
-    || batch.value.facts.some(fact => fact.source !== plan.source || fact.retraction)) throw new Error("Invalid approved fact batch");
-  return { ordinal: input.batch, batch: batch.value };
+  const facts = parseFactDrafts((input as { facts?: unknown }).facts);
+  if (!facts.ok || input.txId !== approved.txId || facts.value.length !== approved.facts
+    || facts.value.some(fact => fact.source !== plan.source || fact.retraction)) throw new Error("Invalid approved fact batch");
+  return { ordinal: input.batch, requestToken: approved.txId, facts: facts.value };
 }
