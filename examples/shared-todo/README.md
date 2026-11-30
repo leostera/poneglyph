@@ -22,13 +22,14 @@ open http://localhost:5173
 ## Deploy it
 
 1. Deploy an instance named `my-db` (`bunx @leostera/poneglyph create my-db`), with this grant in its `cloudflare.config.ts`: `todo: { "shared-todo": ["read", "write"] }`.
-2. `bun run deploy` here, then set the passphrase, which keeps it out of your shell history:
+2. Deploy it with the passphrase: `cf deploy` refuses to deploy until the secret it declares has a value. This keeps the passphrase out of your shell history, and deletes the file it is uploaded from:
 
    ```sh
-   read -rs PASSPHRASE && ./node_modules/.bin/cf workers secrets update TODO_SHARED_PASSPHRASE --worker poneglyph-shared-todo --type secret_text --text "$PASSPHRASE"
+   read -rs PASSPHRASE && printf 'TODO_SHARED_PASSPHRASE=%s\n' "$PASSPHRASE" > .secrets
+   bun run deploy --secrets-file .secrets; rm .secrets
    ```
 
-   Until it is set, login answers 503.
+   Later deploys keep it; deploy the same way to change it.
 3. Check it: `PONEGLYPH_APP_URL=https://… PONEGLYPH_TODO_PASSPHRASE=… bun run smoke`. Behind Access, also set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` to a service token's.
 
 ## Tests
