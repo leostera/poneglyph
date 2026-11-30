@@ -16,7 +16,9 @@ const MAX_ROW_BYTES = 1_500_000; // under SQLite's 2 MB per value
 const TRIM_EVERY_MS = 10_000;
 const START_INDEXER_EVERY_MS = 60_000;
 /** Durable Objects in one isolate share its thread; partitions report this to show how they were packed. */
-const ISOLATE = crypto.randomUUID().slice(0, 8);
+let isolate: string | undefined;
+// Random values are not allowed at global scope, so the id is made on first use, inside a handler.
+const isolateId = (): string => (isolate ??= crypto.randomUUID().slice(0, 8));
 const PARSED_CACHE_TXS = 20_000; // recent rows, parsed: every index shard reads them each second
 
 export type AppendInput = Readonly<{
@@ -295,7 +297,7 @@ export class PartitionDO extends DurableObject<Env> {
   async stats(): Promise<PartitionStats> {
     return {
       partition: this.partition, ...this.counters, rows: this.rows.length, tokens: this.tokens.size, closed: this.closed,
-      floor: this.floor, indexed: this.indexed, lastEpoch: epochOf(this.lastTs), pending: this.pending.length, boots: this.boots, isolate: ISOLATE,
+      floor: this.floor, indexed: this.indexed, lastEpoch: epochOf(this.lastTs), pending: this.pending.length, boots: this.boots, isolate: isolateId(),
     };
   }
 }

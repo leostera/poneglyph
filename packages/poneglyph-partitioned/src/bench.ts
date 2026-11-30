@@ -161,7 +161,9 @@ export function queryFor(kind: QueryKind, random: () => number, config: Pick<Poi
 }
 
 /** Durable Objects in one isolate share its thread: drivers report this to show how they were packed. */
-const ISOLATE = crypto.randomUUID().slice(0, 8);
+let isolate: string | undefined;
+// Random values are not allowed at global scope, so the id is made on first use, inside a handler.
+const isolateId = (): string => (isolate ??= crypto.randomUUID().slice(0, 8));
 
 export class LoadDriverDO extends DurableObject<BenchEnv> {
   async run(input: DriverInput): Promise<DriverResult> {
@@ -315,7 +317,7 @@ export class LoadDriverDO extends DurableObject<BenchEnv> {
       s.query = queryHist[i]!.toData();
     });
     const kindsOut = Object.fromEntries([...kinds].map(([k, { hist, ...rest }]) => [k, { ...rest, latency: hist.toData() }]));
-    return { driver: input.driver, colo, isolate: ISOLATE, seconds, kinds: kindsOut, errorSamples, acked, ackedFacts, unknown, maxAckedTs };
+    return { driver: input.driver, colo, isolate: isolateId(), seconds, kinds: kindsOut, errorSamples, acked, ackedFacts, unknown, maxAckedTs };
   }
 }
 
