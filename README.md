@@ -9,7 +9,7 @@
 
 Poneglyph is an experimental, embeddable semantic graph database for Cloudflare Workers. It helps an application keep durable knowledge that is more useful as connected facts than as isolated records or a growing prompt: who owns a task, which service it blocks, where a decision came from, and what has changed since.
 
-Poneglyph is a database library/runtime for product teams building their own Worker applications—not a hosted database service, agent, or end-user app. It stores each graph in partitioned logs on Durable Objects, with its index in R2 ([RFD0008](docs/rfds/RFD0008-fast-state-facts.md)). The scoped npm package, [`@leostera/poneglyph`](packages/poneglyph/README.md), includes portable fact and Datalog primitives plus a typed HTTP client for the prototype's Worker API; it does not bundle or expose the Durable Object storage runtime for direct embedding.
+Poneglyph is a database you run in your own Cloudflare account, the way you would run your own Postgres—not a hosted database service, agent, or end-user app. `bunx @leostera/poneglyph create my_db` makes a project that deploys an instance: a Worker that stores each graph in partitioned logs on Durable Objects, with its index in R2 ([RFD0008](docs/rfds/RFD0008-fast-state-facts.md)). Your Workers bind to the instance and call it over RPC ([RFD0009](docs/rfds/RFD0009-self-hosted-instances.md)). The npm package, [`@leostera/poneglyph`](packages/poneglyph/README.md), holds the instance, its config helper, the `create` command, and the client and Datalog primitives.
 
 ## What you can build with it
 
@@ -27,7 +27,7 @@ These are application patterns, not prebuilt products. Your application defines 
 - **Relationship queries:** ask questions that join facts across entities, using Poneglyph's bounded Datalog subset.
 - **Atomic changes:** a multi-entity transaction becomes visible all at once, rather than exposing a half-finished move or update.
 - **Consistent reads that keep up with you:** each query reads the graph at one watermark, a few seconds behind its writes, plus the caller's own newer writes, so an application always reads what it wrote.
-- **Derived views:** get current entity views and query indexes built from the durable facts.
+- **Derived views:** query indexes built from the durable facts, and replayable from them.
 
 Poneglyph favors those semantics over a general-purpose SQL surface, an analytics warehouse, or unbounded queries. It is still a prototype; see [the limits](#prototype-status-and-limits) before choosing it for a workload.
 
@@ -37,8 +37,7 @@ This is a Bun workspace. Install **Bun 1.4.2** and **Node.js 26**: Bun manages d
 
 | Package | Purpose |
 | --- | --- |
-| [`packages/poneglyph`](packages/poneglyph/) | Library, client, storage and the database Worker |
-| [`packages/poneglyph-worker`](packages/poneglyph-worker/) | Private graph-scoped Worker RPC service that hosts the storage |
+| [`packages/poneglyph`](packages/poneglyph/) | The npm package: the instance Worker and its storage, its config helper, `poneglyph create`, the client and the Datalog primitives |
 | [`packages/poneglyph-mcp`](packages/poneglyph-mcp/) | Reusable read-only Agents SDK MCP tools/handler and HTTP composition |
 | [`packages/poneglyph-bench`](packages/poneglyph-bench/) | Hosted benchmarks: an open-loop load generator, query pools, results and charts |
 | [`packages/write-path-bench`](packages/write-path-bench/) | The pinned One Piece corpus, prepared as facts |

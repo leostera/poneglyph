@@ -1,74 +1,121 @@
 # `@leostera/poneglyph`
 
-Experimental TypeScript primitives and an HTTP client for Poneglyph's Cloudflare Worker API. The package includes typed fact/value parsing, a bounded Datalog parser/evaluator, and `createDatabase` for graph writes and queries. It does **not** bundle the storage Workers (partitions, index shards and R2) or provide a direct embedded storage API. Version `0.1.0` has no stable compatibility promise.
+A semantic graph database that runs in your own Cloudflare account, the way you would run your own Postgres rather than use a hosted one. `poneglyph create` makes a project that deploys an **instance**: a Worker whose Durable Objects and R2 bucket hold your graphs. Your Workers bind to it and call it over RPC. Version 0.x has no stable compatibility promise.
 
-## Install
+## Create your database
 
 ```sh
-npm install @leostera/poneglyph
+bunx @leostera/poneglyph create my_db
+cd my_db
+bun install
+bun run deploy
 ```
 
-## Connect to a Worker
+`my_db/index.ts` re-exports the instance Worker from this package, and `my_db/cloudflare.config.ts` configures it with `poneglyph({ name, entrypoint, grants })` from `@leostera/poneglyph/cloudflare`. The first deploy creates the Worker `my-db`, its Durable Objects and the R2 bucket `my-db-index`. It needs the Workers Paid plan: the instance raises its CPU and subrequest limits for large queries. The instance has no public URL: only Workers in the same account can reach it, through a service binding.
+
+## Use it from your Worker
+
+Bind the instance in your app's `cloudflare.config.ts`, with the client id that its grants name:
 
 ```ts
-import { createDatabase, type FactInput } from "@leostera/poneglyph";
-
-const db = createDatabase({ url: "https://your-worker.example" });
-const graph = db.defineGraph({ id: "release-assistant" });
-
-const facts: readonly FactInput[] = [
-  {
-    source: "agent:release-assistant",
-    entity: "app:service:auth-api",
-    field: "app:service:blocked-by",
-    value: { type: "reference", value: "app:task:rotate-key" },
-  },
-  {
-    source: "agent:release-assistant",
-    entity: "app:task:rotate-key",
-    field: "app:task:status",
-    value: { type: "text", value: "open" },
-  },
-];
-
-// Keep this token and the exact facts if you may need to retry after unknown delivery.
-const {txId} = await graph.transact(facts, {clientRequestToken: "release:seed-001"});
-// The client sends the read token of its last answer, so this query sees the write at once.
-const result = await graph.query(
-  'app:service:blocked-by(Service, Task), app:task:status(Task, "open")',
-);
-
-console.log({ txId, watermark: result.watermark, rows: result.rows });
+env: {
+  PONEGLYPH: bindings.worker({ worker: "my-db", props: { clientId: "my-app" } }),
+},
 ```
 
-`createDatabase` and `defineGraph` are synchronous local configuration/handle constructors; they do not make a network request. Durable writes and queries are asynchronous. The returned query result contains fully buffered `rows`, the `watermark` it read at, its `consistency`, the next `readToken`, and `metrics`; it is **not** a streaming cursor or pagination API. Current Worker query limits cap results at 10,000 rows.
+Install `@leostera/poneglyph` in the app for its types, and call the instance:
+
+```ts
+import type PoneglyphService from "@leostera/poneglyph/server";
+
+type Env = { PONEGLYPH: Service<PoneglyphService> };
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    using graph = await env.PONEGLYPH.getGraph({ graphId: "release-assistant" });
+    // Keep the token and the exact facts if you may need to retry after unknown delivery.
+    const { txId, readToken } = await graph.transact([
+      {
+        source: "agent:release-assistant",
+        entity: "app:service:auth-api",
+        field: "app:service:blocked-by",
+        value: { type: "reference", value: "app:task:rotate-key" },
+      },
+      {
+        source: "agent:release-assistant",
+        entity: "app:task:rotate-key",
+        field: "app:task:status",
+        value: { type: "text", value: "open" },
+      },
+    ], { clientRequestToken: "release:seed-001" });
+    // The handle sends the read token of its last answer, so this query sees the write at once.
+    const { rows, watermark } = await graph.query(
+      'app:service:blocked-by(Service, Task), app:task:status(Task, "open")',
+    );
+    return Response.json({ txId, readToken, watermark, rows });
+  },
+};
+```
+
+`getGraph` checks the app's grant and returns a handle with `transact`, `query` and `getSchema`; a read-only grant's handle refuses `transact`. For one independent read, `env.PONEGLYPH.query({ graphId, query, readToken? })` returns the answer without a handle, in its own execution context and request budgets.
+
+## Local development
+
+`bun run dev` in the instance's project runs it on its own. An app's own `cf dev` session should run the instance too, so that the binding's props reach it: a call from another dev session arrives without them, and is denied. In the app's `vite.config.ts`:
+
+```ts
+import { cloudflare } from "@cloudflare/vite-plugin";
+import { devInstance } from "@leostera/poneglyph/cloudflare";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  plugins: [cloudflare({
+    auxiliaryWorkers: [devInstance({ name: "my-db", grants: { "my-app": { "*": ["read", "write"] } } })],
+  })],
+});
+```
+
+It runs only in dev: the app deploys alone, and binds to the instance its own project deploys. Local data lives in the app's `.cloudflare/state/`.
+
+## Grants
+
+`grants` in the instance's `cloudflare.config.ts` say which apps may read or write which graphs, by the `clientId` each app binds with: `{ "my-app": { "tasks": ["read", "write"], "*": ["read"] } }`. `"*"` covers every graph the client has no entry of its own for, and an entry with no permissions denies its graph. Writing requires reading. Without grants, every call is denied. The config fails to load on a malformed grant, naming it. Change them and deploy again.
+
+Any Worker in the account can bind with any client id, so grants keep apps apart; they do not protect a graph from someone who can deploy to the account.
+
+## Upgrading
+
+```sh
+bun add @leostera/poneglyph@0.2
+bun run deploy
+```
+
+Releases are MAJOR.minor, and the patch number stays 0: `0.1.0`, `0.2.0`, … Before 1.0 any minor release may break, and `^0.1.0` never upgrades across one, so read the release's notes before you change the version. The instance project needs no other change: `index.ts` re-exports whatever the package's instance Worker exports.
+
+## Never change once there is data
+
+- **The Worker's name.** It owns the Durable Objects of every graph: under another name, the instance starts empty.
+- **The bucket,** `<name>-index` unless the config names another.
+- **A graph's id.** An id ending in `-p<n>` has `n` partitions, and any other id has 16, fixed from its first write on.
 
 ## Reading your writes
 
-A graph's index trails its writes by a few seconds: a query reads the index at the graph's **watermark**, the newest moment it holds every write of. A write is acknowledged once its partition has stored it, before the index has it. Each client therefore keeps a **read token**, merged from every answer it gets and sent with every call, and a query adds the caller's own writes above the watermark: one client always reads its own writes. Other clients see them once the watermark passes them.
+A graph's index trails its writes by a few seconds: a query reads the index at the graph's **watermark**, the newest moment it holds every write of. A write is acknowledged once its partition has stored it, before the index has it. Each graph handle therefore keeps a **read token**, merged from every answer it gets and sent with every call, and a query adds the caller's own writes above the watermark: one handle always reads its own writes. Other callers see them once the watermark passes them.
 
-- `readToken` sends another token for one call instead, such as the `readToken` of an answer another process or request got. The client's own token is left as it is.
+- `readToken` sends another token for one call instead, such as the `readToken` of an answer another request got. The handle's own token is left as it is.
 - `consistency: "snapshot"` reads at a watermark that covers the token's writes, waiting up to five seconds for the index (then a retryable 503), instead of adding them from partitions: every caller reading at that watermark gets the same answer. The default is `"own-writes"`.
 
-You can also bind one graph as the database's default and call `db.transact(...)` and `db.query(...)` directly:
-
-```ts
-const db = createDatabase({
-  url: "https://your-worker.example",
-  graphId: "release-assistant",
-});
-const {txId} = await db.transact(facts, {clientRequestToken: "release:seed-001"});
-```
-
-The server mints a transaction ID for each submission and returns it only in the successful receipt, `{ txId, replayed, readToken }`. Request/network/protocol errors do not expose it, because delivery may be unknown. The client never retries automatically. To retry one logical request safely, provide the same optional `clientRequestToken` (a non-empty string of at most 256 UTF-8 bytes) and exact facts: within the graph's token window (five minutes by default) a retry answers with the original transaction and `replayed: true`, concurrent duplicates share one outcome, and changed facts are refused with 409. After the window, the same call is a new transaction, ordered after everything before it. Without a token, each submission is a new transaction.
+The instance mints a transaction ID for each submission and returns it only in the successful receipt, `{ txId, replayed, readToken }`. Errors do not expose it, because delivery may be unknown. Nothing retries automatically. To retry one logical request safely, provide the same optional `clientRequestToken` (a non-empty string of at most 256 UTF-8 bytes) and exact facts: within the graph's token window (five minutes by default) a retry answers with the original transaction and `replayed: true`, concurrent duplicates share one outcome, and changed facts are refused with 409. After the window, the same call is a new transaction, ordered after everything before it. Without a token, each submission is a new transaction.
 
 ## API and architecture limits
 
-`query` accepts the Worker-supported Datalog **source string** and validates it locally before sending it. Query objects/builders are not currently a public request format. `defineGraph({ id })` validates an ID and creates a local graph-scoped client handle; it does not register a graph or persist a schema. `getSchema()` is a read-only observation of active fields and root FactValue tags at one watermark, plus the caller's own writes; it is not schema enforcement or a completeness claim. `defineGraph` intentionally accepts no schema or constraint options.
+`query` accepts the supported Datalog **source string**. Query objects/builders are not currently a public request format. `getSchema()` is a read-only observation of active fields and root FactValue tags at one watermark, plus the caller's own writes; it is not schema enforcement or a completeness claim. A graph needs no registration or schema: its first write creates it.
 
-The Worker stores each graph in partitioned logs ([RFD0008](../../docs/rfds/RFD0008-fast-state-facts.md)). A write is one row in one of the graph's partitions: Durable Objects, 16 by default (a graph ID ending in `-p<n>` has `n`), picked by the write's client request token, or at random without one. Index shards move each closed 50 ms epoch of every partition into immutable segments in R2, and the watermark is the newest epoch all of them hold. Writes are ordered by their keys, (epoch, partition, offset) on a hybrid clock, not by one graph-wide sequence; a fact is active when its last write in that order asserts it. Retracting an inactive fact is stored and changes nothing. Graphs of the storage RFD0008 replaced were not carried over. Multiple graph IDs remain separate graphs.
+The instance stores each graph in partitioned logs ([RFD0008](../../docs/rfds/RFD0008-fast-state-facts.md)). A write is one row in one of the graph's partitions, picked by the write's client request token, or at random without one. Index shards move each closed 50 ms epoch of every partition into immutable segments in R2, and the watermark is the newest epoch all of them hold. Writes are ordered by their keys, (epoch, partition, offset) on a hybrid clock, not by one graph-wide sequence; a fact is active when its last write in that order asserts it. Retracting an inactive fact is stored and changes nothing. A transaction holds at most 1,000 facts and 1,000,000 bytes; a query returns at most 10,000 rows, reads at most 50,000 facts and answers within 10 seconds.
 
-The client accepts `headers` and an injectable `fetch` function in `createDatabase` configuration for application authentication, testing, or a Worker service-binding adapter. Protect the Worker endpoint at the application boundary; configuring a client header does not itself add authentication to the prototype Worker.
+## The HTTP client
+
+`createDatabase({ url, graphId })` speaks Poneglyph's graph routes over HTTP (`/v1/graphs/:id/transactions`, `query`, `schema`), with the same calls, read tokens and errors as a graph handle, and accepts `headers` and an injectable `fetch`. An instance serves those routes only over RPC in 0.1: the instance Worker runs this client in process. Authenticated HTTP access belongs to the control plane planned for 0.2 ([RFD0009](../../docs/rfds/RFD0009-self-hosted-instances.md)).
 
 ## Portable fact and query primitives
 
@@ -87,7 +134,7 @@ const query = parseDatalogQuery('app:task:status(Task, "open")');
 if (!query.ok) throw new Error(query.error.message);
 ```
 
-Parsers return typed `ParseResult` values rather than silently coercing malformed input. The package also exports fact/value/identifier types, the Datalog AST, `FactSource`, and the evaluator. Query syntax is a bounded subset; it is not general SQL or recursive Datalog.
+Parsers return typed `ParseResult` values rather than silently coercing malformed input. The package also exports fact/value/identifier types, the Datalog AST, `FactSource`, and the evaluator. Query syntax is a bounded subset; it is not general SQL or recursive Datalog. These entries run anywhere: only `@leostera/poneglyph/server` needs the Workers runtime, and only `@leostera/poneglyph/cloudflare` needs the `cf` CLI's config.
 
 ## Build and publish
 
@@ -102,7 +149,7 @@ npm pack --dry-run
 npm publish --access public
 ```
 
-Publishing requires an npm account authorized for the `@leostera` scope and a fresh version in `package.json`. Versions are MAJOR.minor: every release bumps one of them and the patch number stays 0 (`0.1.0`, `0.2.0`, …). Before 1.0 any minor release may break, so `^0.1.0` never upgrades across one.
+Publishing requires an npm account authorized for the `@leostera` scope and a fresh version in `package.json`. Versions are MAJOR.minor: every release bumps one of them and the patch number stays 0.
 
 ## License
 
