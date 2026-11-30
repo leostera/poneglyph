@@ -62,16 +62,31 @@ export function decodeToken(input: unknown, partitionCount: number): ParseResult
 /** After a write at `key`: the session has seen it, and its partition holds a write of the session above any watermark read. */
 export function afterWrite(token: ReadTokenState, key: Key): ReadTokenState {
   const partitions = token.partitions.includes(key.partition) ? token.partitions : [...token.partitions, key.partition].sort((x, y) => x - y);
-  return Object.freeze({ session: token.session, after: Math.max(token.after, key.ts), partitions: Object.freeze(partitions) });
+  return Object.freeze({ session: token.session, after: Math.max(token.after, key.ts), watermark: token.watermark, partitions: Object.freeze(partitions) });
 }
 
-/** After a read at `watermark`: the session has seen everything up to it, and keeps only the partitions still holding its writes above it. */
+/**
+ * After a read at `watermark`: the session has seen everything up to it, reads at it or later from
+ * now on, and keeps only the partitions still holding its writes above it. The watermark is the
+ * read's own. Below the token's, it is a graph that went back, as a deleted and recreated one does,
+ * and the token follows the graph.
+ */
 export function afterRead(token: ReadTokenState, watermark: number, stillAbove: readonly number[]): ReadTokenState {
   return Object.freeze({
     session: token.session,
     after: Math.max(token.after, lastTsOf(watermark)),
+    watermark,
     partitions: Object.freeze(token.partitions.filter((p) => stillAbove.includes(p))),
   });
+}
+
+/**
+ * After another session's write at `key` was replayed to this one, once the watermark had covered
+ * it: the session has seen the write and reads at `watermark` or later. The write's partition holds
+ * none of this session's writes, so the token does not name it.
+ */
+export function afterReplay(token: ReadTokenState, key: Key, watermark: number): ReadTokenState {
+  return Object.freeze({ session: token.session, after: Math.max(token.after, key.ts), watermark: Math.max(token.watermark, watermark), partitions: token.partitions });
 }
 
 /** FNV-1a, for routing a client request token to a partition and a field to an index bucket. */

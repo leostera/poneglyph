@@ -43,8 +43,10 @@ export type AppendInput = Readonly<{
   bytes: number;
 }>;
 
+/** `sameSession`: whether the session that made a replayed write is the caller's. */
 export type AppendResult =
-  | Readonly<{ kind: "stored" | "replayed"; txId: TransactionId; key: Key }>
+  | Readonly<{ kind: "stored"; txId: TransactionId; key: Key }>
+  | Readonly<{ kind: "replayed"; txId: TransactionId; key: Key; sameSession: boolean }>
   | Readonly<{ kind: "conflict" }>;
 
 /** `covered`: the highest epoch whose facts for the shard are all in `facts` (or were handed off before). */
@@ -53,7 +55,9 @@ export type Tail = Readonly<{ txs: StoredTx[]; floor: number }>;
 
 type StoredEntry = StoredTx & Readonly<{ tokenHash: string | null; payloadHash: string; bytes: number }>;
 type RowMeta = { seq: number; epochMax: number; createdAt: number; bytes: number; tokens: [hash: string, txId: TransactionId][] };
-type TokenRecord = Readonly<{ txId: TransactionId; key: Key; payloadHash: string }>;
+type TokenRecord = Readonly<{ txId: TransactionId; key: Key; payloadHash: string; session: string }>;
+/** A row's `tokens` column: one entry per write that came with a client request token. */
+type TokenEntry = readonly [hash: string, txId: TransactionId, ts: number, partition: number, offset: number, payloadHash: string, session: string];
 type Waiting = { input: AppendInput; resolve: (r: AppendResult) => void; reject: (e: unknown) => void };
 
 export type PartitionStats = Readonly<{
@@ -124,8 +128,8 @@ export class PartitionDO extends DurableObject<StorageEnv> {
     for (const row of this.sql.exec<{ seq: number; epoch_max: number; ts_max: number; offset_max: number; created_at: number; tokens: string; bytes: number }>(
       "SELECT seq, epoch_max, ts_max, offset_max, created_at, tokens, length(batch) AS bytes FROM log ORDER BY seq")) {
       // The partition wrote these rows itself, so their ids are its own TransactionIds.
-      const entries = JSON.parse(row.tokens) as [string, TransactionId, number, number, number, string][];
-      for (const [hash, txId, ts, partition, offset, payloadHash] of entries) this.tokens.set(hash, { txId, key: { ts, partition, offset }, payloadHash });
+      const entries = JSON.parse(row.tokens) as TokenEntry[];
+      for (const entry of entries) this.rememberToken(entry);
       this.rows.push({ seq: row.seq, epochMax: row.epoch_max, createdAt: row.created_at, bytes: row.bytes, tokens: entries.map((e) => [e[0], e[1]]) });
       this.lastTs = Math.max(this.lastTs, row.ts_max);
       this.nextOffset = Math.max(this.nextOffset, row.offset_max + 1);
@@ -197,13 +201,13 @@ export class PartitionDO extends DurableObject<StorageEnv> {
     }
     if (input.tokenHash !== null) {
       const prior = this.tokens.get(input.tokenHash);
-      if (prior) return this.replay(prior.payloadHash === input.payloadHash ? { kind: "replayed", txId: prior.txId, key: prior.key } : { kind: "conflict" });
+      if (prior) return this.replay(prior, input);
       const inFlight = this.inFlightTokens.get(input.tokenHash);
       if (inFlight) {
         const first = await inFlight;
         const record = this.tokens.get(input.tokenHash);
         if (first.kind === "conflict" || !record) return first;
-        return this.replay(record.payloadHash === input.payloadHash ? { kind: "replayed", txId: record.txId, key: record.key } : { kind: "conflict" });
+        return this.replay(record, input);
       }
     }
     const arrived = Date.now();
@@ -222,10 +226,18 @@ export class PartitionDO extends DurableObject<StorageEnv> {
     return result;
   }
 
-  private replay(result: AppendResult): AppendResult {
-    if (result.kind === "conflict") this.counters.conflicts++;
-    else this.counters.replays++;
-    return result;
+  /** The answer to a write whose client request token is already stored: the first write, or a conflict. */
+  private replay(record: TokenRecord, input: AppendInput): AppendResult {
+    if (record.payloadHash !== input.payloadHash) {
+      this.counters.conflicts++;
+      return { kind: "conflict" };
+    }
+    this.counters.replays++;
+    return { kind: "replayed", txId: record.txId, key: record.key, sameSession: record.session === input.session };
+  }
+
+  private rememberToken([hash, txId, ts, partition, offset, payloadHash, session]: TokenEntry): void {
+    this.tokens.set(hash, { txId, key: { ts, partition, offset }, payloadHash, session });
   }
 
   /** Commits what is pending as one batch, waits until it is durable, then takes what arrived meanwhile. */
@@ -259,7 +271,7 @@ export class PartitionDO extends DurableObject<StorageEnv> {
 
   private insertRow(group: StoredEntry[], now: number): void {
     const last = group[group.length - 1]!;
-    const tokens = group.filter((e) => e.tokenHash !== null).map((e) => [e.tokenHash!, e.txId, e.key.ts, e.key.partition, e.key.offset, e.payloadHash] as const);
+    const tokens = group.filter((e) => e.tokenHash !== null).map((e): TokenEntry => [e.tokenHash!, e.txId, e.key.ts, e.key.partition, e.key.offset, e.payloadHash, e.session]);
     const batch = group.map(({ txId, key, session, facts }) => ({ txId, key, session, facts }));
     const epochMax = epochOf(last.key.ts);
     const text = JSON.stringify(batch);
@@ -269,7 +281,7 @@ export class PartitionDO extends DurableObject<StorageEnv> {
     const seq = cursor.one().seq;
     this.rememberParsed(seq, batch);
     this.rows.push({ seq, epochMax, createdAt: now, bytes: text.length, tokens: tokens.map((t) => [t[0], t[1]]) });
-    for (const [hash, txId, ts, partition, offset, payloadHash] of tokens) this.tokens.set(hash, { txId, key: { ts, partition, offset }, payloadHash });
+    for (const entry of tokens) this.rememberToken(entry);
   }
 
   /**

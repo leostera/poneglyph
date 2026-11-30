@@ -62,6 +62,21 @@ describe("reads", () => {
     expect(snap.answer.watermark).toBeGreaterThanOrEqual(epochOf(receipt.key.ts));
   });
 
+  it("take no manifest older than the token's watermark, so the caller's indexed writes stay visible", async () => {
+    const graph = freshGraph();
+    const receipt = await write(graph, [fact("app:task:1", "open")]);
+    await waitForWatermark(graph, epochOf(receipt.key.ts));
+    await new Promise((resolve) => setTimeout(resolve, 600)); // the manifest cache
+    const read = await statusOf(graph, "app:task:1", { readToken: receipt.readToken });
+    expect(read.values).toEqual(["open"]);
+    const seen = decodeToken(read.answer.readToken, 4);
+    expect(seen.ok && seen.value.partitions).toEqual([]); // indexed: no partition is asked for it again
+    primeManifest(graph, null); // what another isolate may still hold: the manifest from before the write
+    const again = await statusOf(graph, "app:task:1", { readToken: read.answer.readToken });
+    expect(again.values).toEqual(["open"]);
+    expect(again.answer.watermark).toBeGreaterThanOrEqual(epochOf(receipt.key.ts));
+  });
+
   it("carry the session's writes from every partition it wrote to", async () => {
     const graph = freshGraph(8);
     let token: string | undefined;
@@ -117,6 +132,19 @@ describe("writes", () => {
     await expect(write(graph, [fact("app:task:1", "done")], { clientRequestToken: "req-1" })).rejects.toMatchObject({ status: 409 });
   });
 
+  it("answer a replay at once to the session that wrote, and to another once the watermark covers the write", async () => {
+    const graph = freshGraph();
+    const first = await write(graph, [fact("app:task:1", "open")], { clientRequestToken: "req-4" });
+    const same = await write(graph, [fact("app:task:1", "open")], { clientRequestToken: "req-4", readToken: first.readToken });
+    expect(same).toMatchObject({ txId: first.txId, replayed: true, readToken: first.readToken });
+    const other = await write(graph, [fact("app:task:1", "open")], { clientRequestToken: "req-4" });
+    expect(other).toMatchObject({ txId: first.txId, replayed: true });
+    const token = decodeToken(other.readToken, 4);
+    expect(token.ok && token.value.watermark).toBeGreaterThanOrEqual(epochOf(first.key.ts));
+    primeManifest(graph, null); // what another isolate may still hold: the manifest from before the write
+    expect((await statusOf(graph, "app:task:1", { readToken: other.readToken })).values).toEqual(["open"]);
+  });
+
   it("share one outcome between concurrent calls with the same token", async () => {
     const graph = freshGraph();
     const calls = await Promise.all(Array.from({ length: 5 }, () => write(graph, [fact("app:task:1", "open")], { clientRequestToken: "req-2" })));
@@ -134,7 +162,7 @@ describe("writes", () => {
   it("refuse more than 1,000 facts, and a read token whose clock is ahead of the graph", async () => {
     const graph = freshGraph();
     await expect(write(graph, Array.from({ length: 1_001 }, (_, i) => fact(`app:task:${i}`, "open")))).rejects.toBeInstanceOf(GraphError);
-    const forged = `rw1.${btoa(JSON.stringify({ s: "session-1234", a: 2 ** 52, p: [] })).replace(/=+$/, "")}`;
+    const forged = `rw1.${btoa(JSON.stringify({ s: "session-1234", a: 2 ** 52, w: 0, p: [] })).replace(/=+$/, "")}`;
     await expect(write(graph, [fact("app:task:1", "open")], { readToken: forged })).rejects.toMatchObject({ status: 400 });
   });
 });

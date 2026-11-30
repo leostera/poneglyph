@@ -21,6 +21,13 @@ import type { FactValue } from "../domain/fact-value.js";
 import { canonicalValue, compareFacts, fromWire, lastWrites, toWire, type IndexedFact } from "./facts.js";
 import { epochOf } from "./keys.js";
 
+declare global {
+  interface CacheStorage {
+    /** The Workers runtime's cache in the colo serving the request (https://developers.cloudflare.com/workers/runtime-apis/cache/). */
+    readonly default: Cache;
+  }
+}
+
 export const SEGMENT_FORMAT = 3;
 const FILTER_BITS_PER_KEY = 10;
 const FILTER_HASHES = 7;

@@ -2,9 +2,10 @@
 // back with every answer.
 //
 // A token names the caller's session, the highest key time it has seen (its own writes, and the
-// watermarks it read at), and the partitions that may hold its writes above the last watermark it
-// read. On the wire it is "rw1." and base64url JSON. A client that runs calls at once merges the
-// tokens they return: two tokens of one session merge into one that has seen what both saw.
+// watermarks it read at), the latest watermark it read at, and the partitions that may hold its
+// writes above that watermark. On the wire it is "rw1." and base64url JSON. A client that runs
+// calls at once merges the tokens they return: two tokens of one session merge into one that has
+// seen what both saw.
 
 import { isRecord, parsed, rejected, type ParseResult } from "./result.js";
 
@@ -15,7 +16,13 @@ export type ReadTokenState = Readonly<{
   session: string;
   /** The highest key time the session has seen. */
   after: number;
-  /** Partitions that may hold the session's writes above the last watermark it read, ascending. */
+  /**
+   * The latest watermark the session has read at. Its reads take no older manifest, though an
+   * isolate may hold one: so they never go back in time, and the session's writes in partitions
+   * the token no longer names stay visible.
+   */
+  watermark: number;
+  /** Partitions that may hold the session's writes above `watermark`, ascending. */
   partitions: readonly number[];
 }>;
 
@@ -42,11 +49,11 @@ export function newSession(): string {
 
 export function newReadToken(session: string = newSession()): ReadTokenState {
   if (!SESSION.test(session)) throw new RangeError("a read token session is 8 to 64 base64url characters");
-  return Object.freeze({ session, after: 0, partitions: Object.freeze([]) });
+  return Object.freeze({ session, after: 0, watermark: 0, partitions: Object.freeze([]) });
 }
 
 export function encodeReadToken(state: ReadTokenState): ReadToken {
-  return `${PREFIX}${base64url(JSON.stringify({ s: state.session, a: state.after, p: state.partitions }))}` as ReadToken;
+  return `${PREFIX}${base64url(JSON.stringify({ s: state.session, a: state.after, w: state.watermark, p: state.partitions }))}` as ReadToken;
 }
 
 /** A token's fields, as the caller sent them; the graph checks its partitions against its own count. */
@@ -62,19 +69,21 @@ export function parseReadToken(input: unknown, path = "readToken"): ParseResult<
     return rejected(path, "read token is not valid base64url JSON");
   }
   if (!isRecord(raw)) return rejected(path, "read token is not an object");
-  const { s, a, p } = raw;
+  const { s, a, w, p } = raw;
   if (typeof s !== "string" || !SESSION.test(s)) return rejected(path, "read token session is invalid");
   if (typeof a !== "number" || !Number.isSafeInteger(a) || a < 0) return rejected(path, "read token clock is invalid");
+  if (typeof w !== "number" || !Number.isSafeInteger(w) || w < 0) return rejected(path, "read token watermark is invalid");
   if (!Array.isArray(p) || !p.every((n) => Number.isSafeInteger(n) && n >= 0)) return rejected(path, "read token partitions are invalid");
-  return parsed(Object.freeze({ session: s, after: a, partitions: Object.freeze([...new Set(p as number[])].sort((x, y) => x - y)) }));
+  return parsed(Object.freeze({ session: s, after: a, watermark: w, partitions: Object.freeze([...new Set(p as number[])].sort((x, y) => x - y)) }));
 }
 
-/** What a session has seen, from two of its tokens: the later clock, and every partition either names. */
+/** What a session has seen, from two of its tokens: the later clock and watermark, and every partition either names. */
 export function mergeReadTokens(a: ReadTokenState, b: ReadTokenState): ReadTokenState {
   if (a.session !== b.session) throw new RangeError("read tokens of different sessions cannot be merged");
   return Object.freeze({
     session: a.session,
     after: Math.max(a.after, b.after),
+    watermark: Math.max(a.watermark, b.watermark),
     partitions: Object.freeze([...new Set([...a.partitions, ...b.partitions])].sort((x, y) => x - y)),
   });
 }

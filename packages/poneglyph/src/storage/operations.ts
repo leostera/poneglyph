@@ -20,7 +20,7 @@ import {
 } from "./constants.js";
 import { layoutOf, partitionStub, partitionsOf, rootStub, segmentStore, shardStub, type StorageEnv } from "./environment.js";
 import { canonicalValue, factsOf, type IndexedFact } from "./facts.js";
-import { afterRead, afterWrite, decodeToken, epochOf, hash32, wallEpoch, type Key } from "./keys.js";
+import { afterRead, afterReplay, afterWrite, decodeToken, epochOf, hash32, wallEpoch, type Key } from "./keys.js";
 import { readManifest, type Manifest } from "./manifest.js";
 import {
   emptyReadMetrics, readEavFacts, readHeader, schemaOf, segmentCacheStats, type SegmentSchema, type TagCounts, type ValueTag,
@@ -66,7 +66,25 @@ export async function transact(env: StorageEnv, graphInput: string, body: Transa
     graph, partition, facts, tokenHash, payloadHash, session: token.session, after: token.after, bytes,
   });
   if (result.kind === "conflict") throw new GraphError(409, "client request token was used with different facts");
+  if (result.kind === "replayed" && !result.sameSession) {
+    // Another session's write: the caller's reads find it in no tail of theirs, so it is answered
+    // once the watermark covers it. Until then the caller may retry with the same token and facts.
+    const manifest = await manifestAt(env, graph, epochOf(result.key.ts), "the write is stored but not yet indexed; retry with the same client request token and facts");
+    return { txId: result.txId, key: result.key, replayed: true, readToken: encodeReadToken(afterReplay(token, result.key, manifest?.watermark ?? 0)) };
+  }
   return { txId: result.txId, key: result.key, replayed: result.kind === "replayed", readToken: encodeReadToken(afterWrite(token, result.key)) };
+}
+
+/** The graph's manifest once its watermark has reached `epoch`, read again every 100 ms for up to SNAPSHOT_WAIT_MS. */
+async function manifestAt(env: StorageEnv, graph: string, epoch: number, timeout: string): Promise<Manifest | null> {
+  const t0 = Date.now();
+  let manifest = await readManifest(env, graph, false);
+  while ((manifest?.watermark ?? 0) < epoch) {
+    if (Date.now() - t0 > SNAPSHOT_WAIT_MS) throw new GraphError(503, timeout, true);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    manifest = await readManifest(env, graph, true);
+  }
+  return manifest;
 }
 
 export type ReadBody = Readonly<{ readToken?: unknown; consistency?: unknown }>;
@@ -101,6 +119,11 @@ type ReadTimings = { manifestMs: number; tailMs: number; tailTxs: number; restar
  * caller's writes above it, read from the partitions its token names. "snapshot" instead waits
  * until the watermark has passed the caller's writes. A partition that trimmed rows above the
  * watermark sends the read back for a newer manifest (rule trimmedTailsRestartReads).
+ *
+ * A manifest older than the token's watermark, which an isolate can hold for up to 500 ms after
+ * another served the caller a newer one, is read again: the token stopped naming the partitions
+ * whose writes that newer watermark covers. R2 is strongly consistent, so the read returns one at
+ * least as new, unless the graph went back, as a deleted and recreated one does.
  */
 async function readView(env: StorageEnv, graph: string, body: ReadBody, timings: ReadTimings): Promise<ReadView & { consistency: Consistency }> {
   const parsedConsistency = parseConsistency(body.consistency);
@@ -112,12 +135,9 @@ async function readView(env: StorageEnv, graph: string, body: ReadBody, timings:
   for (;;) {
     const t0 = Date.now();
     let manifest = await readManifest(env, graph, fresh);
-    if (consistency === "snapshot") {
-      while ((manifest?.watermark ?? 0) < needs && token.after > 0) {
-        if (Date.now() - t0 > SNAPSHOT_WAIT_MS) throw new GraphError(503, "the graph's watermark has not reached your writes yet", true);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        manifest = await readManifest(env, graph, true);
-      }
+    if ((manifest?.watermark ?? 0) < token.watermark) manifest = await readManifest(env, graph, true);
+    if (consistency === "snapshot" && token.after > 0 && (manifest?.watermark ?? 0) < needs) {
+      manifest = await manifestAt(env, graph, needs, "the graph's watermark has not reached your writes yet");
       timings.waitedMs += Date.now() - t0;
     }
     const watermark = manifest?.watermark ?? 0;
