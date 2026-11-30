@@ -38,6 +38,8 @@ At the user's request the site became a developer-facing browser playground (Rea
 
 ## MemoryBench MCP application (2026-10-22)
 
+**Removed (2026-11-30).** The owner dropped MemoryBench in the RFD0008 storage cutover: the site, its 2,040 service grants, and the splitting of grants across variables that only they needed were deleted, not ported. The links below point at files that remain in git history. The hosted site Worker and Access application named below were not deleted with the code.
+
 **Status: implementation contract, not deployed or measured.** The owner requested full LoCoMo and LongMemEval runs through a new `memorybench.poneglyph.dev` application, comparing deterministic conversation facts (A) with grounded LLM extraction plus those same raw facts (B). This extends the reusable MCP application boundary rather than introducing another database. On 2026-10-22 the owner explicitly chose to leave One Piece as it is and removed cost as an approval gate. Its load stopped with 3,144/3,155 acknowledged batches (1,560,719/1,566,181 facts); 11 unknown transactions remain unresolved. Do not modify/reconcile those transactions as part of this benchmark or describe that graph as complete.
 
 ### Pinned workload and isolation

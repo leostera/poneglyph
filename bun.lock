@@ -98,23 +98,7 @@
         "vite": "8.3.4",
       },
     },
-    "packages/poneglyph-mcp": {
-      "name": "@leostera/poneglyph-mcp",
-      "version": "0.1.0",
-      "dependencies": {
-        "@leostera/poneglyph": "workspace:*",
-        "@modelcontextprotocol/server": "2.3.1",
-        "agents": "0.28.1",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@modelcontextprotocol/client": "2.3.1",
-        "@types/node": "25.6.0",
-        "tsx": "4.23.15",
-        "typescript": "5.9.3",
-      },
-    },
-    "packages/poneglyph-partitioned": {
+    "packages/poneglyph-bench": {
       "name": "@leostera/poneglyph-partitioned",
       "version": "0.0.0",
       "dependencies": {
@@ -129,6 +113,22 @@
         "typescript": "5.9.3",
         "vite": "8.3.4",
         "vitest": "4.1.7",
+      },
+    },
+    "packages/poneglyph-mcp": {
+      "name": "@leostera/poneglyph-mcp",
+      "version": "0.1.0",
+      "dependencies": {
+        "@leostera/poneglyph": "workspace:*",
+        "@modelcontextprotocol/server": "2.3.1",
+        "agents": "0.28.1",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@modelcontextprotocol/client": "2.3.1",
+        "@types/node": "25.6.0",
+        "tsx": "4.23.15",
+        "typescript": "5.9.3",
       },
     },
     "packages/poneglyph-worker": {
@@ -159,25 +159,6 @@
         "saxes": "6.0.0",
         "tsx": "4.23.15",
         "typescript": "5.9.3",
-      },
-    },
-    "sites/memorybench.poneglyph.dev": {
-      "name": "@poneglyph/site-memorybench",
-      "dependencies": {
-        "@leostera/poneglyph": "workspace:*",
-        "@leostera/poneglyph-mcp": "workspace:*",
-        "@leostera/poneglyph-worker": "workspace:*",
-      },
-      "devDependencies": {
-        "@cloudflare/vite-plugin": "2.0.0-beta.sha-91c870c02",
-        "@modelcontextprotocol/client": "2.3.1",
-        "@types/node": "25.6.0",
-        "cf": "1.0.0-beta.14",
-        "esbuild": "0.28.2",
-        "miniflare": "5.20261006.1-alpha",
-        "tsx": "4.23.15",
-        "typescript": "5.9.3",
-        "vite": "8.3.4",
       },
     },
     "sites/onepiece.poneglyph.dev": {
@@ -481,7 +462,7 @@
 
     "@leostera/poneglyph-mcp": ["@leostera/poneglyph-mcp@workspace:packages/poneglyph-mcp"],
 
-    "@leostera/poneglyph-partitioned": ["@leostera/poneglyph-partitioned@workspace:packages/poneglyph-partitioned"],
+    "@leostera/poneglyph-partitioned": ["@leostera/poneglyph-partitioned@workspace:packages/poneglyph-bench"],
 
     "@leostera/poneglyph-worker": ["@leostera/poneglyph-worker@workspace:packages/poneglyph-worker"],
 
@@ -518,8 +499,6 @@
     "@poneglyph/example-deployed-todo-smoke": ["@poneglyph/example-deployed-todo-smoke@workspace:examples/deployed-todo-smoke"],
 
     "@poneglyph/example-onepiece-load": ["@poneglyph/example-onepiece-load@workspace:examples/onepiece-load"],
-
-    "@poneglyph/site-memorybench": ["@poneglyph/site-memorybench@workspace:sites/memorybench.poneglyph.dev"],
 
     "@poneglyph/site-playground": ["@poneglyph/site-playground@workspace:sites/onepiece.poneglyph.dev"],
 

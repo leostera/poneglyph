@@ -8,7 +8,7 @@ import type { InferEnv } from "cf/config";
 import type { serviceWorker } from "../cloudflare.config.ts";
 import type { StorageEnv } from "../../poneglyph/src/storage/environment.js";
 import { handleGraphRequest, jsonResponse } from "../../poneglyph/src/storage/http.js";
-import { authorizeGraph, GraphAuthorizationError, parseGraphRequest, parseIdentity, authorizerFromBindings } from "./authorization.js";
+import { authorizeGraph, GraphAuthorizationError, parseGraphRequest, parseIdentity, staticAuthorizer } from "./authorization.js";
 
 export { PartitionDO } from "../../poneglyph/src/storage/partition.js";
 export { IndexShardDO } from "../../poneglyph/src/storage/shard.js";
@@ -107,15 +107,14 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
     const { graphId, query, ...options } = parseOptions(input, ["graphId", "query", "readToken", "consistency"], "queries");
     if (typeof query !== "string") throw new PoneglyphInputError("query requires a graphId and Datalog string");
     const request = parseGraphRequest({ graphId });
-    await authorizeGraph(authorizerFromBindings(this.env), identity, request);
+    await authorizeGraph(staticAuthorizer(this.env.GRAPH_GRANTS), identity, request);
     return runGraphOperation(async () => plainResult(await bindGraph(this.env, request.graphId).query(query, readOptions(options))));
   }
 
   async getGraph(input: { graphId: string }): Promise<ReadGraph> {
     const identity = parseIdentity(this.ctx.props);
     const request = parseGraphRequest(input);
-    const authorizer = authorizerFromBindings(this.env);
-    const permissions = await authorizeGraph(authorizer, identity, request);
+    const permissions = await authorizeGraph(staticAuthorizer(this.env.GRAPH_GRANTS), identity, request);
     // Acquiring a capability creates no durable objects or graph data.
     const graph = bindGraph(this.env, request.graphId);
     return permissions.includes("write") ? new ReadWriteGraph(graph) : new ReadGraph(graph);
