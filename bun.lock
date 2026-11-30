@@ -115,11 +115,8 @@
     "packages/write-path-bench": {
       "name": "@poneglyph/write-path-bench",
       "dependencies": {
-        "@cloudflare/workers-types": "5.20261011.1",
         "@leostera/poneglyph": "workspace:*",
         "@types/node": "25.6.0",
-        "esbuild": "0.28.2",
-        "miniflare": "5.20261006.1-alpha",
         "saxes": "6.0.0",
         "tsx": "4.23.15",
         "typescript": "5.9.3",

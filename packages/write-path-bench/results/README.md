@@ -1,5 +1,7 @@
 # Final write-path results
 
+These reports measured the storage [RFD0008](../../../docs/rfds/RFD0008-fast-state-facts.md) replaced. The harness that produced them was deleted in the cutover; read it at the revisions the reports record.
+
 Measurement tables, audit scope, retention rules, and interpretation are reflected in [RFD0005](../../../docs/rfds/RFD0005-write-path-experiment.md#final-evidence-retention-and-interpretation). This README also indexes the final JSON files.
 
 ## Pre-fix Version A: 100k concurrent matrix

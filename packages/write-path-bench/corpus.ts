@@ -6,7 +6,9 @@ import { once } from "node:events";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FactInput } from "@leostera/poneglyph";
-import { ROOT } from "./build.js";
+
+/** This package's directory: the prepared corpus goes in its `.data/`. */
+export const ROOT = fileURLToPath(new URL(".", import.meta.url));
 
 export function entityForTitle(title: string): string {
   // Exact title bytes preserve identity; lossy lowercase/slugs merged unrelated pages.
