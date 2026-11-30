@@ -22,11 +22,10 @@ const IDLE_STOP_MS = 600_000; // stop scheduling itself; partitions start it aga
 const FACTS_PER_FLUSH = 120_000;
 // What one partition parses for one handoff, whatever the split says.
 const MAX_FACTS_PER_HANDOFF = 30_000;
-// Size-tiered compaction: tier 0 holds segments under TIER_BASE facts, each tier TIER_FANOUT times
-// the last. TIER_FANOUT segments of a tier in a row merge into one of the next, so a bucket keeps
-// fewer than TIER_FANOUT segments a tier, and a lookup reads a few segments, not one per flush.
-const TIER_FANOUT = 4;
-const TIER_BASE = 2_000;
+// Compaction by size ratio: a run of segments merges while each older one holds fewer than RATIO
+// times the facts of the newer ones it joins. Sizes then grow geometrically from newest to oldest,
+// so a bucket keeps about log2 of its facts in segments, whatever sizes its flushes happened to have.
+const RATIO = 2;
 const MAX_MERGED = 100_000; // facts in one merge: what a shard holds in memory to write it
 const RETIRE_AFTER_MS = 60_000; // readers holding an older manifest may still read retired segments
 
@@ -224,29 +223,22 @@ export class IndexShardDO extends DurableObject<Env> {
   }
 }
 
-export function tierOf(facts: number): number {
-  let tier = 0;
-  for (let cap = TIER_BASE; facts >= cap; cap *= TIER_FANOUT) tier++;
-  return tier;
-}
-
 /**
- * The run to merge in a bucket, if there is one: the newest TIER_FANOUT or more consecutive
- * segments of one tier, none holding a write above the graph's watermark. Merging above it would
- * drop writes a reader at an older watermark still needs.
+ * The run to merge in a bucket, if there is one: the newest run of two or more consecutive
+ * segments where each older one holds fewer than RATIO times the facts of the newer ones, none
+ * holding a write above the graph's watermark, within MAX_MERGED. Merging above the watermark
+ * would drop writes a reader at an older watermark still needs.
  */
 export function compactionRun(refs: readonly SegmentRef[], graphWatermark: number): { start: number; end: number } | null {
   let end = refs.length;
   while (end > 0 && refs[end - 1]!.maxEpoch > graphWatermark) end--;
-  for (let i = end; i > 0;) {
-    const tier = tierOf(refs[i - 1]!.facts);
-    let start = i, total = 0;
-    while (start > 0 && tierOf(refs[start - 1]!.facts) === tier && total + refs[start - 1]!.facts <= MAX_MERGED) {
+  for (let i = end; i >= 2; i--) {
+    let start = i - 1, total = refs[i - 1]!.facts;
+    while (start > 0 && refs[start - 1]!.facts < RATIO * total && total + refs[start - 1]!.facts <= MAX_MERGED) {
       total += refs[start - 1]!.facts;
       start--;
     }
-    if (i - start >= TIER_FANOUT) return { start, end: i };
-    i = start < i ? start : i - 1;
+    if (i - start >= 2) return { start, end: i };
   }
   return null;
 }

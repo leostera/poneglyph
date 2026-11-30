@@ -11,7 +11,7 @@ import { MAX_QUERY_TUPLES } from "../../poneglyph/src/storage/constants.js";
 import { bucketOf, compareFacts, lastWrites, tupleKey, type IndexedFact } from "./facts.ts";
 import { epochOf, lastTsOf } from "./keys.ts";
 import {
-  aveEntriesOf, aveEntry, avePrefix, blocksFor, eavFact, eavPrefix, entriesUnder, readBlock, readHeader,
+  aveEntriesOf, aveEntry, avePrefix, blocksFor, eavFact, eavPrefix, entriesUnder, readBlock, readHeader, segmentMayHold,
   type AveEntry, type ReadMetrics, type Section, type SegmentRef, type SegmentStore,
 } from "./segment.ts";
 
@@ -23,7 +23,8 @@ export class TupleBudgetExceeded extends Error {
   }
 }
 
-export type SourceMetrics = ReadMetrics & { scans: number; tuplesRead: number; segmentsTouched: number };
+/** `segmentsSkipped`: segments a point lookup did not read because their filter ruled its key out. */
+export type SourceMetrics = ReadMetrics & { scans: number; tuplesRead: number; segmentsTouched: number; segmentsSkipped?: number };
 
 export class SegmentFactSource implements FactSource {
   private readonly maxTs: number;
@@ -45,23 +46,27 @@ export class SegmentFactSource implements FactSource {
     if (lookup.entity !== undefined) {
       if (lookup.entity.type !== "string") return;
       const entity = lookup.entity.value;
-      yield* this.fromEav(await this.read("eav", field, eavPrefix(field, entity), signal, (f) => f.entity === entity), lookup);
+      yield* this.fromEav(await this.read("eav", field, eavPrefix(field, entity), signal, (f) => f.entity === entity, true), lookup);
     } else if (lookup.value !== undefined) {
       const dv = lookup.value;
-      const entries = (await this.read("ave", field, avePrefix(field, dv), signal)).map(aveEntry).filter((e) => e.fact.field === field && sameDatalogValue(e.dv, dv));
+      const entries = (await this.read("ave", field, avePrefix(field, dv), signal, undefined, true)).map(aveEntry).filter((e) => e.fact.field === field && sameDatalogValue(e.dv, dv));
       const tail = this.tail.filter((f) => f.field === field).flatMap(aveEntriesOf).filter((e) => sameDatalogValue(e.dv, dv));
       yield* this.fromAve([...entries.filter((e) => e.fact.ts <= this.maxTs), ...tail]);
     } else {
-      yield* this.fromEav(await this.read("eav", field, eavPrefix(field), signal, () => true), lookup);
+      yield* this.fromEav(await this.read("eav", field, eavPrefix(field), signal, () => true, false), lookup);
     }
   }
 
-  private async read(section: "eav", field: string, prefix: string, signal: AbortSignal | undefined, keep: (f: IndexedFact) => boolean): Promise<IndexedFact[]>;
-  private async read(section: "ave", field: string, prefix: string, signal: AbortSignal | undefined): Promise<unknown[]>;
-  private async read(section: Section, field: string, prefix: string, signal: AbortSignal | undefined, keep?: (f: IndexedFact) => boolean): Promise<unknown[]> {
+  private async read(section: "eav", field: string, prefix: string, signal: AbortSignal | undefined, keep: (f: IndexedFact) => boolean, point: boolean): Promise<IndexedFact[]>;
+  private async read(section: "ave", field: string, prefix: string, signal: AbortSignal | undefined, keep: undefined, point: boolean): Promise<unknown[]>;
+  private async read(section: Section, field: string, prefix: string, signal: AbortSignal | undefined, keep: ((f: IndexedFact) => boolean) | undefined, point: boolean): Promise<unknown[]> {
     const refs = (this.segments[String(bucketOf(field, BUCKETS))] ?? []).filter((r) => r.minEpoch <= epochOf(this.maxTs));
     const blocks = await Promise.all(refs.map(async (ref) => {
       const header = await readHeader(this.store, ref, this.metrics);
+      if (point && !segmentMayHold(header, section, prefix)) {
+        this.metrics.segmentsSkipped = (this.metrics.segmentsSkipped ?? 0) + 1;
+        return [];
+      }
       const wanted = blocksFor(header[section], prefix);
       if (wanted.length > 0) this.metrics.segmentsTouched++;
       return Promise.all(wanted.map(async (b) => entriesUnder(section, await readBlock(this.store, ref, section, b, this.metrics), prefix)));

@@ -9,22 +9,33 @@
 // Layout: 10 ASCII digits (the header's length in bytes), the header JSON, then the blocks. Block
 // offsets count from the end of the header. Segments are never rewritten, so any isolate may
 // cache headers and blocks for as long as it likes.
+//
+// Format 2 adds a Bloom filter per order to the header, over the prefixes point lookups ask for
+// ((field, entity) and (field, value)): a lookup skips a segment whose filter says it cannot hold
+// its key, so it reads the few segments that do, not one block in every segment of the bucket.
 
 import { factValueToDatalogValues, type DatalogValue } from "../../poneglyph/src/datalog/value.js";
 import { canonicalValue, compareFacts, fromWire, toWire, type IndexedFact } from "./facts.ts";
 import { epochOf } from "./keys.ts";
 
-export const SEGMENT_FORMAT = 1;
+export const SEGMENT_FORMAT = 2;
+const FILTER_BITS_PER_KEY = 10;
+const FILTER_HASHES = 7;
 const BLOCK_ENTRIES = 256;
 const BOUND_CHARS = 120;
 const SEP = "\u0000";
 const LENGTH_DIGITS = 10;
 
 export type BlockRef = Readonly<{ lo: string; hi: string; offset: number; length: number; entries: number }>;
+/** A Bloom filter: `bits` bits, `hashes` probes a key, no false negatives. */
+export type Filter = Readonly<{ bits: number; hashes: number; data: Uint8Array }>;
 export type SegmentHeader = Readonly<{
-  format: typeof SEGMENT_FORMAT; watermark: number; minEpoch: number; maxEpoch: number; facts: number;
+  format: 1 | 2; watermark: number; minEpoch: number; maxEpoch: number; facts: number;
   eav: readonly BlockRef[]; ave: readonly BlockRef[];
+  /** Format 2 only; a format 1 segment may hold any key. */
+  filters?: Readonly<{ eav: Filter; ave: Filter }>;
 }>;
+type StoredFilter = Readonly<{ bits: number; hashes: number; data: string }>;
 /** What a manifest says about a segment: enough to read its header in one ranged GET. */
 export type SegmentRef = Readonly<{ name: string; facts: number; bytes: number; headerBytes: number; minEpoch: number; maxEpoch: number }>;
 
@@ -124,6 +135,59 @@ function aveLead(entry: unknown): string {
   return `${w[6] as string}${SEP}${integer === 1 ? "i" : "s"}:${value}${SEP}`;
 }
 
+function hashPair(key: string): [number, number] {
+  let a = 0x811c9dc5, b = 0x9747b28c;
+  for (let i = 0; i < key.length; i++) {
+    const c = key.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193);
+    b = Math.imul(b ^ c, 0x5bd1e995);
+    b ^= b >>> 15;
+  }
+  return [a >>> 0, (b >>> 0) | 1];
+}
+
+function buildFilter(keys: ReadonlySet<string>): Filter {
+  const bits = Math.max(64, Math.ceil(keys.size * FILTER_BITS_PER_KEY));
+  const data = new Uint8Array(Math.ceil(bits / 8));
+  for (const key of keys) {
+    const [h1, h2] = hashPair(key);
+    for (let i = 0; i < FILTER_HASHES; i++) {
+      const bit = ((h1 + Math.imul(i, h2)) >>> 0) % bits;
+      data[bit >>> 3]! |= 1 << (bit & 7);
+    }
+  }
+  return { bits, hashes: FILTER_HASHES, data };
+}
+
+export function filterMayHold(filter: Filter, key: string): boolean {
+  const [h1, h2] = hashPair(key);
+  for (let i = 0; i < filter.hashes; i++) {
+    const bit = ((h1 + Math.imul(i, h2)) >>> 0) % filter.bits;
+    if ((filter.data[bit >>> 3]! & (1 << (bit & 7))) === 0) return false;
+  }
+  return true;
+}
+
+/** Whether a segment may hold keys under a point prefix ((field, entity) or (field, value)). */
+export function segmentMayHold(header: SegmentHeader, section: Section, prefix: string): boolean {
+  return header.filters === undefined || filterMayHold(header.filters[section], prefix);
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+function fromBase64(text: string): Uint8Array {
+  const raw = atob(text);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+const storedFilter = (f: Filter): StoredFilter => ({ bits: f.bits, hashes: f.hashes, data: toBase64(f.data) });
+
 export function encodeSegment(facts: readonly IndexedFact[], watermark: number): Readonly<{ bytes: Uint8Array; ref: Omit<SegmentRef, "name"> }> {
   const encoder = new TextEncoder();
   const eav = facts.map((f) => ({ key: eavKey(f), f })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : compareFacts(a.f, b.f)));
@@ -143,9 +207,17 @@ export function encodeSegment(facts: readonly IndexedFact[], watermark: number):
   };
   const eavBlocks = blocks(eav, (row) => toWire(row.f));
   const aveBlocks = blocks(ave, (row) => [row.e.dv.type === "integer" ? 1 : 0, row.e.dv.value, row.e.count, toWire(row.e.fact)]);
-  const epochs = facts.map((f) => epochOf(f.ts));
-  const header: SegmentHeader = {
-    format: SEGMENT_FORMAT, watermark, minEpoch: Math.min(...epochs), maxEpoch: Math.max(...epochs), facts: facts.length, eav: eavBlocks, ave: aveBlocks,
+  let minEpoch = Infinity, maxEpoch = -Infinity;
+  for (const f of facts) {
+    const e = epochOf(f.ts);
+    if (e < minEpoch) minEpoch = e;
+    if (e > maxEpoch) maxEpoch = e;
+  }
+  const eavKeys = new Set(facts.map((f) => eavPrefix(f.field, f.entity)));
+  const aveKeys = new Set(ave.map((row) => avePrefix(row.e.fact.field, row.e.dv)));
+  const header = {
+    format: SEGMENT_FORMAT, watermark, minEpoch, maxEpoch, facts: facts.length, eav: eavBlocks, ave: aveBlocks,
+    filters: { eav: storedFilter(buildFilter(eavKeys)), ave: storedFilter(buildFilter(aveKeys)) },
   };
   const headerBytes = encoder.encode(JSON.stringify(header));
   const length = encoder.encode(String(headerBytes.byteLength).padStart(LENGTH_DIGITS, "0"));
@@ -216,9 +288,16 @@ export async function readHeader(store: SegmentStore, ref: SegmentRef, metrics: 
 }
 
 function parseHeader(input: unknown): SegmentHeader {
-  const h = input as SegmentHeader;
-  if (typeof h !== "object" || h === null || h.format !== SEGMENT_FORMAT || !Array.isArray(h.eav) || !Array.isArray(h.ave)) throw new Error("segment header is invalid");
-  return h;
+  const h = input as Omit<SegmentHeader, "filters"> & { filters?: { eav: StoredFilter; ave: StoredFilter } };
+  if (typeof h !== "object" || h === null || (h.format !== 1 && h.format !== 2) || !Array.isArray(h.eav) || !Array.isArray(h.ave)) throw new Error("segment header is invalid");
+  if (h.format === 1) return { ...h, filters: undefined };
+  const filter = (f: StoredFilter | undefined): Filter => {
+    if (!f || !Number.isSafeInteger(f.bits) || f.bits < 8 || !Number.isSafeInteger(f.hashes) || f.hashes < 1 || typeof f.data !== "string") throw new Error("segment filter is invalid");
+    const data = fromBase64(f.data);
+    if (data.length * 8 < f.bits) throw new Error("segment filter is short");
+    return { bits: f.bits, hashes: f.hashes, data };
+  };
+  return { ...h, filters: { eav: filter(h.filters?.eav), ave: filter(h.filters?.ave) } };
 }
 
 /** The entries of one block, as stored: WireFact for EAV, [integer?, value, count, WireFact] for AVE. */
