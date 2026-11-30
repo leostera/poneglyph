@@ -81,8 +81,13 @@ const SUITES: Record<string, { ramp: boolean; points: Point[] }> = {
       { graph: corpusGraph ?? "", queryPool: poolName ?? "", rate: 2_000, readRate: 2_000 },
     ],
   },
+  // Past the onepiece ladder, until something breaks: 25 queries a second a driver, so 32,000 is 1,280 drivers.
+  "onepiece-max": {
+    ramp: true,
+    points: [16_000, 32_000, 48_000].map((readRate) => ({ graph: corpusGraph ?? "", queryPool: poolName ?? "", rate: 0, readRate })),
+  },
 };
-if (args[0] === "onepiece" && (corpusGraph === null || poolName === null)) throw new Error("onepiece needs --graph <id> and --pool <name>");
+if (args[0]?.startsWith("onepiece") && (corpusGraph === null || poolName === null)) throw new Error(`${args[0]} needs --graph <id> and --pool <name>`);
 
 const chosen = SUITES[suite];
 if (!chosen) throw new Error(`unknown suite ${suite}; one of ${Object.keys(SUITES).join(", ")}`);
