@@ -151,6 +151,22 @@ describe("the index", () => {
     expect(answer.rows).toHaveLength(200);
   });
 
+  it("keeps moving the graph's watermark while writes keep coming", { timeout: 30_000 }, async () => {
+    // The root once stopped publishing under load while every shard kept reporting.
+    const graph = freshGraph(4).replace(/-p4$/, "-p4-s3");
+    const until = Date.now() + 8_000;
+    const stale: number[] = [];
+    let n = 0;
+    while (Date.now() < until) {
+      await Promise.all(Array.from({ length: 10 }, () => write(graph, [fact(`app:task:${n++}`, "open")])));
+      const s = await status(testEnv, graph);
+      if (s.root.watermark > 0) stale.push(s.root.stalenessMs);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(stale.length).toBeGreaterThan(10);
+    expect(Math.max(...stale.slice(-5))).toBeLessThan(3_500);
+  });
+
   it("keeps a partition's closed epochs closed across a restart", async () => {
     const graph = freshGraph(1);
     const first = await write(graph, [fact("app:task:1", "open")]);

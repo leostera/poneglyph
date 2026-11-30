@@ -130,7 +130,7 @@ export type SecondStats = {
 export type KindStats = { n: number; errors: Record<string, number>; rows: number; r2Gets: number; blocksRead: number; cacheHits: number; tuplesRead: number; scans: number; latency: HistogramData };
 
 export type DriverResult = Readonly<{
-  driver: number; colo: string | null; seconds: SecondStats[]; kinds: Record<string, KindStats>;
+  driver: number; colo: string | null; isolate: string; seconds: SecondStats[]; kinds: Record<string, KindStats>;
   errorSamples: string[]; acked: number; ackedFacts: number; unknown: number; maxAckedTs: number;
 }>;
 
@@ -159,6 +159,9 @@ export function queryFor(kind: QueryKind, random: () => number, config: Pick<Poi
     case "scan": return `'${field()}'(E, X)`;
   }
 }
+
+/** Durable Objects in one isolate share its thread: drivers report this to show how they were packed. */
+const ISOLATE = crypto.randomUUID().slice(0, 8);
 
 export class LoadDriverDO extends DurableObject<BenchEnv> {
   async run(input: DriverInput): Promise<DriverResult> {
@@ -312,7 +315,7 @@ export class LoadDriverDO extends DurableObject<BenchEnv> {
       s.query = queryHist[i]!.toData();
     });
     const kindsOut = Object.fromEntries([...kinds].map(([k, { hist, ...rest }]) => [k, { ...rest, latency: hist.toData() }]));
-    return { driver: input.driver, colo, seconds, kinds: kindsOut, errorSamples, acked, ackedFacts, unknown, maxAckedTs };
+    return { driver: input.driver, colo, isolate: ISOLATE, seconds, kinds: kindsOut, errorSamples, acked, ackedFacts, unknown, maxAckedTs };
   }
 }
 
@@ -418,11 +421,14 @@ async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progres
     bench: { versionId: env.VERSION.id, commit: env.GIT_COMMIT, locationHint: env.LOCATION_HINT },
     api: await at("api version", api.version()),
     colos: countBy(results.map((r) => r.colo ?? "unknown")),
+    // How many drivers, and partitions, shared an isolate (and so a thread): the most, and how many isolates.
+    packing: { drivers: packing(results.map((r) => r.isolate)), partitions: packing(partitions.map((p) => p.isolate)) },
     summary, verification,
     storage: {
       commits, txs, callsPerCommit: commits === 0 ? null : txs / commits,
       maxBatch: Math.max(0, ...partitions.map((p) => p.maxBatch)),
       restarts: partitions.reduce((n, p) => n + Math.max(0, p.boots - 1), 0),
+      root: root.ok ? { counters: root.value.counters, manifests: root.value.manifests, errors: root.value.errors } : null,
       shards: status.ok ? status.value.shards.map(({ flushes: _f, ...s }) => s) : [],
       partitions: partitions.map(({ partition, commits, txs, maxBatch, rows, tokens, boots }) => ({ partition, commits, txs, maxBatch, rows, tokens, boots })),
     },
@@ -506,6 +512,11 @@ async function at<T>(stage: string, promise: Promise<T>): Promise<T> {
   } catch (error) {
     throw new Error(`${stage}: ${String(error)}`);
   }
+}
+
+function packing(isolates: readonly string[]) {
+  const counts = Object.values(countBy(isolates));
+  return { isolates: counts.length, most: Math.max(0, ...counts) };
 }
 
 function countBy(values: readonly string[]): Record<string, number> {

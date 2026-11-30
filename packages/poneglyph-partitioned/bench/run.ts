@@ -1,6 +1,6 @@
 // Runs load points on the deployed prototype and saves every point as it finishes.
 //
-//   bun bench/run.ts <suite> [--warmup 10] [--duration 30] [--name label]
+//   bun bench/run.ts <suite> [--warmup 10] [--duration 30] [--from 0] [--name label]
 //
 // Suites:
 //   smoke      1 partition at 50 calls/s for 5 s: the harness and the target work
@@ -27,6 +27,8 @@ const flag = (name: string, fallback: number): number => {
 };
 const warmupS = flag("warmup", 10);
 const durationS = flag("duration", 30);
+/** Skips the suite's first points (not for suites whose later points read an earlier point's graph). */
+const from = flag("from", 0);
 const label = (() => {
   const i = args.indexOf("--name");
   return i === -1 ? "" : `-${args[i + 1]}`;
@@ -76,6 +78,7 @@ save(file, record);
 
 const graphs: string[] = [];
 for (const [i, point] of chosen.points.entries()) {
+  if (i < from) continue;
   const config: Record<string, unknown> = { warmupS, durationS, ...point, point: `${run.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 24)}-${i}`.replace(/^-+/, "") };
   if (typeof config.graph === "string" && config.graph.startsWith("@")) config.graph = graphs[Number(config.graph.slice(1))];
   console.log(`\n▶ point ${i + 1}/${chosen.points.length} ${JSON.stringify(point)}`);

@@ -16,7 +16,8 @@ import { BUCKETS } from "./source.ts";
 
 const FLUSH_MS = 1_000;
 const IDLE_STOP_MS = 600_000; // stop scheduling itself; partitions start it again on their next write
-const TXS_PER_FLUSH = 60_000; // bounds the shard's memory; split across partitions
+// Bounds the transactions a flush scans; a shard keeps only its buckets' facts, about 1/shards of them.
+const TXS_PER_FLUSH = 60_000;
 const COMPACT_AT = 8; // small segments in a row
 const SMALL_SEGMENT = 2_000; // facts
 const MAX_MERGED = 40_000; // facts in one compaction
@@ -101,7 +102,7 @@ export class IndexShardDO extends DurableObject<Env> {
     if (meta === null) return false;
     const t0 = Date.now();
     const parts = Array.from({ length: meta.partitions }, (_, p) => p);
-    const maxTxs = Math.max(100, Math.floor(TXS_PER_FLUSH / meta.partitions));
+    const maxTxs = Math.max(500, Math.floor((TXS_PER_FLUSH * meta.shards) / meta.partitions));
     const handoffs = await Promise.all(parts.map((p) =>
       partitionStub(this.env, meta.graph, p).handoff({ partition: p, from: meta.watermark, maxTxs, shard: meta.shard, shards: meta.shards })));
     const t1 = Date.now();

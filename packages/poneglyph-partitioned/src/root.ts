@@ -28,6 +28,8 @@ export type RootStatus = Readonly<{
   indexed: Readonly<{ facts: number }>;
   manifests: number;
   lastManifestAt: number;
+  /** How the root spends its time: reports taken, manifests written and how long, partition notification rounds. */
+  counters: Readonly<{ reports: number; alarms: number; lastAlarmMs: number; maxAlarmMs: number; notifyRounds: number; lastNotifyMs: number; skippedNotifies: number }>;
   errors: readonly string[];
 }>;
 
@@ -41,6 +43,10 @@ export class GraphRootDO extends DurableObject<Env> {
   private notified = 0;
   private manifests = 0;
   private lastManifestAt = 0;
+  /** Whether an alarm is set. Kept here, not read from storage: during an alarm, storage may still report the running one. */
+  private scheduled = false;
+  private notifying = false;
+  private readonly counters = { reports: 0, alarms: 0, lastAlarmMs: 0, maxAlarmMs: 0, notifyRounds: 0, lastNotifyMs: 0, skippedNotifies: 0 };
   private readonly errors: string[] = [];
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -71,7 +77,11 @@ export class GraphRootDO extends DurableObject<Env> {
     this.shards.set(input.shard, { watermark: input.watermark, facts: input.facts, buckets: input.buckets });
     this.sql.exec("INSERT INTO shards (shard, watermark, facts, buckets) VALUES (?, ?, ?, ?) ON CONFLICT (shard) DO UPDATE SET watermark = excluded.watermark, facts = excluded.facts, buckets = excluded.buckets",
       input.shard, input.watermark, input.facts, JSON.stringify(input.buckets));
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Math.max(Date.now(), this.lastManifestAt + MANIFEST_GAP_MS));
+    this.counters.reports++;
+    if (!this.scheduled) {
+      this.scheduled = true;
+      await this.ctx.storage.setAlarm(Math.max(Date.now(), this.lastManifestAt + MANIFEST_GAP_MS));
+    }
     return { watermark: this.graphWatermark() };
   }
 
@@ -82,8 +92,15 @@ export class GraphRootDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    // Reports from here on schedule the next manifest; this one writes what has been reported so far.
+    this.scheduled = false;
     const layout = this.layout;
     if (layout === null) return;
+    const started = Date.now();
+    this.counters.alarms++;
+    // R2 takes one write a second to a key; a report during the last alarm may have scheduled this one early.
+    const wait = this.lastManifestAt + MANIFEST_GAP_MS - Date.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
     const watermark = this.graphWatermark();
     try {
       const buckets: Record<string, readonly SegmentRef[]> = {};
@@ -102,13 +119,31 @@ export class GraphRootDO extends DurableObject<Env> {
     } catch (error) {
       this.errors.push(`${new Date().toISOString()} ${String(error)}`);
       if (this.errors.length > 20) this.errors.shift();
-      await this.ctx.storage.setAlarm(Date.now() + MANIFEST_GAP_MS);
+      if (!this.scheduled) {
+        this.scheduled = true;
+        await this.ctx.storage.setAlarm(Date.now() + MANIFEST_GAP_MS);
+      }
       return;
+    } finally {
+      this.counters.lastAlarmMs = Date.now() - started;
+      this.counters.maxAlarmMs = Math.max(this.counters.maxAlarmMs, this.counters.lastAlarmMs);
     }
+    // Partitions only need the watermark to trim, so a slow partition must not hold up the next manifest.
     if (this.published > this.notified) {
+      if (this.notifying) {
+        this.counters.skippedNotifies++;
+        return;
+      }
       const w = this.published;
-      await Promise.allSettled(Array.from({ length: layout.partitions }, (_, p) => partitionStub(this.env, layout.graph, p).watermark({ watermark: w })));
-      this.notified = w;
+      this.notifying = true;
+      const t0 = Date.now();
+      void Promise.allSettled(Array.from({ length: layout.partitions }, (_, p) => partitionStub(this.env, layout.graph, p).watermark({ watermark: w })))
+        .then(() => {
+          this.notified = Math.max(this.notified, w);
+          this.counters.notifyRounds++;
+          this.counters.lastNotifyMs = Date.now() - t0;
+        })
+        .finally(() => (this.notifying = false));
     }
   }
 
@@ -119,7 +154,7 @@ export class GraphRootDO extends DurableObject<Env> {
       stalenessMs: this.published > 0 ? Date.now() - epochEndMs(this.published) : 0,
       shardWatermarks: Array.from({ length: l?.shards ?? 0 }, (_, k) => this.shards.get(k)?.watermark ?? 0),
       indexed: { facts: [...this.shards.values()].reduce((n, s) => n + s.facts, 0) },
-      manifests: this.manifests, lastManifestAt: this.lastManifestAt, errors: this.errors,
+      manifests: this.manifests, lastManifestAt: this.lastManifestAt, counters: { ...this.counters }, errors: this.errors,
     };
   }
 }
