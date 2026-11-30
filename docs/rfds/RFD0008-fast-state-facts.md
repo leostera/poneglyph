@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposal (2026-11-29). A design: nothing in it is built or measured. Its protocol is checked in [`specs/partitioned-writes.ts`](../../specs/partitioned-writes.ts). It needs two decisions before code is written ([before acceptance](#before-acceptance)): how long a client request token is honoured, and what a read with a token promises. If accepted, it supersedes RFD0007 (branch `docs/rfd0007-do-kit`, not merged), and question 3 asks what to do with that branch.
+Proposal (2026-11-29). A design: nothing in it is built or measured. Its protocol is checked in [`specs/partitioned-writes.ts`](../../specs/partitioned-writes.ts). It needs one decision before code is written ([before acceptance](#before-acceptance)): what a read with a token promises. If accepted, it supersedes RFD0007 (branch `docs/rfd0007-do-kit`, not merged), and question 2 asks what to do with that branch.
 
 ## Summary
 
@@ -15,9 +15,10 @@ Make a write one Durable Object commit. A graph gets a fixed set of **partitions
 1. Default reads may lag behind writes behind a watermark, as long as a caller always reads its own writes. Everything else is open.
 2. Retracting an inactive fact becomes a no-op, not a 422.
 3. `MAX_ACTIVE_FACTS_PER_ENTITY` and `MAX_ENTITY_FIELDS` and their 413s go: this design cannot check them when a write commits.
-4. A write's p99 must be under 100 ms.
-5. The target is about 100,000 writes (`transact` calls; earlier RFDs call it `stateFacts`) per second per graph.
-6. Spikes may deploy throwaway Workers and R2 buckets, to the `lostera-individual-account` Cloudflare account (`776b37f0f2474156eb01cf93c764b2e9`) only.
+4. Client request tokens stay, honoured for 24 hours instead of seven days. They are worth having in general; the cost of every call carrying one at full load is not something to load-test.
+5. A write's p99 must be under 100 ms.
+6. The target is about 100,000 writes (`transact` calls; earlier RFDs call it `stateFacts`) per second per graph.
+7. Spikes may deploy throwaway Workers and R2 buckets, to the `lostera-individual-account` Cloudflare account (`776b37f0f2474156eb01cf93c764b2e9`) only.
 
 ### What a write does today
 
@@ -102,7 +103,7 @@ A read with a token may show the caller's new write next to another caller's old
 A partition is a Durable Object named `graph/<id>/partition/<n>`, `n < N`, placed in the graph's region. Its SQLite holds:
 
 - `log(epoch, counter, seq, session, batch)`: the recent writes, one row per commit. A commit holds every call that arrived while the previous commit was in flight (group commit), so a row carries one or more transactions in `batch`.
-- `tokens(token, key, payload_hash, expires_at)`: the client request tokens of the retry window.
+- `tokens(token, key, payload_hash, expires_at)`: the client request tokens of the last 24 hours.
 - `state(closed_epoch, floor)`: the last epoch the partition closed, and how far it has trimmed.
 
 **Append.** Parse, check the per-call limits, then: if the token is in `tokens`, answer its key, or 409 if the payload hash differs (rule `appendsAreIdempotent`). Otherwise stamp the next key, add the transaction to the pending commit, and answer when that commit is durable. The partition reads nothing but its own `tokens` and `state`.
@@ -188,7 +189,7 @@ At 100,000 calls/s sustained, 8.64 billion calls a day. `c` is the number of cal
 | Duration, 232 objects always active | | $32 | $32 |
 | **Per day** | | **about $21,700** | **about $6,850** |
 
-A call with a client request token costs two more rows (insert, expiry): about $17,280 a day more if every call carries one. R2 storage grows by about 8.6 TB a day at 100 bytes per index entry (an assumption), about $130 a month more for each day of writes.
+A call with a client request token costs two more rows (insert, expiry): about $17,280 a day more if every call carried one. Slice 2 measures a tokened call's latency and rows, not tokened calls at full load. R2 storage grows by about 8.6 TB a day at 100 bytes per index entry (an assumption), about $130 a month more for each day of writes.
 
 ## Validation
 
@@ -246,12 +247,12 @@ Writes stay at their measured local p99 of about 1.1–1.3 s and a few hundred p
 
 ### Before acceptance
 
-1. **How long is a client request token honoured?** Today seven days. Each tokened write costs two more rows, whatever the window, and the window decides storage (about 6 TB at seven days and 100,000 tokened calls/s). (a) Seven days. (b) 24 hours. (c) As long as partitions keep their tails (minutes), after which a retry is a new write. Recommended: (b).
-2. **What does a read with a token promise?** (a) The snapshot plus the caller's writes on top, as described. (b) Wait until the watermark covers the caller's writes, a true snapshot about a second later. (c) (a) by default, and (b) when asked. Recommended: (c).
-3. **RFD0007.** (a) Merge it marked "Superseded by RFD0008", to keep the analysis. (b) Drop its branch. Recommended: (a).
+1. **What does a read with a token promise?** (a) The snapshot plus the caller's writes on top, as described. (b) Wait until the watermark covers the caller's writes, a true snapshot about a second later. (c) (a) by default, and (b) when asked. Recommended: (c).
+2. **RFD0007.** (a) Merge it marked "Superseded by RFD0008", to keep the analysis. (b) Drop its branch. Recommended: (a).
 
 ### During implementation
 
+- Whether the SDK should send a client request token with every call and retry a call whose answer was lost, so writes are safe to retry by default. Today it sends one only when asked and does not retry.
 - Epoch length and flush interval: lag against cost.
 - Partitions per graph, placement in one region or several, and whether writes from far regions pay the round trip.
 - What to do with a stuck partition, and whether it can be fenced from outside.
