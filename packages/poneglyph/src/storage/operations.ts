@@ -206,7 +206,8 @@ const SCHEMA_READS = 32;
 
 /**
  * The graph's fields and the value tags of their active facts, at the watermark plus the caller's
- * own writes: exactly the (field, tag) pairs some active fact holds (specs/observe-graph-schema.ts).
+ * own writes: exactly the (field, tag) pairs some active fact holds (tests/storage/schema.test.ts
+ * checks the counting below on every short history, in every segmentation).
  *
  * It is read from the tag counts in segment headers. A bucket's segments cover disjoint epochs, so
  * a tag is surely active if, in some segment, more of its tuples end asserted than all later

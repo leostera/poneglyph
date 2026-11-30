@@ -1,11 +1,13 @@
 // The schema a graph shows: exactly the (field, value tag) pairs some active fact holds, at the
-// watermark plus the caller's own writes (specs/observe-graph-schema.ts).
+// watermark plus the caller's own writes.
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { FactValue } from "../../src/domain/fact-value.js";
 import type { StorageEnv } from "../../src/storage/environment.js";
+import { resolveActive, type IndexedFact } from "../../src/storage/facts.js";
 import { epochOf } from "../../src/storage/keys.js";
 import { schema, status, tagsOf, transact, type TransactReceipt } from "../../src/storage/operations.js";
+import { schemaOf } from "../../src/storage/segment.js";
 
 const testEnv = env as unknown as StorageEnv;
 let graphs = 0;
@@ -79,5 +81,43 @@ describe("tag counts", () => {
 
   it("never show a tag that no segment ends asserted", () => {
     expect(tagsOf([{ text: counts(0, 4) }])).toEqual({ active: new Set(), open: new Set() });
+  });
+
+  // Every history of up to five writes over three tuples of one field, cut into consecutive
+  // segments every possible way: the counts never show an inactive tag, every active tag is
+  // shown or left open, and deciding the open ones from the active facts gives exactly the tags
+  // of the active facts.
+  it("give exactly the tags of the active facts, for every short history in every segmentation", () => {
+    const tuples: readonly Readonly<{ entity: string; value: FactValue }>[] = [
+      { entity: "e:a", value: { type: "text", value: "a" } },
+      { entity: "e:b", value: { type: "text", value: "b" } },
+      { entity: "e:c", value: { type: "number", value: "1" } },
+    ];
+    const writes = tuples.flatMap((tuple) => [false, true].map((retraction) => ({ ...tuple, retraction })));
+    let cases = 0;
+    const check = (history: readonly (typeof writes)[number][]): void => {
+      const facts: IndexedFact[] = history.map((w, ts) => ({ ts, partition: 0, offset: ts, index: 0, source: "test:source", entity: w.entity, field: "f", value: w.value, retraction: w.retraction }));
+      const active = resolveActive(facts);
+      const expected = new Set(active.map((f) => f.value.type));
+      for (let cuts = 0; cuts < 1 << (facts.length - 1); cuts++) {
+        const layers: IndexedFact[][] = [[]];
+        facts.forEach((f, i) => {
+          if (i > 0 && (cuts >> (i - 1)) & 1) layers.push([]);
+          layers.at(-1)!.push(f);
+        });
+        const counted = tagsOf(layers.map((layer) => schemaOf(layer)["f"] ?? {}));
+        for (const tag of counted.active) expect(expected.has(tag)).toBe(true);
+        for (const tag of expected) expect(counted.active.has(tag) || counted.open.has(tag)).toBe(true);
+        const decided = new Set([...counted.active, ...active.map((f) => f.value.type).filter((tag) => counted.open.has(tag))]);
+        expect(decided).toEqual(expected);
+        cases++;
+      }
+    };
+    const extend = (history: (typeof writes)[number][]): void => {
+      if (history.length > 0) check(history);
+      if (history.length < 5) for (const w of writes) extend([...history, w]);
+    };
+    extend([]);
+    expect(cases).toBe(135_726);
   });
 });

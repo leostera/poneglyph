@@ -2,8 +2,8 @@ import { defineConfig } from "@tsmodel/tsmodel/config";
 
 export default defineConfig({
   specs: ["specs/*.ts"],
-  // write-publication explores about 8.3 million states in full, in about 25 s on an M-series
-  // Mac: just past tsmodel's default time limit, which then reports bounded results ("~"),
-  // not proofs. Five minutes leaves room for slower CI runners.
-  check: { maxStates: 20_000_000, timeLimit: 300_000 },
+  // partitioned-writes explores about 303,000 states in full with one client, in about 4 s: just
+  // past tsmodel's default limit of 300,000 states, which then reports bounded results ("~"), not
+  // proofs.
+  check: { maxStates: 1_000_000 },
 });
