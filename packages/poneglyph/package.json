@@ -2,7 +2,7 @@
   "name": "@leostera/poneglyph",
   "version": "0.1.0",
   "license": "MIT",
-  "description": "Typed facts, bounded Datalog, and an HTTP client for the Poneglyph graph database prototype.",
+  "description": "A semantic graph database you run in your own Cloudflare account: `poneglyph create`, then bind it from your Workers.",
   "keywords": [
     "semantic-graph",
     "graph-database",
@@ -29,7 +29,18 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "import": "./dist/server/index.js"
+    },
+    "./cloudflare": {
+      "types": "./dist/cloudflare.d.ts",
+      "import": "./dist/cloudflare.js"
+    },
     "./package.json": "./package.json"
+  },
+  "bin": {
+    "poneglyph": "./dist/bin.js"
   },
   "files": [
     "dist",
@@ -38,6 +49,14 @@
   ],
   "publishConfig": {
     "access": "public"
+  },
+  "peerDependencies": {
+    "cf": ">=1.0.0-beta.14"
+  },
+  "peerDependenciesMeta": {
+    "cf": {
+      "optional": true
+    }
   },
   "scripts": {
     "dev": "cf dev",

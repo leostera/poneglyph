@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { authorizeGraph, GraphAuthorizationError, parseGraphRequest, parseIdentity, staticAuthorizer } from "../src/authorization.js";
+import { authorizeGraph, GraphAuthorizationError, parseGrants, parseGraphRequest, parseIdentity, staticAuthorizer } from "../../src/server/authorization.js";
 
 const identity = parseIdentity({ clientId: "reader" });
 const graph = parseGraphRequest({ graphId: "example" });
@@ -33,4 +33,21 @@ test("unknown clients, ungranted graphs and empty grants fail closed", async () 
 
 test("malformed entire policies are rejected, never partially installed", () => {
   for (const input of [undefined, [], { reader: [] }, { reader: { INVALID: ["read"] } }, { reader: { example: ["admin"] } }, { reader: { example: ["read", "read"] } }, { reader: { example: ["write"] } }, { reader: { example: "read" } }]) assert.throws(() => staticAuthorizer(input), GraphAuthorizationError);
+});
+
+test('"*" grants every graph a client has no entry of its own for', async () => {
+  const policy = staticAuthorizer({ app: { "*": ["read", "write"], archive: ["read"], secret: [] }, reader: { example: ["read"] } });
+  const app = parseIdentity({ clientId: "app" });
+  assert.deepEqual(await authorizeGraph(policy, app, graph), ["read", "write"]);
+  assert.deepEqual(await authorizeGraph(policy, app, parseGraphRequest({ graphId: "archive" })), ["read"], "a graph's own entry wins over *");
+  await assert.rejects(authorizeGraph(policy, app, parseGraphRequest({ graphId: "secret" })), GraphAuthorizationError, "an empty entry denies its graph");
+  await assert.rejects(authorizeGraph(policy, identity, parseGraphRequest({ graphId: "other" })), GraphAuthorizationError, "* belongs to one client");
+  assert.throws(() => parseGraphRequest({ graphId: "*" }), GraphAuthorizationError, "no request can name *");
+});
+
+test("a malformed policy names its first bad entry", () => {
+  assert.throws(() => parseGrants({ app: { "**": ["read"] } }), /grants\.app\.\*\*: "\*\*" is not a graph id or "\*"/);
+  assert.throws(() => parseGrants({ app: { tasks: ["write"] } }), /grants\.app\.tasks: writing requires "read" too/);
+  assert.throws(() => parseGrants({ "My App": {} }), /"My App" is not a client id/);
+  assert.throws(() => parseGrants([]), /grants must be an object/);
 });

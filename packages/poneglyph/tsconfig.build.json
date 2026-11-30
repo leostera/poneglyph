@@ -6,7 +6,7 @@
     "moduleResolution": "NodeNext",
     "rootDir": "src",
     "outDir": "dist",
-    "types": [],
+    "types": ["node"],
     "strict": true,
     "declaration": true,
     "declarationMap": false,
@@ -21,5 +21,5 @@
     "verbatimModuleSyntax": true,
     "noEmitOnError": true
   },
-  "include": ["src/index.ts"]
+  "include": ["src/index.ts", "src/server/index.ts", "src/cloudflare.ts", "src/bin.ts", ".cloudflare/types/**/*.d.ts"]
 }

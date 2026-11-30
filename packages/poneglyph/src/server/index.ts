@@ -1,19 +1,22 @@
+// A Poneglyph instance: the Worker an app binds to, with the Durable Objects that hold its graphs.
+// `poneglyph create` makes a project whose entry module re-exports this one, and whose config
+// (`@leostera/poneglyph/cloudflare`) binds the storage. Apps call it over RPC: getGraph, query.
+
 import { RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import {
   createDatabase, PoneglyphInputError, PoneglyphNetworkError, PoneglyphProtocolError, PoneglyphRequestError,
-  type FactInput, type GraphClient, type GraphId, type GraphSchemaObservation, type QueryOptions, type QueryResult,
-  type TransactionOptions, type TransactionReceipt,
-} from "@leostera/poneglyph";
-import type { InferEnv } from "cf/config";
-import type { serviceWorker } from "../cloudflare.config.ts";
-import type { StorageEnv } from "../../poneglyph/src/storage/environment.js";
-import { handleGraphRequest, jsonResponse } from "../../poneglyph/src/storage/http.js";
+  type FactInput, type GraphClient, type QueryOptions, type QueryResult, type TransactionOptions, type TransactionReceipt,
+} from "../client.js";
+import type { GraphId } from "../domain/graph-id.js";
+import type { GraphSchemaObservation } from "../domain/schema-observation.js";
+import type { StorageEnv } from "../storage/environment.js";
+import { handleGraphRequest, jsonResponse } from "../storage/http.js";
 import { authorizeGraph, GraphAuthorizationError, parseGraphRequest, parseIdentity, staticAuthorizer } from "./authorization.js";
 
-export { PartitionDO } from "../../poneglyph/src/storage/partition.js";
-export { IndexShardDO } from "../../poneglyph/src/storage/shard.js";
-export { GraphRootDO } from "../../poneglyph/src/storage/root.js";
-export { staticAuthorizer, type GraphAuthorizer, type GraphGrants } from "./authorization.js";
+export { PartitionDO } from "../storage/partition.js";
+export { IndexShardDO } from "../storage/shard.js";
+export { GraphRootDO } from "../storage/root.js";
+export type { GraphGrants, GraphPermission } from "./authorization.js";
 
 /**
  * A graph handle reads its own writes for as long as the caller holds it. To read them in a later
@@ -21,8 +24,8 @@ export { staticAuthorizer, type GraphAuthorizer, type GraphGrants } from "./auth
  */
 export type GraphReadOptions = Readonly<Pick<QueryOptions, "readToken" | "consistency">>;
 export type GraphWriteOptions = Readonly<Pick<TransactionOptions, "clientRequestToken" | "readToken">>;
-// The config names the storage classes only by export name; the classes are these.
-type ServiceEnv = InferEnv<{ env: typeof serviceWorker.env }> & StorageEnv;
+/** What the instance's config binds (`@leostera/poneglyph/cloudflare`): the storage, and the grants. */
+export type ServiceEnv = StorageEnv & Readonly<{ GRAPH_GRANTS: unknown }>;
 
 // Only safe, small serializable public error fields cross RPC. In particular,
 // never serialize backend causes/stacks. Disconnection still means unknown
@@ -119,5 +122,5 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
     const graph = bindGraph(this.env, request.graphId);
     return permissions.includes("write") ? new ReadWriteGraph(graph) : new ReadGraph(graph);
   }
-  async fetch(): Promise<Response> { return new Response("Not found", { status: 404 }); }
+  override async fetch(): Promise<Response> { return new Response("Not found", { status: 404 }); }
 }

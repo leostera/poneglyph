@@ -12,6 +12,8 @@ export default defineConfig({
           name: "worker",
           root: resolve(root, "packages/poneglyph"),
           include: ["tests/**/*.test.ts"],
+          // tests/node runs in Node: it builds the instance and drives it in Miniflare, and runs the CLI.
+          exclude: ["tests/node/**"],
           fileParallelism: false,
           maxWorkers: 1,
         },
@@ -24,7 +26,7 @@ export default defineConfig({
           include: [
             "tests/conformance/**/*.test.ts",
             "packages/poneglyph-mcp/test/**/*.test.ts",
-            "packages/poneglyph-worker/test/**/*.test.ts",
+            "packages/poneglyph/tests/node/**/*.test.ts",
             "packages/write-path-bench/tests/**/*.test.ts",
             "examples/*/test/**/*.test.ts",
             "sites/*/test/**/*.test.ts",

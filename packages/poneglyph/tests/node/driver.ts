@@ -1,5 +1,5 @@
-import type PoneglyphService from "../src/index.js";
-import type { GraphReadOptions } from "../src/index.js";
+import type PoneglyphService from "../../src/server/index.js";
+import type { GraphReadOptions } from "../../src/server/index.js";
 
 type Env = Record<"READER" | "WRITER" | "UNKNOWN" | "MISSING" | "MALFORMED" | "NO_STORAGE" | "FAULTY", Service<PoneglyphService>>;
 const facts = [
