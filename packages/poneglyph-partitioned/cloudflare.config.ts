@@ -93,6 +93,7 @@ function apiWorker() {
           DEFAULT_PARTITIONS: bindings.text("16"),
           LOCATION_HINT: bindings.text(LOCATION_HINT),
           TOKEN_WINDOW_MS: bindings.text(String(5 * 60_000)),
+          INDEX_CHECK_MS: bindings.text(String(30_000)),
           CACHE_ORIGIN: bindings.text(`https://${API_HOSTNAME}`),
           GIT_COMMIT: bindings.text(commit),
           VERSION: bindings.versionMetadata(),

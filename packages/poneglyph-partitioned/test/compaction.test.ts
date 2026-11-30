@@ -3,48 +3,50 @@ import type { IndexedFact } from "../src/facts.ts";
 import { avePrefix, eavPrefix, encodeSegment, filterMayHold, segmentMayHold, type SegmentHeader, type SegmentRef } from "../src/segment.ts";
 import { compactionRun } from "../src/shard.ts";
 
-const ref = (facts: number, maxEpoch = 10): SegmentRef => ({ name: `s${Math.random()}`, facts, bytes: 0, headerBytes: 0, minEpoch: 1, maxEpoch });
+const MiB = 2 ** 20;
+// Sizes in bytes; compaction looks at bytes only.
+const ref = (bytes: number, maxEpoch = 10): SegmentRef => ({ name: `s${Math.random()}`, facts: Math.ceil(bytes / 500), bytes, headerBytes: 0, minEpoch: 1, maxEpoch });
 
 describe("compaction by size ratio", () => {
   it("merges the newest segments while each older one is under twice the newer ones", () => {
-    expect(compactionRun([ref(9_000), ref(100), ref(200), ref(300), ref(400)], 10)).toEqual({ start: 1, end: 5 });
-    expect(compactionRun([ref(100), ref(200), ref(300)], 10)).toEqual({ start: 0, end: 3 });
-    expect(compactionRun([ref(1_000), ref(1_000)], 10)).toEqual({ start: 0, end: 2 });
+    expect(compactionRun([ref(9 * MiB), ref(100_000), ref(200_000), ref(300_000), ref(400_000)], 10)).toEqual({ start: 1, end: 5 });
+    expect(compactionRun([ref(100_000), ref(200_000), ref(300_000)], 10)).toEqual({ start: 0, end: 3 });
+    expect(compactionRun([ref(MiB), ref(MiB)], 10)).toEqual({ start: 0, end: 2 });
   });
 
   it("leaves a bucket whose sizes already double from newest to oldest", () => {
-    expect(compactionRun([ref(64_000), ref(32_000), ref(16_000), ref(8_000)], 10)).toBeNull();
-    expect(compactionRun([ref(5_000)], 10)).toBeNull();
+    expect(compactionRun([ref(8 * MiB), ref(4 * MiB), ref(2 * MiB), ref(MiB)], 10)).toBeNull();
+    expect(compactionRun([ref(5 * MiB)], 10)).toBeNull();
     expect(compactionRun([], 10)).toBeNull();
   });
 
   it("settles older runs too, not only the newest", () => {
     // The newest segment is alone, but the two before it are close in size.
-    expect(compactionRun([ref(90_000), ref(40_000), ref(30_000), ref(1_000)], 10)).toEqual({ start: 1, end: 3 });
+    expect(compactionRun([ref(12 * MiB), ref(4 * MiB), ref(3 * MiB), ref(100_000)], 10)).toEqual({ start: 1, end: 3 });
   });
 
-  it("converges: steady flushes leave about log2 of the facts in segments", () => {
+  it("converges: steady flushes leave about log2 of the bytes in segments, none above the cap", () => {
     let refs: SegmentRef[] = [];
-    for (let flush = 0; flush < 200; flush++) {
-      refs.push(ref(1_000));
+    for (let flush = 0; flush < 400; flush++) {
+      refs.push(ref(100_000));
       for (let run = compactionRun(refs, 10); run !== null; run = compactionRun(refs, 10)) {
-        const merged = ref(refs.slice(run.start, run.end).reduce((n, r) => n + r.facts, 0));
+        const merged = ref(refs.slice(run.start, run.end).reduce((n, r) => n + r.bytes, 0));
         refs = [...refs.slice(0, run.start), merged, ...refs.slice(run.end)];
       }
     }
-    expect(refs.reduce((n, r) => n + r.facts, 0)).toBe(200_000);
-    expect(refs.length).toBeLessThanOrEqual(8);
-    expect(refs.every((r) => r.facts <= 100_000)).toBe(true);
+    expect(refs.reduce((n, r) => n + r.bytes, 0)).toBe(40_000_000);
+    expect(refs.length).toBeLessThanOrEqual(10);
+    expect(refs.every((r) => r.bytes <= 16 * MiB)).toBe(true);
   });
 
   it("never merges a segment holding writes above the graph's watermark", () => {
-    expect(compactionRun([ref(100), ref(100), ref(100, 11)], 10)).toEqual({ start: 0, end: 2 });
-    expect(compactionRun([ref(100), ref(100, 11)], 10)).toBeNull();
+    expect(compactionRun([ref(100_000), ref(100_000), ref(100_000, 11)], 10)).toEqual({ start: 0, end: 2 });
+    expect(compactionRun([ref(100_000), ref(100_000, 11)], 10)).toBeNull();
   });
 
-  it("keeps a merge under what a shard can hold", () => {
-    expect(compactionRun([ref(60_000), ref(60_000)], 10)).toBeNull();
-    expect(compactionRun([ref(40_000), ref(40_000), ref(40_000)], 10)).toEqual({ start: 1, end: 3 });
+  it("keeps a merge within what a shard holds in memory", () => {
+    expect(compactionRun([ref(10 * MiB), ref(10 * MiB)], 10)).toBeNull();
+    expect(compactionRun([ref(6 * MiB), ref(6 * MiB), ref(6 * MiB)], 10)).toEqual({ start: 1, end: 3 });
   });
 });
 

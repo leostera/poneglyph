@@ -11,23 +11,30 @@ import { DurableObject } from "cloudflare:workers";
 import { partitionStub, rootStub, type Env } from "./env.ts";
 import { bucketOf, compareFacts, fromWire, lastWrites, resolveActive, type IndexedFact } from "./facts.ts";
 import { epochEndMs, epochOf } from "./keys.ts";
-import { encodeSegment, readAllFacts, type SegmentRef } from "./segment.ts";
+import { encodeSegment, readEavFacts, type SegmentRef } from "./segment.ts";
 import { BUCKETS } from "./source.ts";
 
 const FLUSH_MS = 1_000;
 const IDLE_STOP_MS = 600_000; // stop scheduling itself; partitions start it again on their next write
-// Bounds the transactions a flush scans; a shard keeps only its buckets' facts, about 1/shards of them.
-// Facts a shard takes into memory in one flush, split across the partitions it reads. Counted in
-// facts, not transactions: one transaction holds up to 1,000.
+// What a flush reads, split across the partitions: FACTS_PER_FLUSH bounds the facts partitions parse
+// (one transaction holds up to 1,000), FLUSH_BYTES the bytes of the shard's own facts they hand
+// over, which is what the shard holds in memory. Durable Objects have 128 MB, shared with the other
+// objects in their isolate, and a fact takes a few times its wire size once parsed and encoded.
 const FACTS_PER_FLUSH = 120_000;
-// What one partition parses for one handoff, whatever the split says.
 const MAX_FACTS_PER_HANDOFF = 30_000;
+const FLUSH_BYTES = 8 * 2 ** 20;
+const MIN_HANDOFF_BYTES = 64 * 2 ** 10;
 // Compaction by size ratio: a run of segments merges while each older one holds fewer than RATIO
-// times the facts of the newer ones it joins. Sizes then grow geometrically from newest to oldest,
-// so a bucket keeps about log2 of its facts in segments, whatever sizes its flushes happened to have.
+// times the bytes of the newer ones it joins. Sizes then grow geometrically from newest to oldest,
+// so a bucket keeps about log2 of its bytes in segments, whatever sizes its flushes happened to have,
+// up to MAX_MERGED_BYTES a segment. A merge runs after its flush, one at a time in an isolate (see
+// `merging`), and holds about four times its bytes at its peak.
 const RATIO = 2;
-const MAX_MERGED = 100_000; // facts in one merge: what a shard holds in memory to write it
+const MAX_MERGED_BYTES = 16 * 2 ** 20;
 const RETIRE_AFTER_MS = 60_000; // readers holding an older manifest may still read retired segments
+
+/** Durable Objects in one isolate share its memory: one merge at a time among them. */
+let merging = false;
 
 export type ShardInput = Readonly<{ graph: string; partitions: number; shards: number; shard: number }>;
 
@@ -38,6 +45,8 @@ export type FlushStat = Readonly<{
 
 export type ShardStatus = Readonly<{
   shard: number; watermark: number; graphWatermark: number; facts: number; segments: number;
+  /** Merges done since this shard started, and how long the last one took. */
+  compactions: Readonly<{ runs: number; segmentsIn: number; bytesIn: number; lastMs: number; maxMs: number }>;
   flushes: readonly FlushStat[]; errors: readonly string[];
 }>;
 
@@ -54,6 +63,7 @@ export class IndexShardDO extends DurableObject<Env> {
   private readonly flushes: FlushStat[] = [];
   private readonly errors: string[] = [];
   private lastActivity = Date.now();
+  private readonly compactions = { runs: 0, segmentsIn: 0, bytesIn: 0, lastMs: 0, maxMs: 0 };
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -93,6 +103,8 @@ export class IndexShardDO extends DurableObject<Env> {
     let behind = false;
     try {
       behind = await this.flush();
+      // Apart from the flush, so the two never hold their memory at once; not while behind.
+      if (!behind) await this.compactOnce();
     } catch (error) {
       this.errors.push(`${new Date().toISOString()} ${String(error)}`);
       if (this.errors.length > 20) this.errors.shift();
@@ -110,8 +122,9 @@ export class IndexShardDO extends DurableObject<Env> {
     const parts = Array.from({ length: meta.partitions }, (_, p) => p);
     // A partition hands this shard about 1/shards of what it reads, so this keeps the flush near FACTS_PER_FLUSH.
     const maxFacts = Math.min(MAX_FACTS_PER_HANDOFF, Math.max(1_000, Math.floor((FACTS_PER_FLUSH * meta.shards) / meta.partitions)));
+    const maxBytes = Math.max(MIN_HANDOFF_BYTES, Math.floor(FLUSH_BYTES / meta.partitions));
     const handoffs = await Promise.all(parts.map((p) =>
-      partitionStub(this.env, meta.graph, p).handoff({ partition: p, from: meta.watermark, maxFacts, shard: meta.shard, shards: meta.shards })));
+      partitionStub(this.env, meta.graph, p).handoff({ partition: p, from: meta.watermark, maxFacts, maxBytes, shard: meta.shard, shards: meta.shards })));
     const t1 = Date.now();
     const next = Math.min(...handoffs.map((h) => h.covered));
     const behind = handoffs.some((h) => h.covered < h.closed);
@@ -131,7 +144,8 @@ export class IndexShardDO extends DurableObject<Env> {
       byBucket.set(b, list);
     }
 
-    let seq = meta.seq, compacted = 0;
+    let seq = meta.seq;
+    const compacted = 0;
     const buckets = new Map([...this.buckets].map(([b, refs]) => [b, [...refs]]));
     const added: { bucket: number; ref: SegmentRef; seq: number; position: number }[] = [];
     const retired: string[] = [];
@@ -141,22 +155,6 @@ export class IndexShardDO extends DurableObject<Env> {
       buckets.set(b, [...(buckets.get(b) ?? []), ref]);
       added.push({ bucket: b, ref, seq: s, position: s });
     }));
-    if (!behind) {
-      await Promise.all([...buckets].map(async ([b, refs]) => {
-        const run = compactionRun(refs, this.graphWatermark);
-        if (run === null) return;
-        const all = (await Promise.all(refs.slice(run.start, run.end).map((r) => readAllFacts(this.env.INDEX, r)))).flat();
-        // Only a run reaching back to the first segment may drop retractions: otherwise an older
-        // segment may hold the fact they retract.
-        const merged = (run.start === 0 ? resolveActive(all) : lastWrites(all)).sort(compareFacts);
-        const s = ++seq;
-        const ref = merged.length === 0 ? null : await this.put(meta, b, next, s, "compacted", merged);
-        retired.push(...refs.slice(run.start, run.end).map((r) => r.name));
-        buckets.set(b, [...refs.slice(0, run.start), ...(ref ? [ref] : []), ...refs.slice(run.end)]);
-        if (ref) added.push({ bucket: b, ref, seq: s, position: this.positions.get(refs[run.start]!.name) ?? s });
-        compacted++;
-      }));
-    }
 
     // Store what the root will publish before reporting it, so a restart never forgets a segment.
     const now = Date.now();
@@ -180,6 +178,58 @@ export class IndexShardDO extends DurableObject<Env> {
     });
     if (this.flushes.length > 600) this.flushes.shift();
     return behind;
+  }
+
+  /**
+   * Merges one run of segments, in the bucket with the most of them, if any bucket has a run, and
+   * reports it. The merged segment takes the place of the first one it replaces; the replaced ones
+   * are deleted RETIRE_AFTER_MS later, once readers holding an older manifest are done with them.
+   */
+  private async compactOnce(): Promise<void> {
+    const meta = this.meta;
+    if (meta === null || merging) return;
+    let pick: { bucket: number; refs: readonly SegmentRef[]; run: { start: number; end: number } } | null = null;
+    for (const [bucket, refs] of this.buckets) {
+      const run = compactionRun(refs, this.graphWatermark);
+      if (run !== null && (pick === null || refs.length > pick.refs.length)) pick = { bucket, refs, run };
+    }
+    if (pick === null) return;
+    const { bucket, refs, run } = pick;
+    const inputs = refs.slice(run.start, run.end);
+    const started = Date.now();
+    merging = true;
+    let ref: SegmentRef | null;
+    const s = meta.seq + 1;
+    try {
+      const all: IndexedFact[] = [];
+      for (const r of inputs) for (const f of await readEavFacts(this.env.INDEX, r)) all.push(f);
+      // Only a run reaching back to the first segment may drop retractions: otherwise an older
+      // segment may hold the fact they retract.
+      const merged = (run.start === 0 ? resolveActive(all) : lastWrites(all)).sort(compareFacts);
+      ref = merged.length === 0 ? null : await this.put(meta, bucket, meta.watermark, s, "compacted", merged);
+    } finally {
+      merging = false;
+    }
+    const retired = inputs.map((r) => r.name);
+    const position = this.positions.get(inputs[0]!.name) ?? s;
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      if (ref) this.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, ?, ?, ?)", ref.name, bucket, s, position, JSON.stringify(ref));
+      for (const name of retired) this.sql.exec("UPDATE segments SET retired_at = ? WHERE name = ?", now, name);
+      this.sql.exec("UPDATE meta SET seq = ? WHERE id = 1", s);
+    });
+    this.meta = { ...this.meta!, seq: s };
+    this.buckets.set(bucket, [...refs.slice(0, run.start), ...(ref ? [ref] : []), ...refs.slice(run.end)]);
+    if (ref) this.positions.set(ref.name, position);
+    for (const name of retired) this.positions.delete(name);
+    const ms = Date.now() - started;
+    Object.assign(this.compactions, {
+      runs: this.compactions.runs + 1, segmentsIn: this.compactions.segmentsIn + inputs.length,
+      bytesIn: this.compactions.bytesIn + inputs.reduce((n, r) => n + r.bytes, 0), lastMs: ms, maxMs: Math.max(this.compactions.maxMs, ms),
+    });
+    // Report now: the replaced segments are deleted RETIRE_AFTER_MS after this, so the manifest must stop naming them first.
+    this.reportPending = true;
+    await this.report();
   }
 
   private async put(meta: Meta, bucket: number, watermark: number, seq: number, kind: "flush" | "compacted", facts: readonly IndexedFact[]): Promise<SegmentRef> {
@@ -217,7 +267,7 @@ export class IndexShardDO extends DurableObject<Env> {
     const m = this.meta;
     return {
       shard: m?.shard ?? -1, watermark: m?.watermark ?? 0, graphWatermark: this.graphWatermark, facts: m?.facts ?? 0,
-      segments: [...this.buckets.values()].reduce((n, refs) => n + refs.length, 0),
+      segments: [...this.buckets.values()].reduce((n, refs) => n + refs.length, 0), compactions: { ...this.compactions },
       flushes: brief ? [] : this.flushes.slice(-120), errors: this.errors,
     };
   }
@@ -225,17 +275,17 @@ export class IndexShardDO extends DurableObject<Env> {
 
 /**
  * The run to merge in a bucket, if there is one: the newest run of two or more consecutive
- * segments where each older one holds fewer than RATIO times the facts of the newer ones, none
- * holding a write above the graph's watermark, within MAX_MERGED. Merging above the watermark
- * would drop writes a reader at an older watermark still needs.
+ * segments where each older one holds fewer than RATIO times the bytes of the newer ones, none
+ * holding a write above the graph's watermark, within MAX_MERGED_BYTES. Merging above the
+ * watermark would drop writes a reader at an older watermark still needs.
  */
 export function compactionRun(refs: readonly SegmentRef[], graphWatermark: number): { start: number; end: number } | null {
   let end = refs.length;
   while (end > 0 && refs[end - 1]!.maxEpoch > graphWatermark) end--;
   for (let i = end; i >= 2; i--) {
-    let start = i - 1, total = refs[i - 1]!.facts;
-    while (start > 0 && refs[start - 1]!.facts < RATIO * total && total + refs[start - 1]!.facts <= MAX_MERGED) {
-      total += refs[start - 1]!.facts;
+    let start = i - 1, total = refs[i - 1]!.bytes;
+    while (start > 0 && refs[start - 1]!.bytes < RATIO * total && total + refs[start - 1]!.bytes <= MAX_MERGED_BYTES) {
+      total += refs[start - 1]!.bytes;
       start--;
     }
     if (i - start >= 2) return { start, end: i };

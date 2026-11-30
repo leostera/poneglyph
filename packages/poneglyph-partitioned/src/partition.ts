@@ -4,9 +4,14 @@
 // while the previous commit was in flight (group commit). The partition reads nothing to answer a
 // write: client request tokens are looked up in memory, in a map rebuilt from the rows it still
 // holds when it starts. Rows go once the watermark has passed them and the token window too.
+//
+// While it holds rows the index has not reached, a partition checks every INDEX_CHECK_MS that the
+// index shards run, and starts them: a shard stops when idle and may fail, and with no new writes
+// nothing else would start it again.
 
 import { DurableObject } from "cloudflare:workers";
 import type { FactDraft } from "../../poneglyph/src/domain/fact.js";
+import type { FactValue } from "../../poneglyph/src/domain/fact-value.js";
 import { layoutOf, settings, shardStub, type Env } from "./env.ts";
 import { bucketOf, type StoredTx, type WireFact } from "./facts.ts";
 import { Histogram, type HistogramData } from "./histogram.ts";
@@ -76,6 +81,9 @@ export class PartitionDO extends DurableObject<Env> {
   private indexed = 0;
   private lastTrim = 0;
   private lastIndexerStart = 0;
+  private graph: string | null = null;
+  /** Whether the index check is set. Kept here, as the root does: during an alarm, storage may still report the running one. */
+  private checkScheduled = false;
   private boots = 0;
   private readonly parsed = new Map<number, readonly StoredTx[]>();
   private parsedFacts = 0;
@@ -94,6 +102,8 @@ export class PartitionDO extends DurableObject<Env> {
       seq INTEGER PRIMARY KEY, epoch_max INTEGER NOT NULL, ts_max INTEGER NOT NULL, offset_max INTEGER NOT NULL,
       created_at INTEGER NOT NULL, tokens TEXT NOT NULL, batch TEXT NOT NULL)`);
     this.sql.exec("CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS graph (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL)");
+    this.graph = this.sql.exec<{ name: string }>("SELECT name FROM graph").toArray()[0]?.name ?? null;
     for (const row of this.sql.exec<{ name: string; value: number }>("SELECT name, value FROM state")) {
       if (row.name === "closed") this.closed = row.value;
       if (row.name === "floor") this.floor = row.value;
@@ -120,18 +130,42 @@ export class PartitionDO extends DurableObject<Env> {
     this.setState("partition", partition);
   }
 
+  private rememberGraph(graph: string): void {
+    if (this.graph === graph) return;
+    if (this.graph !== null) throw new Error(`partition of ${this.graph} was called for ${graph}`);
+    this.graph = graph;
+    this.sql.exec("INSERT INTO graph (id, name) VALUES (1, ?)", graph);
+  }
+
   /** Index shards keep themselves scheduled; partitions only start them, at most once a minute each. */
-  private ensureIndexer(graph: string): void {
+  private ensureIndexer(graph: string): Promise<unknown> {
     const now = Date.now();
-    if (now - this.lastIndexerStart < START_INDEXER_EVERY_MS) return;
+    if (now - this.lastIndexerStart < START_INDEXER_EVERY_MS) return Promise.resolve();
     this.lastIndexerStart = now;
     const { partitions, shards } = layoutOf(this.env, graph);
-    for (let shard = 0; shard < shards; shard++) {
-      void shardStub(this.env, graph, shard).start({ graph, partitions, shards, shard }).catch((error: unknown) => {
+    return Promise.allSettled(Array.from({ length: shards }, (_, shard) =>
+      shardStub(this.env, graph, shard).start({ graph, partitions, shards, shard }).catch((error: unknown) => {
         this.lastIndexerStart = 0;
         console.error(JSON.stringify({ event: "partition.shard_start_failed", shard, error: String(error) }));
-      });
+      })));
+  }
+
+  private scheduleCheck(): void {
+    if (this.checkScheduled) return;
+    this.checkScheduled = true;
+    this.ctx.storage.setAlarm(Date.now() + settings(this.env).indexCheckMs).catch(() => (this.checkScheduled = false));
+  }
+
+  /** The index check: starts the shards if the index has not reached every row held, trims, and stays set while rows are held. */
+  async alarm(): Promise<void> {
+    this.checkScheduled = false;
+    if (this.graph === null || this.rows.length === 0) return;
+    if (this.rows[this.rows.length - 1]!.epochMax > this.indexed) {
+      this.lastIndexerStart = 0;
+      await this.ensureIndexer(this.graph);
     }
+    this.trim(Date.now());
+    if (this.rows.length > 0) this.scheduleCheck();
   }
 
   private setState(name: string, value: number): void {
@@ -140,7 +174,9 @@ export class PartitionDO extends DurableObject<Env> {
 
   async append(input: AppendInput): Promise<AppendResult> {
     this.remember(input.partition);
-    this.ensureIndexer(input.graph);
+    this.rememberGraph(input.graph);
+    void this.ensureIndexer(input.graph);
+    this.scheduleCheck();
     if (!this.coloAsked) {
       this.coloAsked = true;
       void fetch("https://cloudflare.com/cdn-cgi/trace").then((r) => r.text()).then((t) => (this.colo = /^colo=(\w+)$/m.exec(t)?.[1] ?? null)).catch(() => undefined);
@@ -223,35 +259,40 @@ export class PartitionDO extends DurableObject<Env> {
 
   /**
    * Closes the epochs before the current one and hands an index shard the facts in its buckets
-   * above `from`, whole epochs at a time, reading about `maxFacts` facts at most: a shard that falls
-   * behind catches up in steps both sides can hold, instead of asking for everything at once. The
-   * closed epoch is stored before it is reported (rule closedEpochsStayClosed), and later writes are
-   * stamped above it.
+   * above `from`, whole epochs at a time, until it has read about `maxFacts` facts or handed about
+   * `maxBytes` bytes of them: a shard that falls behind catches up in steps both sides can hold,
+   * instead of asking for everything at once. The closed epoch is stored before it is reported (rule
+   * closedEpochsStayClosed), and later writes are stamped above it.
    */
-  async handoff(input: Readonly<{ partition: number; from: number; maxFacts: number; shard: number; shards: number }>): Promise<Handoff> {
+  async handoff(input: Readonly<{ partition: number; from: number; maxFacts: number; maxBytes: number; shard: number; shards: number }>): Promise<Handoff> {
     this.remember(input.partition);
     const closed = Math.max(this.closed, wallEpoch(Date.now()) - 1);
     if (closed > this.closed) {
       this.closed = closed;
       this.setState("closed", closed);
     }
-    const txs: StoredTx[] = [];
-    let read = 0, current = -1, covered = closed;
+    const facts: WireFact[] = [];
+    let read = 0, bytes = 0, txs = 0, current = -1, covered = closed;
     for (const tx of this.txsAbove(input.from)) {
       const epoch = epochOf(tx.key.ts);
       if (epoch > closed) break;
       if (epoch !== current) {
         // Whole epochs only, and always at least one, so a shard that is behind still moves.
-        if (current !== -1 && read >= input.maxFacts) {
+        if (current !== -1 && (read >= input.maxFacts || bytes >= input.maxBytes)) {
           covered = current;
           break;
         }
         current = epoch;
       }
-      txs.push(tx);
+      txs++;
       read += tx.facts.length;
+      tx.facts.forEach((f, index) => {
+        if (bucketOf(f.field, BUCKETS) % input.shards !== input.shard) return;
+        facts.push([tx.key.ts, tx.key.partition, tx.key.offset, index, f.source, f.entity, f.field, f.value, f.retraction ? 1 : 0]);
+        bytes += factBytes(f);
+      });
     }
-    return { closed, covered, txs: txs.length, facts: factsFor(txs, input.shard, input.shards) };
+    return { closed, covered, txs, facts };
   }
 
   /** The session's transactions above the reader's watermark, and how far rows are deleted. (Not `tail`: Workers reserve that name for Tail Workers.) */
@@ -347,15 +388,20 @@ function byRowSize(entries: StoredEntry[]): StoredEntry[][] {
   return groups;
 }
 
-/** The facts of these transactions in the shard's buckets, with their place in their transaction. */
-function factsFor(txs: readonly StoredTx[], shard: number, shards: number): WireFact[] {
-  const out: WireFact[] = [];
-  for (const tx of txs) {
-    tx.facts.forEach((f, index) => {
-      if (bucketOf(f.field, BUCKETS) % shards === shard) out.push([tx.key.ts, tx.key.partition, tx.key.offset, index, f.source, f.entity, f.field, f.value, f.retraction ? 1 : 0]);
-    });
+/** About how many bytes a fact takes as a WireFact in JSON: what bounds a handoff, and the shard's memory with it. */
+export function factBytes(f: FactDraft): number {
+  return 48 + f.source.length + f.entity.length + f.field.length + valueBytes(f.value);
+}
+
+function valueBytes(v: FactValue): number {
+  switch (v.type) {
+    case "null":
+    case "boolean": return 24;
+    case "bytes": return 24 + 4 * v.value.length;
+    case "list":
+    case "map": return JSON.stringify(v).length;
+    default: return 24 + v.value.length;
   }
-  return out;
 }
 
 function factCount(batch: readonly StoredTx[]): number {

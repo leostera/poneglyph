@@ -10,7 +10,7 @@ import { MAX_QUERY_RESPONSE_BYTES, MAX_TRANSACTION_BYTES, MAX_TRANSACTION_FACTS 
 import { layoutOf, partitionStub, partitionsOf, rootStub, segmentStore, shardStub, type Env } from "./env.ts";
 import { canonicalValue, factsOf } from "./facts.ts";
 import { afterRead, afterWrite, decodeToken, encodeToken, epochOf, hash32, newToken, wallEpoch, type Key, type RywToken } from "./keys.ts";
-import { emptyReadMetrics } from "./segment.ts";
+import { emptyReadMetrics, segmentCacheStats } from "./segment.ts";
 import { SegmentFactSource, TupleBudgetExceeded, type SourceMetrics } from "./source.ts";
 import { readManifest } from "./store.ts";
 
@@ -18,6 +18,9 @@ const MAX_CLOCK_AHEAD_EPOCHS = 40; // 2 s: a token's clock comes from a partitio
 const SNAPSHOT_WAIT_MS = 5_000;
 const MAX_READ_RESTARTS = 4;
 const MAX_QUERY_RESULTS = 10_000;
+let isolate: string | undefined;
+// Random values are not allowed at global scope, so the id is made on first use, inside a handler.
+const isolateId = (): string => (isolate ??= crypto.randomUUID().slice(0, 8));
 const QUERY_TIMEOUT_MS = 10_000;
 
 export class ApiError extends Error {
@@ -59,6 +62,9 @@ export type QueryMetrics = {
   manifestMs: number; tailMs: number; evaluationMs: number; totalMs: number; tailTxs: number; restarts: number; waitedMs: number;
   /** Scans the engine made, fact writes they read, and what reading them took from R2. */
   source: SourceMetrics | null;
+  /** The isolate that answered, and its segment caches after the query: what a load generator needs to tell isolates apart. */
+  isolate?: string;
+  cache?: ReturnType<typeof segmentCacheStats>;
 };
 export type QueryAnswer = Readonly<{
   rows: readonly Readonly<Record<string, DatalogValue>>[];
@@ -134,6 +140,8 @@ export async function query(env: Env, graphInput: string, body: QueryBody): Prom
     }
     metrics.evaluationMs = Date.now() - t2;
     metrics.totalMs = Date.now() - started;
+    metrics.isolate = isolateId();
+    metrics.cache = segmentCacheStats();
     const stillAbove = tails.filter(({ tail }) => tail.txs.length > 0).map(({ p }) => p);
     const answer: QueryAnswer = {
       rows, watermark, snapshotSeq: watermark, consistency,

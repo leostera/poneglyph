@@ -267,12 +267,56 @@ async function readRange(store: SegmentStore, name: string, offset: number, leng
   return text;
 }
 
-// Per-isolate caches; segments are immutable, so nothing here goes stale.
-const HEADER_CACHE_ENTRIES = 4_096;
-const BLOCK_CACHE_ENTRIES = 200_000;
-const headers = new Map<string, SegmentHeader>();
-const blockCache = new Map<string, readonly unknown[]>();
-let cachedEntries = 0;
+/** Least recently used first out, bounded by the bytes its values were read from. */
+export class ByteLru<V> {
+  private readonly entries = new Map<string, { value: V; bytes: number }>();
+  private held = 0;
+  evictions = 0;
+
+  constructor(private readonly limit: number) {}
+
+  get(key: string): V | undefined {
+    const entry = this.entries.get(key);
+    if (entry === undefined) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry.value;
+  }
+
+  set(key: string, value: V, bytes: number): void {
+    if (bytes > this.limit) return;
+    const prior = this.entries.get(key);
+    if (prior) {
+      this.entries.delete(key);
+      this.held -= prior.bytes;
+    }
+    this.entries.set(key, { value, bytes });
+    this.held += bytes;
+    for (const [oldest, entry] of this.entries) {
+      if (this.held <= this.limit) break;
+      this.entries.delete(oldest);
+      this.held -= entry.bytes;
+      this.evictions++;
+    }
+  }
+
+  stats(): Readonly<{ entries: number; bytes: number; evictions: number }> {
+    return { entries: this.entries.size, bytes: this.held, evictions: this.evictions };
+  }
+}
+
+// Per-isolate caches; segments are immutable, so nothing here goes stale. Bounded in the bytes read,
+// since an isolate has 128 MB and parsed JSON takes a few times its text: a cache counted in entries
+// (200,000 of them, before) holds 80 MB or more of facts, and a busy isolate then spends its time
+// collecting garbage.
+const HEADER_CACHE_BYTES = 16 * 2 ** 20;
+const BLOCK_CACHE_BYTES = 16 * 2 ** 20;
+const headers = new ByteLru<SegmentHeader>(HEADER_CACHE_BYTES);
+const blockCache = new ByteLru<readonly unknown[]>(BLOCK_CACHE_BYTES);
+
+export function segmentCacheStats() {
+  return { headers: headers.stats(), blocks: blockCache.stats() };
+}
 
 export async function readHeader(store: SegmentStore, ref: SegmentRef, metrics: ReadMetrics): Promise<SegmentHeader> {
   const cached = headers.get(ref.name);
@@ -282,8 +326,7 @@ export async function readHeader(store: SegmentStore, ref: SegmentRef, metrics: 
   }
   const text = await readRange(store, ref.name, 0, LENGTH_DIGITS + ref.headerBytes, metrics);
   const header = parseHeader(JSON.parse(text.slice(LENGTH_DIGITS)));
-  if (headers.size >= HEADER_CACHE_ENTRIES) headers.delete(headers.keys().next().value!);
-  headers.set(ref.name, header);
+  headers.set(ref.name, header, ref.headerBytes);
   return header;
 }
 
@@ -312,13 +355,7 @@ export async function readBlock(store: SegmentStore, ref: SegmentRef, section: S
   metrics.blocksRead++;
   const entries = JSON.parse(text) as unknown[];
   if (!Array.isArray(entries) || entries.length !== block.entries) throw new Error(`segment ${ref.name} has a damaged block`);
-  while (cachedEntries + entries.length > BLOCK_CACHE_ENTRIES && blockCache.size > 0) {
-    const [oldest, held] = blockCache.entries().next().value!;
-    blockCache.delete(oldest);
-    cachedEntries -= held.length;
-  }
-  blockCache.set(key, entries);
-  cachedEntries += entries.length;
+  blockCache.set(key, entries, block.length);
   return entries;
 }
 
@@ -332,15 +369,20 @@ export function aveEntry(entry: unknown): AveEntry {
   return { dv: { type: integer === 1 ? "integer" : "string", value }, count, fact: fromWire(wire) };
 }
 
-/** Every fact in a segment, for compaction: one GET of the whole object. */
-export async function readAllFacts(bucket: R2Bucket, ref: SegmentRef): Promise<IndexedFact[]> {
-  const object = await bucket.get(ref.name);
-  if (object === null) throw new Error(`segment ${ref.name} is missing`);
-  // Offsets count bytes, so decode from the bytes.
-  const bytes = new Uint8Array(await object.arrayBuffer());
+/** Every fact in a segment, for compaction: its header, then its EAV blocks in one ranged GET, not the AVE half. */
+export async function readEavFacts(bucket: R2Bucket, ref: SegmentRef): Promise<IndexedFact[]> {
+  const ranged = async (offset: number, length: number): Promise<Uint8Array> => {
+    const object = await bucket.get(ref.name, { range: { offset, length } });
+    if (object === null) throw new Error(`segment ${ref.name} is missing`);
+    return new Uint8Array(await object.arrayBuffer());
+  };
   const decoder = new TextDecoder();
-  const headerLength = Number(decoder.decode(bytes.subarray(0, LENGTH_DIGITS)));
-  const header = parseHeader(JSON.parse(decoder.decode(bytes.subarray(LENGTH_DIGITS, LENGTH_DIGITS + headerLength))));
-  const start = LENGTH_DIGITS + headerLength;
-  return header.eav.flatMap((b) => (JSON.parse(decoder.decode(bytes.subarray(start + b.offset, start + b.offset + b.length))) as unknown[]).map(fromWire));
+  const header = parseHeader(JSON.parse(decoder.decode((await ranged(0, LENGTH_DIGITS + ref.headerBytes)).subarray(LENGTH_DIGITS))));
+  if (header.eav.length === 0) return [];
+  const last = header.eav[header.eav.length - 1]!;
+  // Offsets count bytes, so decode from the bytes; EAV blocks come first, from offset 0.
+  const bytes = await ranged(LENGTH_DIGITS + ref.headerBytes, last.offset + last.length);
+  const facts: IndexedFact[] = [];
+  for (const b of header.eav) for (const w of JSON.parse(decoder.decode(bytes.subarray(b.offset, b.offset + b.length))) as unknown[]) facts.push(fromWire(w));
+  return facts;
 }

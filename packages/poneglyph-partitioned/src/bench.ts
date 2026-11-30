@@ -16,7 +16,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { accessConfig, authenticate, isCrossSiteWrite, isRefusal, refusal, type AccessEnv } from "./access.ts";
-import type { GraphStatus, QueryAnswer, QueryBody, TransactBody, TransactReceipt } from "./api.ts";
+import type { GraphStatus, QueryAnswer, QueryBody, QueryMetrics, TransactBody, TransactReceipt } from "./api.ts";
 import { Histogram, latencyOf, type HistogramData } from "./histogram.ts";
 import type { ApiResult, PoneglyphApi } from "./index.ts";
 import { epochOf } from "./keys.ts";
@@ -141,12 +141,27 @@ export type SecondStats = {
   query: HistogramData;
 };
 
-/** `checked`: answers compared with a pool's expected ones, warm-up included; `wrong`: those that differed. */
-export type KindStats = { n: number; checked: number; wrong: number; errors: Record<string, number>; rows: number; r2Gets: number; edgeHits: number; blocksRead: number; cacheHits: number; tuplesRead: number; scans: number; latency: HistogramData };
+/**
+ * `checked`: answers compared with a pool's expected ones, warm-up included; `wrong`: those that
+ * differed. `latency` is the driver's (from when the query was due to its answer); `server` is the
+ * API's own time for the same queries (`metrics.totalMs`), so a slow driver shows apart from a slow API.
+ */
+export type KindStats = {
+  n: number; checked: number; wrong: number; errors: Record<string, number>; rows: number; r2Gets: number; edgeHits: number; blocksRead: number;
+  cacheHits: number; tuplesRead: number; scans: number; segmentsTouched: number; segmentsSkipped: number; latency: HistogramData; server: HistogramData;
+};
+
+/** One of a driver's slowest measured queries, with what the API said it spent. */
+export type SlowQuery = Readonly<{ kind: string; id: string | null; latencyMs: number; error: string | null; metrics: QueryMetrics | null }>;
+
+/** An API isolate as the queries it answered saw it: how many, and its caches at the last one. */
+export type ApiIsolate = { queries: number; cache: QueryMetrics["cache"] | null };
 
 export type DriverResult = Readonly<{
   driver: number; colo: string | null; isolate: string; seconds: SecondStats[]; kinds: Record<string, KindStats>;
   errorSamples: string[]; acked: number; ackedFacts: number; unknown: number; maxAckedTs: number;
+  /** Measured queries only. */
+  queryLatency: HistogramData; slowest: SlowQuery[]; apiIsolates: Record<string, ApiIsolate>;
 }>;
 
 type DriverInput = PointConfig & Readonly<{ graphId: string; driver: number; drivers: number; startAt: number; writeRate: number; queryRate: number }>;
@@ -212,7 +227,16 @@ export class LoadDriverDO extends DurableObject<BenchEnv> {
     const writeHist = seconds.map(() => new Histogram());
     const readHist = seconds.map(() => new Histogram());
     const queryHist = seconds.map(() => new Histogram());
-    const kinds = new Map<string, KindStats & { hist: Histogram }>();
+    const kinds = new Map<string, KindStats & { hist: Histogram; serverHist: Histogram }>();
+    const measuredQueries = new Histogram();
+    const slowest: SlowQuery[] = [];
+    const apiIsolates: Record<string, ApiIsolate> = {};
+    const noteSlow = (q: SlowQuery) => {
+      if (slowest.length >= 10 && q.latencyMs <= slowest[slowest.length - 1]!.latencyMs) return;
+      slowest.push(q);
+      slowest.sort((a, b) => b.latencyMs - a.latencyMs);
+      if (slowest.length > 10) slowest.pop();
+    };
     const errorSamples: string[] = [];
     const inFlight = new Set<Promise<void>>();
     let acked = 0, ackedFacts = 0, unknown = 0, maxAckedTs = 0;
@@ -283,15 +307,27 @@ export class LoadDriverDO extends DurableObject<BenchEnv> {
       const result = await api.query(input.graphId, { query: text });
       const latency = Date.now() - dueAt;
       s.queries++;
-      const stats = kinds.get(kind) ?? { n: 0, checked: 0, wrong: 0, errors: {}, rows: 0, r2Gets: 0, edgeHits: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0, latency: empty(), hist: new Histogram() };
+      const stats = kinds.get(kind) ?? {
+        n: 0, checked: 0, wrong: 0, errors: {}, rows: 0, r2Gets: 0, edgeHits: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0,
+        segmentsTouched: 0, segmentsSkipped: 0, latency: empty(), server: empty(), hist: new Histogram(), serverHist: new Histogram(),
+      };
       kinds.set(kind, stats);
       if (!result.ok) {
         s.queryErrors++;
-        if (measured) stats.errors[String(result.status)] = (stats.errors[String(result.status)] ?? 0) + 1;
+        if (measured) {
+          stats.errors[String(result.status)] = (stats.errors[String(result.status)] ?? 0) + 1;
+          noteSlow({ kind, id: expected?.id ?? null, latencyMs: latency, error: `${result.status} ${result.error}`, metrics: null });
+        }
         sample(`query ${kind} ${expected?.id ?? ""} ${result.status} ${result.error}`);
         return;
       }
       q.record(latency);
+      const isolateSeen = result.value.metrics.isolate;
+      if (isolateSeen !== undefined) {
+        const seen = (apiIsolates[isolateSeen] ??= { queries: 0, cache: null });
+        seen.queries++;
+        seen.cache = result.value.metrics.cache ?? null;
+      }
       // Checked during the warm-up too: a wrong answer is wrong whenever it comes.
       if (expected !== null) stats.checked++;
       if (expected !== null && (result.value.rows.length !== expected.rows || rowsDigest(result.value.rows) !== expected.digest)) {
@@ -303,6 +339,9 @@ export class LoadDriverDO extends DurableObject<BenchEnv> {
       stats.n++;
       stats.rows += result.value.rows.length;
       stats.hist.record(latency);
+      stats.serverHist.record(result.value.metrics.totalMs);
+      measuredQueries.record(latency);
+      noteSlow({ kind, id: expected?.id ?? null, latencyMs: latency, error: null, metrics: { ...result.value.metrics, cache: undefined } });
       if (m) {
         stats.edgeHits += m.edgeHits;
         stats.r2Gets += m.r2Gets;
@@ -310,6 +349,8 @@ export class LoadDriverDO extends DurableObject<BenchEnv> {
         stats.cacheHits += m.cacheHits;
         stats.tuplesRead += m.tuplesRead;
         stats.scans += m.scans;
+        stats.segmentsTouched += m.segmentsTouched;
+        stats.segmentsSkipped += m.segmentsSkipped ?? 0;
       }
     };
 
@@ -362,8 +403,11 @@ export class LoadDriverDO extends DurableObject<BenchEnv> {
       s.read = readHist[i]!.toData();
       s.query = queryHist[i]!.toData();
     });
-    const kindsOut = Object.fromEntries([...kinds].map(([k, { hist, ...rest }]) => [k, { ...rest, latency: hist.toData() }]));
-    return { driver: input.driver, colo, isolate: isolateId(), seconds, kinds: kindsOut, errorSamples, acked, ackedFacts, unknown, maxAckedTs };
+    const kindsOut = Object.fromEntries([...kinds].map(([k, { hist, serverHist, ...rest }]) => [k, { ...rest, latency: hist.toData(), server: serverHist.toData() }]));
+    return {
+      driver: input.driver, colo, isolate: isolateId(), seconds, kinds: kindsOut, errorSamples, acked, ackedFacts, unknown, maxAckedTs,
+      queryLatency: measuredQueries.toData(), slowest, apiIsolates,
+    };
   }
 }
 
@@ -502,6 +546,10 @@ async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progres
     watermarks,
     shardFlushes: status.ok ? status.value.shards.map((s) => ({ shard: s.shard, flushes: s.flushes })) : [],
     failedDrivers,
+    // Where the query tail is: each driver's measured queries, the API isolates that answered them, and the slowest ones.
+    queryDrivers: results.filter((r) => r.queryLatency).map((r) => ({ driver: r.driver, colo: r.colo, isolate: r.isolate, latencyMs: latencyOf(r.queryLatency) })),
+    apiIsolates: mergeIsolates(results.map((r) => r.apiIsolates ?? {})),
+    slowestQueries: results.flatMap((r) => r.slowest ?? []).sort((a, b) => b.latencyMs - a.latencyMs).slice(0, 20),
     errorSamples: results.flatMap((r) => r.errorSamples).slice(0, 40),
     drivers_raw: results.map((r) => ({ driver: r.driver, colo: r.colo, seconds: r.seconds })),
   };
@@ -512,6 +560,18 @@ async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progres
     key, ...brief, storage: { ...record.storage, partitions: undefined },
     indexing: summarizeFlushes(shardFlushes.flatMap((s) => s.flushes), startAt, endAt),
   };
+}
+
+function mergeIsolates(all: readonly Record<string, ApiIsolate>[]): Record<string, ApiIsolate> {
+  const out: Record<string, ApiIsolate> = {};
+  for (const one of all) {
+    for (const [id, seen] of Object.entries(one)) {
+      const merged = (out[id] ??= { queries: 0, cache: null });
+      merged.queries += seen.queries;
+      merged.cache = seen.cache;
+    }
+  }
+  return out;
 }
 
 /** Aggregates over the measured seconds only (after the warm-up). */
@@ -540,20 +600,28 @@ function summarize(config: PointConfig, results: readonly DriverResult[]) {
     const l = latencyOf(h.toData()), lq = latencyOf(hq.toData());
     perSecond.push({ second, due: sDue, ok: sOk, errors: sErr, p50: l.p50, p99: l.p99, queries: sQ, queryP99: lq.p99, lagMaxMs: sLag });
   }
-  const byKind: Record<string, Omit<KindStats, "latency"> & { latencyMs: ReturnType<typeof latencyOf>; rowsPerQuery: number; r2GetsPerQuery: number; edgeHitsPerQuery: number; tuplesPerQuery: number }> = {};
+  const byKind: Record<string, Omit<KindStats, "latency" | "server"> & {
+    latencyMs: ReturnType<typeof latencyOf>; serverMs: ReturnType<typeof latencyOf>; rowsPerQuery: number; r2GetsPerQuery: number; edgeHitsPerQuery: number; tuplesPerQuery: number;
+    segmentsTouchedPerQuery: number; segmentsSkippedPerQuery: number;
+  }> = {};
   const kindNames = [...new Set(results.flatMap((r) => Object.keys(r.kinds)))].sort();
   for (const kind of kindNames) {
     const parts = results.map((r) => r.kinds[kind]).filter((k): k is KindStats => k !== undefined);
     if (parts.length === 0) continue;
-    const h = new Histogram();
-    const sum = { n: 0, checked: 0, wrong: 0, errors: {} as Record<string, number>, rows: 0, r2Gets: 0, edgeHits: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0 };
+    const h = new Histogram(), server = new Histogram();
+    const sum = { n: 0, checked: 0, wrong: 0, errors: {} as Record<string, number>, rows: 0, r2Gets: 0, edgeHits: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0, segmentsTouched: 0, segmentsSkipped: 0 };
     for (const p of parts) {
       h.merge(p.latency);
+      if (p.server) server.merge(p.server);
       sum.n += p.n; sum.checked += p.checked ?? 0; sum.wrong += p.wrong ?? 0; sum.rows += p.rows; sum.r2Gets += p.r2Gets; sum.edgeHits += p.edgeHits; sum.blocksRead += p.blocksRead; sum.cacheHits += p.cacheHits; sum.tuplesRead += p.tuplesRead; sum.scans += p.scans;
+      sum.segmentsTouched += p.segmentsTouched ?? 0; sum.segmentsSkipped += p.segmentsSkipped ?? 0;
       for (const [k, v] of Object.entries(p.errors)) sum.errors[k] = (sum.errors[k] ?? 0) + v;
     }
     const per = (x: number) => (sum.n === 0 ? 0 : x / sum.n);
-    byKind[kind] = { ...sum, latencyMs: latencyOf(h.toData()), rowsPerQuery: per(sum.rows), r2GetsPerQuery: per(sum.r2Gets), edgeHitsPerQuery: per(sum.edgeHits), tuplesPerQuery: per(sum.tuplesRead) };
+    byKind[kind] = {
+      ...sum, latencyMs: latencyOf(h.toData()), serverMs: latencyOf(server.toData()), rowsPerQuery: per(sum.rows), r2GetsPerQuery: per(sum.r2Gets), edgeHitsPerQuery: per(sum.edgeHits),
+      tuplesPerQuery: per(sum.tuplesRead), segmentsTouchedPerQuery: per(sum.segmentsTouched), segmentsSkippedPerQuery: per(sum.segmentsSkipped),
+    };
   }
   return {
     measuredS: config.durationS, offeredPerS: due / config.durationS, okPerS: ok / config.durationS,

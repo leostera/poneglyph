@@ -10,7 +10,7 @@ import { ApiError, query, status, transact, type TransactReceipt } from "../src/
 import type { Env } from "../src/env.ts";
 import { ActiveFacts, compareFacts, resolveActive, type IndexedFact } from "../src/facts.ts";
 import { epochOf } from "../src/keys.ts";
-import { aveEntriesOf, avePrefix, blockMayHold, blocksFor, eavPrefix, encodeSegment, entriesUnder, readAllFacts, type SegmentHeader, type SegmentRef } from "../src/segment.ts";
+import { aveEntriesOf, avePrefix, blockMayHold, blocksFor, eavPrefix, encodeSegment, entriesUnder, readEavFacts, type SegmentHeader, type SegmentRef } from "../src/segment.ts";
 import { factValueToDatalogValues } from "../../poneglyph/src/datalog/value.js";
 import { fromWire } from "../src/facts.ts";
 
@@ -80,7 +80,7 @@ describe("segments", () => {
     const { bytes, ref } = encodeSegment(facts, 10);
     const name = `test/segments/${Date.now()}.seg`;
     await testEnv.INDEX.put(name, bytes);
-    const back = await readAllFacts(testEnv.INDEX, { name, ...ref } satisfies SegmentRef);
+    const back = await readEavFacts(testEnv.INDEX, { name, ...ref } satisfies SegmentRef);
     expect(back.sort(compareFacts)).toEqual(facts);
     expect(ref.facts).toBe(700);
   });
@@ -131,7 +131,7 @@ describe("queries on the index", () => {
     const s = await waitForWatermark(graph, last);
     await waitForWatermark(graph, last + 30); // a couple more flushes, so compaction has run below the watermark
     await new Promise((resolve) => setTimeout(resolve, 600));
-    const compacted = (await status(testEnv, graph)).shards.flatMap((sh) => sh.flushes).reduce((n, f) => n + f.compacted, 0);
+    const compacted = (await status(testEnv, graph)).shards.reduce((n, sh) => n + sh.compactions.runs, 0);
     expect(compacted).toBeGreaterThan(0);
     expect(s.root.indexed.facts).toBe(all.length);
 

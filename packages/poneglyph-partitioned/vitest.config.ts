@@ -12,6 +12,8 @@ export default defineConfig({
           DEFAULT_PARTITIONS: "4",
           LOCATION_HINT: "weur",
           TOKEN_WINDOW_MS: "10000",
+          // Tests fire the index check themselves (runDurableObjectAlarm), so none fires after a test has ended.
+          INDEX_CHECK_MS: "600000",
           CACHE_ORIGIN: "https://poneglyph.test",
           GIT_COMMIT: "test",
           ACCESS_TEAM_DOMAIN: "test.cloudflareaccess.com",

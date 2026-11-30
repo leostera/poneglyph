@@ -1,5 +1,5 @@
 // The prototype end to end in workerd: real partitions, the indexer's alarm, and R2.
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { ApiError, query, status, transact, type TransactReceipt } from "../src/api.ts";
@@ -179,7 +179,7 @@ describe("the index", () => {
 });
 
 describe("a shard that is behind", () => {
-  it("catches up on big transactions in whole epochs of about maxFacts each, every fact once", async () => {
+  it("catches up in whole epochs of about maxFacts read or maxBytes handed over each, every fact once", async () => {
     const graph = freshGraph(1);
     const first = await write(graph, Array.from({ length: 1_000 }, (_, j) => fact(`app:task:0-${j}`, "open")));
     for (let i = 1; i < 6; i++) {
@@ -188,26 +188,52 @@ describe("a shard that is behind", () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 120)); // every write's epoch closes
     const stub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
-    const seen = new Set<string>();
-    let from = epochOf(first.key.ts) - 1, steps = 0;
-    for (;;) {
-      const h = await runInDurableObject(stub, (p: PartitionDO) => p.handoff({ partition: 0, from, maxFacts: 1_500, shard: 0, shards: 1 }));
-      steps++;
-      for (const [ts, , offset, index] of h.facts) {
-        expect(epochOf(ts)).toBeGreaterThan(from);
-        expect(epochOf(ts)).toBeLessThanOrEqual(h.covered);
-        seen.add(`${ts}/${offset}/${index}`);
+    const walk = async (maxFacts: number, maxBytes: number) => {
+      const seen = new Set<string>();
+      const sizes: number[] = [];
+      let from = epochOf(first.key.ts) - 1;
+      for (;;) {
+        const h = await runInDurableObject(stub, (p: PartitionDO) => p.handoff({ partition: 0, from, maxFacts, maxBytes, shard: 0, shards: 1 }));
+        sizes.push(h.facts.length);
+        for (const [ts, , offset, index] of h.facts) {
+          expect(epochOf(ts)).toBeGreaterThan(from);
+          expect(epochOf(ts)).toBeLessThanOrEqual(h.covered);
+          seen.add(`${ts}/${offset}/${index}`);
+        }
+        if (h.covered >= h.closed) return { seen, sizes, covered: h.covered };
+        expect(h.covered).toBeGreaterThan(from);
+        from = h.covered;
       }
-      // Whole epochs, so a step may pass the budget by at most one epoch's transactions.
-      expect(h.facts.length).toBeLessThanOrEqual(1_500 + 1_000);
-      if (h.covered >= h.closed) break;
-      expect(h.covered).toBeGreaterThan(from);
-      from = h.covered;
-    }
-    expect(steps).toBeGreaterThan(1);
-    expect(seen.size).toBe(6_000);
+    };
+    // Whole epochs, so a step may pass its budget by at most one epoch's transactions (1,000 facts here).
+    const byFacts = await walk(1_500, Number.MAX_SAFE_INTEGER);
+    expect(byFacts.sizes.length).toBeGreaterThan(1);
+    expect(Math.max(...byFacts.sizes)).toBeLessThanOrEqual(1_500 + 1_000);
+    expect(byFacts.seen.size).toBe(6_000);
+    // One epoch's facts here take about 100 KB, over this budget: each step is one epoch.
+    const byBytes = await walk(Number.MAX_SAFE_INTEGER, 20_000);
+    expect(byBytes.sizes.filter((n) => n > 0)).toEqual([1_000, 1_000, 1_000, 1_000, 1_000, 1_000]);
+    expect(byBytes.seen.size).toBe(6_000);
     // The shard indexes them too: wait for it, so no flush is left running when the test ends.
-    const s = await waitForWatermark(graph, from);
+    const s = await waitForWatermark(graph, byBytes.covered);
     expect(s.root.indexed.facts).toBe(6_000);
+  });
+});
+
+describe("the index check", () => {
+  it("starts the shards while the partition holds rows the index has not reached", async () => {
+    const graph = freshGraph(1);
+    const stub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
+    // As if the shards had just been started, and then stopped: the write below does not start them.
+    await runInDurableObject(stub, (p: PartitionDO) => {
+      (p as unknown as { lastIndexerStart: number }).lastIndexerStart = Date.now();
+    });
+    const receipt = await write(graph, [fact("app:task:1", "open")]);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect((await status(testEnv, graph)).root.watermark).toBe(0);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await waitForWatermark(graph, epochOf(receipt.key.ts));
+    // Still set: the partition holds the row until the token window is over.
+    expect(await runInDurableObject(stub, (_p: PartitionDO, state) => state.storage.getAlarm())).not.toBeNull();
   });
 });

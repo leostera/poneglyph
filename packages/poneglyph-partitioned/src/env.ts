@@ -17,11 +17,13 @@ export interface Env extends AccessEnv {
   LOCATION_HINT: string;
   /** How long a partition keeps a row after the index has it, and so honours its client request tokens. */
   TOKEN_WINDOW_MS: string;
+  /** How often a partition holding rows the index has not reached checks that the index shards run. */
+  INDEX_CHECK_MS: string;
   /** The Worker's own origin, for Cache API keys of segment ranges; empty to read R2 only. */
   CACHE_ORIGIN: string;
 }
 
-export type Settings = Readonly<{ locationHint: DurableObjectLocationHint; tokenWindowMs: number; defaultPartitions: number }>;
+export type Settings = Readonly<{ locationHint: DurableObjectLocationHint; tokenWindowMs: number; indexCheckMs: number; defaultPartitions: number }>;
 
 const HINTS = new Set(["wnam", "enam", "sam", "weur", "eeur", "apac", "oc", "afr", "me"]);
 const MAX_PARTITIONS = 512;
@@ -30,10 +32,12 @@ const MAX_SHARDS = 32;
 export function settings(env: Env): Settings {
   const tokenWindowMs = Number(env.TOKEN_WINDOW_MS);
   const defaultPartitions = Number(env.DEFAULT_PARTITIONS);
+  const indexCheckMs = Number(env.INDEX_CHECK_MS);
   if (!Number.isSafeInteger(tokenWindowMs) || tokenWindowMs < 10_000) throw new Error("TOKEN_WINDOW_MS must be at least 10000");
+  if (!Number.isSafeInteger(indexCheckMs) || indexCheckMs < 1_000) throw new Error("INDEX_CHECK_MS must be at least 1000");
   if (!Number.isSafeInteger(defaultPartitions) || defaultPartitions < 1 || defaultPartitions > MAX_PARTITIONS) throw new Error("DEFAULT_PARTITIONS is out of range");
   if (!HINTS.has(env.LOCATION_HINT)) throw new Error("LOCATION_HINT must be a Durable Object location hint");
-  return { locationHint: env.LOCATION_HINT as DurableObjectLocationHint, tokenWindowMs, defaultPartitions };
+  return { locationHint: env.LOCATION_HINT as DurableObjectLocationHint, tokenWindowMs, indexCheckMs, defaultPartitions };
 }
 
 export type Layout = Readonly<{ partitions: number; shards: number }>;
