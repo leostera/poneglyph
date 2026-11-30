@@ -1,0 +1,281 @@
+// One partition of a graph: a short log of whole transactions (RFD0008, "Partitions").
+//
+// A write is stamped with a key and stored in one SQLite row with the other calls that arrived
+// while the previous commit was in flight (group commit). The partition reads nothing to answer a
+// write: client request tokens are looked up in memory, in a map rebuilt from the rows it still
+// holds when it starts. Rows go once the watermark has passed them and the token window too.
+
+import { DurableObject } from "cloudflare:workers";
+import type { FactDraft } from "../../poneglyph/src/domain/fact.js";
+import { indexerStub, partitionsOf, settings, type Env } from "./env.ts";
+import type { StoredTx } from "./facts.ts";
+import { epochOf, stampTs, wallEpoch, type Key } from "./keys.ts";
+
+const MAX_ROW_BYTES = 1_500_000; // under SQLite's 2 MB per value
+const TRIM_EVERY_MS = 10_000;
+const START_INDEXER_EVERY_MS = 60_000;
+
+export type AppendInput = Readonly<{
+  graph: string;
+  partition: number;
+  facts: readonly FactDraft[];
+  tokenHash: string | null;
+  payloadHash: string;
+  session: string;
+  after: number;
+  /** The request's size, to keep one SQLite row under 2 MB without serializing twice. */
+  bytes: number;
+}>;
+
+export type AppendResult =
+  | Readonly<{ kind: "stored" | "replayed"; txId: string; key: Key }>
+  | Readonly<{ kind: "conflict" }>;
+
+/** `covered`: the highest epoch whose transactions are all in `txs` (or were handed off before). */
+export type Handoff = Readonly<{ closed: number; covered: number; txs: StoredTx[] }>;
+export type Tail = Readonly<{ txs: StoredTx[]; floor: number }>;
+
+type StoredEntry = StoredTx & Readonly<{ tokenHash: string | null; payloadHash: string; bytes: number }>;
+type RowMeta = { seq: number; epochMax: number; createdAt: number; tokens: [hash: string, txId: string][] };
+type TokenRecord = Readonly<{ txId: string; key: Key; payloadHash: string }>;
+type Waiting = { input: AppendInput; resolve: (r: AppendResult) => void; reject: (e: unknown) => void };
+
+export type PartitionStats = Readonly<{
+  partition: number; commits: number; txs: number; replays: number; conflicts: number; maxBatch: number;
+  rows: number; tokens: number; closed: number; floor: number; indexed: number; lastEpoch: number; pending: number; startedAt: number;
+}>;
+
+export class PartitionDO extends DurableObject<Env> {
+  private readonly sql = this.ctx.storage.sql;
+  private rows: RowMeta[] = [];
+  private readonly tokens = new Map<string, TokenRecord>();
+  private readonly inFlightTokens = new Map<string, Promise<AppendResult>>();
+  private pending: Waiting[] = [];
+  private flushing = false;
+  private partition = -1;
+  private lastTs = 0;
+  private nextOffset = 0;
+  private closed = 0;
+  private floor = 0;
+  private indexed = 0;
+  private lastTrim = 0;
+  private lastIndexerStart = 0;
+  private readonly counters = { commits: 0, txs: 0, replays: 0, conflicts: 0, maxBatch: 0, startedAt: Date.now() };
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    void ctx.blockConcurrencyWhile(async () => this.load());
+  }
+
+  private load(): void {
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS log (
+      seq INTEGER PRIMARY KEY, epoch_max INTEGER NOT NULL, ts_max INTEGER NOT NULL, offset_max INTEGER NOT NULL,
+      created_at INTEGER NOT NULL, tokens TEXT NOT NULL, batch TEXT NOT NULL)`);
+    this.sql.exec("CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER NOT NULL)");
+    for (const row of this.sql.exec<{ name: string; value: number }>("SELECT name, value FROM state")) {
+      if (row.name === "closed") this.closed = row.value;
+      if (row.name === "floor") this.floor = row.value;
+      if (row.name === "partition") this.partition = row.value;
+    }
+    // Rebuild the token map from the rows' small `tokens` column; `batch` is not read.
+    for (const row of this.sql.exec<{ seq: number; epoch_max: number; ts_max: number; offset_max: number; created_at: number; tokens: string }>(
+      "SELECT seq, epoch_max, ts_max, offset_max, created_at, tokens FROM log ORDER BY seq")) {
+      const entries = JSON.parse(row.tokens) as [string, string, number, number, number, string][];
+      for (const [hash, txId, ts, partition, offset, payloadHash] of entries) this.tokens.set(hash, { txId, key: { ts, partition, offset }, payloadHash });
+      this.rows.push({ seq: row.seq, epochMax: row.epoch_max, createdAt: row.created_at, tokens: entries.map((e) => [e[0], e[1]]) });
+      this.lastTs = Math.max(this.lastTs, row.ts_max);
+      this.nextOffset = Math.max(this.nextOffset, row.offset_max + 1);
+    }
+  }
+
+  private remember(partition: number): void {
+    if (this.partition === partition) return;
+    if (this.partition !== -1) throw new Error(`partition ${this.partition} was called as ${partition}`);
+    this.partition = partition;
+    this.setState("partition", partition);
+  }
+
+  /** The indexer keeps itself scheduled; partitions only start it, at most once a minute each. */
+  private ensureIndexer(graph: string): void {
+    const now = Date.now();
+    if (now - this.lastIndexerStart < START_INDEXER_EVERY_MS) return;
+    this.lastIndexerStart = now;
+    const partitions = partitionsOf(this.env, graph);
+    void indexerStub(this.env, graph).start({ graph, partitions }).catch((error: unknown) => {
+      this.lastIndexerStart = 0;
+      console.error(JSON.stringify({ event: "partition.indexer_start_failed", error: String(error) }));
+    });
+  }
+
+  private setState(name: string, value: number): void {
+    this.sql.exec("INSERT INTO state (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value", name, value);
+  }
+
+  async append(input: AppendInput): Promise<AppendResult> {
+    this.remember(input.partition);
+    this.ensureIndexer(input.graph);
+    if (input.tokenHash !== null) {
+      const prior = this.tokens.get(input.tokenHash);
+      if (prior) return this.replay(prior.payloadHash === input.payloadHash ? { kind: "replayed", txId: prior.txId, key: prior.key } : { kind: "conflict" });
+      const inFlight = this.inFlightTokens.get(input.tokenHash);
+      if (inFlight) {
+        const first = await inFlight;
+        const record = this.tokens.get(input.tokenHash);
+        if (first.kind === "conflict" || !record) return first;
+        return this.replay(record.payloadHash === input.payloadHash ? { kind: "replayed", txId: record.txId, key: record.key } : { kind: "conflict" });
+      }
+    }
+    const result = new Promise<AppendResult>((resolve, reject) => {
+      this.pending.push({ input, resolve, reject });
+      if (!this.flushing) void this.flush();
+    });
+    if (input.tokenHash !== null) {
+      const hash = input.tokenHash;
+      this.inFlightTokens.set(hash, result);
+      void result.finally(() => this.inFlightTokens.delete(hash)).catch(() => {});
+    }
+    return result;
+  }
+
+  private replay(result: AppendResult): AppendResult {
+    if (result.kind === "conflict") this.counters.conflicts++;
+    else this.counters.replays++;
+    return result;
+  }
+
+  /** Commits what is pending as one batch, waits until it is durable, then takes what arrived meanwhile. */
+  private async flush(): Promise<void> {
+    this.flushing = true;
+    try {
+      while (this.pending.length > 0) {
+        const batch = this.pending.splice(0, this.pending.length);
+        const now = Date.now();
+        const entries: StoredEntry[] = batch.map(({ input }) => {
+          const ts = stampTs({ lastTs: this.lastTs, nowMs: now, after: input.after, closedEpoch: this.closed });
+          this.lastTs = ts;
+          return { txId: crypto.randomUUID(), key: { ts, partition: this.partition, offset: this.nextOffset++ }, session: input.session, facts: input.facts, tokenHash: input.tokenHash, payloadHash: input.payloadHash, bytes: input.bytes };
+        });
+        try {
+          for (const group of byRowSize(entries)) this.insertRow(group, now);
+          await this.ctx.storage.sync();
+        } catch (error) {
+          for (const w of batch) w.reject(error);
+          continue;
+        }
+        this.counters.commits++;
+        this.counters.txs += entries.length;
+        this.counters.maxBatch = Math.max(this.counters.maxBatch, entries.length);
+        batch.forEach((w, i) => w.resolve({ kind: "stored", txId: entries[i]!.txId, key: entries[i]!.key }));
+      }
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  private insertRow(group: StoredEntry[], now: number): void {
+    const last = group[group.length - 1]!;
+    const tokens = group.filter((e) => e.tokenHash !== null).map((e) => [e.tokenHash!, e.txId, e.key.ts, e.key.partition, e.key.offset, e.payloadHash] as const);
+    const batch = group.map(({ txId, key, session, facts }) => ({ txId, key, session, facts }));
+    const epochMax = epochOf(last.key.ts);
+    const cursor = this.sql.exec<{ seq: number }>(
+      "INSERT INTO log (epoch_max, ts_max, offset_max, created_at, tokens, batch) VALUES (?, ?, ?, ?, ?, ?) RETURNING seq",
+      epochMax, last.key.ts, last.key.offset, now, JSON.stringify(tokens), JSON.stringify(batch));
+    const seq = cursor.one().seq;
+    this.rows.push({ seq, epochMax, createdAt: now, tokens: tokens.map((t) => [t[0], t[1]]) });
+    for (const [hash, txId, ts, partition, offset, payloadHash] of tokens) this.tokens.set(hash, { txId, key: { ts, partition, offset }, payloadHash });
+  }
+
+  /**
+   * Closes the epochs before the current one and hands the indexer what it holds above `from`,
+   * whole epochs at a time, up to about `maxTxs` transactions. The closed epoch is stored before it
+   * is reported (rule closedEpochsStayClosed), and later writes are stamped above it.
+   */
+  async handoff(input: Readonly<{ partition: number; from: number; maxTxs: number }>): Promise<Handoff> {
+    this.remember(input.partition);
+    const closed = Math.max(this.closed, wallEpoch(Date.now()) - 1);
+    if (closed > this.closed) {
+      this.closed = closed;
+      this.setState("closed", closed);
+    }
+    const txs = this.readAbove(input.from, input.maxTxs + 1).filter((tx) => epochOf(tx.key.ts) <= closed);
+    if (txs.length <= input.maxTxs) return { closed, covered: closed, txs };
+    // Too many: stop before the epoch of the first one over, but always hand over one whole epoch.
+    const cut = epochOf(txs[input.maxTxs]!.key.ts);
+    const first = epochOf(txs[0]!.key.ts);
+    const covered = cut > first ? cut - 1 : first;
+    const all = covered === first && cut === first ? this.readAbove(input.from).filter((tx) => epochOf(tx.key.ts) <= first) : txs.filter((tx) => epochOf(tx.key.ts) <= covered);
+    return { closed, covered, txs: all };
+  }
+
+  /** The session's transactions above the reader's watermark, and how far rows are deleted. (Not `tail`: Workers reserve that name for Tail Workers.) */
+  async sessionTail(input: Readonly<{ session: string; watermark: number }>): Promise<Tail> {
+    return { txs: this.readAbove(input.watermark).filter((tx) => tx.session === input.session), floor: this.floor };
+  }
+
+  /** Transactions in epochs above `epoch`, in key order; stops reading rows once it has `limit`. */
+  private readAbove(epoch: number, limit = Infinity): StoredTx[] {
+    // Stamps never go down, so rows are sorted by epochMax.
+    let lo = 0, hi = this.rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.rows[mid]!.epochMax > epoch) hi = mid;
+      else lo = mid + 1;
+    }
+    const first = lo;
+    if (first === this.rows.length) return [];
+    const txs: StoredTx[] = [];
+    for (const row of this.sql.exec<{ batch: string }>("SELECT batch FROM log WHERE seq >= ? ORDER BY seq", this.rows[first]!.seq)) {
+      for (const tx of JSON.parse(row.batch) as StoredTx[]) if (epochOf(tx.key.ts) > epoch) txs.push(tx);
+      if (txs.length >= limit) break;
+    }
+    return txs;
+  }
+
+  async watermark(input: Readonly<{ watermark: number }>): Promise<void> {
+    this.indexed = Math.max(this.indexed, input.watermark);
+    const now = Date.now();
+    if (now - this.lastTrim >= TRIM_EVERY_MS) {
+      this.lastTrim = now;
+      this.trim(now);
+    }
+  }
+
+  /** Deletes the rows the index holds that are older than the token window. */
+  private trim(now: number): void {
+    const cutoff = now - settings(this.env).tokenWindowMs;
+    let n = 0;
+    while (n < this.rows.length && this.rows[n]!.epochMax <= this.indexed && this.rows[n]!.createdAt < cutoff) n++;
+    if (n === 0) return;
+    const gone = this.rows.splice(0, n);
+    const last = gone[gone.length - 1]!;
+    this.sql.exec("DELETE FROM log WHERE seq <= ?", last.seq);
+    // A token reused after the window maps to a newer row; keep that mapping.
+    for (const row of gone) for (const [hash, txId] of row.tokens) if (this.tokens.get(hash)?.txId === txId) this.tokens.delete(hash);
+    this.floor = Math.max(this.floor, last.epochMax);
+    this.setState("floor", this.floor);
+  }
+
+  async stats(): Promise<PartitionStats> {
+    return {
+      partition: this.partition, ...this.counters, rows: this.rows.length, tokens: this.tokens.size, closed: this.closed,
+      floor: this.floor, indexed: this.indexed, lastEpoch: epochOf(this.lastTs), pending: this.pending.length,
+    };
+  }
+}
+
+function byRowSize(entries: StoredEntry[]): StoredEntry[][] {
+  const groups: StoredEntry[][] = [];
+  let group: StoredEntry[] = [], bytes = 0;
+  for (const e of entries) {
+    const size = e.bytes + 200;
+    if (group.length > 0 && bytes + size > MAX_ROW_BYTES) {
+      groups.push(group);
+      group = [];
+      bytes = 0;
+    }
+    group.push(e);
+    bytes += size;
+  }
+  if (group.length > 0) groups.push(group);
+  return groups;
+}

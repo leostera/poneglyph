@@ -1,0 +1,28 @@
+{
+  "name": "@leostera/poneglyph-partitioned",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "RFD0008 prototype: Poneglyph writes on partitioned logs, with an index in R2. Experiment only.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --config vitest.config.ts",
+    "deploy:api": "bun run typecheck && cf deploy --profile lostera",
+    "deploy:bench": "bun run typecheck && cf deploy --profile lostera --mode bench",
+    "bench": "bun bench/run.ts",
+    "smoke": "bun bench/smoke.ts"
+  },
+  "dependencies": {
+    "jose": "6.2.13"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-beta.sha-91c870c02",
+    "@cloudflare/workers-types": "5.20261011.1",
+    "@types/node": "25.6.0",
+    "cf": "1.0.0-beta.14",
+    "typescript": "5.9.3",
+    "vite": "8.3.4",
+    "@cloudflare/vitest-plugin": "1.4.0",
+    "vitest": "4.1.7"
+  }
+}
