@@ -1,5 +1,7 @@
 # Poneglyph explainer video
 
+> Since 2026-11-30 the video explains the storage [RFD0008](../rfds/RFD0008-fast-state-facts.md) replaced, not the current one.
+
 A five-minute Remotion composition lives here; the silent visual review render is `docs/poneglyph-explainer-preview.mp4`, and the voiced final render belongs at `docs/poneglyph-explainer.mp4`. Its visual direction follows the supplied reference: pure black canvas, italic serif chapter headings, small syntax-colored code, thin data-structure diagrams, restrained colors, and generous negative space. The narration covers sourced facts, append-only history, derived projections, bounded Datalog, commit visibility, and expandable prefix routing. The six-scene script is `script.json` (653 words).
 
 ## Render

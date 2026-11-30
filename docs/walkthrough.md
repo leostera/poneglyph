@@ -1,5 +1,7 @@
 # Poneglyph walkthrough
 
+> Since 2026-11-30 this describes the storage [RFD0008](rfds/RFD0008-fast-state-facts.md) replaced, not the current one: there, a write is one entry in one partition's log, an index in R2 trails it by a few seconds, and a query adds the caller's own newer writes.
+
 An interactive, incremental explanation of how a fact moves through Poneglyph. This is a learning aid, not a replacement for the implementation contracts in [RFD0004](rfds/RFD0004-expandable-cloudflare-sharding.md) and [RFD0005](rfds/RFD0005-write-path-experiment.md).
 
 Try the [interactive transaction-visibility playground](explainers/transactions/index.html) to step through single-shard writes, distributed commits, rejections, and recovery.

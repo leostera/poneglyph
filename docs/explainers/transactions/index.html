@@ -162,6 +162,7 @@
       <div class="eyebrow">Interactive explainer · no backend calls</div>
       <h1>When can a fact be seen?</h1>
       <p class="lede">Follow one Poneglyph transaction through the Worker, its durable ledger, owner trees, and shard leaves. Step through the normal path, a rejection, or a lost reply—and watch what a query is allowed to see.</p>
+      <div class="notice"><span class="notice-mark" aria-hidden="true">i</span><span><strong>This shows the storage RFD0008 replaced on 2026-11-30.</strong> A write is now one entry in one partition's log, an index in R2 trails it by a few seconds, and a query adds the caller's own newer writes.</span></div>
       <div class="notice"><span class="notice-mark" aria-hidden="true">i</span><span><strong>This is a teaching simulation.</strong> It sends no requests and writes no facts. The actor flow and guarantees are based on the current source; sample IDs and owner prefixes are illustrative.</span></div>
 
       <div class="layout">
