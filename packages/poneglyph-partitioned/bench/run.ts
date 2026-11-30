@@ -1,6 +1,6 @@
 // Runs load points on the deployed prototype and saves every point as it finishes.
 //
-//   bun bench/run.ts <suite> [--warmup 10] [--duration 30] [--from 0] [--probe 20] [--set key=value ...] [--name label]
+//   bun bench/run.ts <suite> [--warmup 10] [--duration 30] [--from 0] [--reuse <graph>] [--probe 20] [--set key=value ...] [--name label]
 //
 // Suites:
 //   smoke      1 partition at 50 calls/s for 5 s: the harness and the target work
@@ -90,7 +90,12 @@ const record = {
 };
 save(file, record);
 
+// --reuse <graph> stands for this run's first point, so read points can run on a graph seeded before.
 const graphs: string[] = [];
+{
+  const i = args.indexOf("--reuse");
+  if (i !== -1) graphs.push(String(args[i + 1]));
+}
 for (const [i, point] of chosen.points.entries()) {
   if (i < from) continue;
   const config: Record<string, unknown> = { warmupS, durationS, ...point, ...overrides, point: `${run.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 24)}-${i}`.replace(/^-+/, "") };
@@ -127,7 +132,9 @@ for (const [i, point] of chosen.points.entries()) {
   }
   const writeBroke = s.due > 0 && (s.writeLatencyMs.p99 > 100 || (failed + s.shed) > 0.01 * s.due);
   const readBroke = s.queries > 0 && (s.queryErrors + s.queryShed) > 0.01 * s.queries;
-  const broke = writeBroke || readBroke || (v !== null && (v.lostFacts ?? 0) > 0);
+  // A point that only seeds a graph for reads does not stop the ramp on its write latency.
+  const seeding = chosen.points.slice(i + 1).some((p) => p.graph === `@${i}`);
+  const broke = (writeBroke && !seeding) || readBroke || (v !== null && (v.lostFacts ?? 0) > 0);
   if (chosen.ramp && broke) {
     console.log("  ✗ over budget (write p99 > 100 ms, > 1% failed, or a lost write); the ramp stops here");
     break;
