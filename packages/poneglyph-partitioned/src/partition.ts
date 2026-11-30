@@ -9,6 +9,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { FactDraft } from "../../poneglyph/src/domain/fact.js";
 import { layoutOf, settings, shardStub, type Env } from "./env.ts";
 import { bucketOf, type StoredTx, type WireFact } from "./facts.ts";
+import { Histogram, type HistogramData } from "./histogram.ts";
 import { BUCKETS } from "./source.ts";
 import { epochOf, stampTs, wallEpoch, type Key } from "./keys.ts";
 
@@ -52,6 +53,8 @@ export type PartitionStats = Readonly<{
   /** How many times this partition has started, including this one. */
   boots: number;
   isolate: string;
+  /** From an append's handler starting to its answer: the partition's own service time, queueing in it included. */
+  service: HistogramData;
 }>;
 
 export class PartitionDO extends DurableObject<Env> {
@@ -72,6 +75,7 @@ export class PartitionDO extends DurableObject<Env> {
   private boots = 0;
   private readonly parsed = new Map<number, readonly StoredTx[]>();
   private parsedTxs = 0;
+  private readonly service = new Histogram();
   private readonly counters = { commits: 0, txs: 0, replays: 0, conflicts: 0, maxBatch: 0, startedAt: Date.now() };
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -142,8 +146,12 @@ export class PartitionDO extends DurableObject<Env> {
         return this.replay(record.payloadHash === input.payloadHash ? { kind: "replayed", txId: record.txId, key: record.key } : { kind: "conflict" });
       }
     }
+    const arrived = Date.now();
     const result = new Promise<AppendResult>((resolve, reject) => {
-      this.pending.push({ input, resolve, reject });
+      this.pending.push({ input, resolve: (r) => {
+        this.service.record(Date.now() - arrived);
+        resolve(r);
+      }, reject });
       if (!this.flushing) void this.flush();
     });
     if (input.tokenHash !== null) {
@@ -297,7 +305,7 @@ export class PartitionDO extends DurableObject<Env> {
   async stats(): Promise<PartitionStats> {
     return {
       partition: this.partition, ...this.counters, rows: this.rows.length, tokens: this.tokens.size, closed: this.closed,
-      floor: this.floor, indexed: this.indexed, lastEpoch: epochOf(this.lastTs), pending: this.pending.length, boots: this.boots, isolate: isolateId(),
+      floor: this.floor, indexed: this.indexed, lastEpoch: epochOf(this.lastTs), pending: this.pending.length, boots: this.boots, isolate: isolateId(), service: this.service.toData(),
     };
   }
 }

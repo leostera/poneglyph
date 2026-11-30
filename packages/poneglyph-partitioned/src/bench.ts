@@ -431,8 +431,10 @@ async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progres
       maxBatch: Math.max(0, ...partitions.map((p) => p.maxBatch)),
       restarts: partitions.reduce((n, p) => n + Math.max(0, p.boots - 1), 0),
       root: root.ok ? { counters: root.value.counters, manifests: root.value.manifests, errors: root.value.errors } : null,
+      // Every partition's own service time over the whole point, warm-up included.
+      serviceMs: latencyOf(mergeHistograms(partitions.map((p) => p.service))),
       shards: status.ok ? status.value.shards.map(({ flushes: _f, ...s }) => s) : [],
-      partitions: partitions.map(({ partition, commits, txs, maxBatch, rows, tokens, boots }) => ({ partition, commits, txs, maxBatch, rows, tokens, boots })),
+      partitions: partitions.map(({ partition, commits, txs, maxBatch, rows, tokens, boots, isolate, service }) => ({ partition, commits, txs, maxBatch, rows, tokens, boots, isolate, serviceMs: latencyOf(service) })),
     },
     watermarks,
     shardFlushes: status.ok ? status.value.shards.map((s) => ({ shard: s.shard, flushes: s.flushes })) : [],
@@ -514,6 +516,12 @@ async function at<T>(stage: string, promise: Promise<T>): Promise<T> {
   } catch (error) {
     throw new Error(`${stage}: ${String(error)}`);
   }
+}
+
+function mergeHistograms(parts: readonly HistogramData[]): HistogramData {
+  const h = new Histogram();
+  for (const p of parts) h.merge(p);
+  return h.toData();
 }
 
 function packing(isolates: readonly string[]) {

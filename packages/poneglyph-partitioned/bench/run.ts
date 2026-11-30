@@ -1,6 +1,6 @@
 // Runs load points on the deployed prototype and saves every point as it finishes.
 //
-//   bun bench/run.ts <suite> [--warmup 10] [--duration 30] [--from 0] [--name label]
+//   bun bench/run.ts <suite> [--warmup 10] [--duration 30] [--from 0] [--probe 20] [--set key=value ...] [--name label]
 //
 // Suites:
 //   smoke      1 partition at 50 calls/s for 5 s: the harness and the target work
@@ -15,7 +15,7 @@
 // A point stops a suite's ramp when its p99 is over 100 ms, or more than 1% of calls fail or are
 // shed. Results: bench/results/<stamp>-<suite>.json; each point's raw per-driver seconds stay in
 // the bench Worker's R2 bucket under points/<point>.json.
-import { accessHeaders, BENCH_ORIGIN, ENVIRONMENT, provenance, RESULTS_DIR, save, stamp, versions } from "./harness.ts";
+import { accessHeaders, API_ORIGIN, BENCH_ORIGIN, ENVIRONMENT, provenance, RESULTS_DIR, save, stamp, versions } from "./harness.ts";
 
 type Point = Record<string, number | string>;
 
@@ -29,6 +29,16 @@ const warmupS = flag("warmup", 10);
 const durationS = flag("duration", 30);
 /** Skips the suite's first points (not for suites whose later points read an earlier point's graph). */
 const from = flag("from", 0);
+/** Calls a second this machine sends during each point's measured window, through the public hostname. */
+const probeRate = flag("probe", 0);
+/** Overrides for every point of the suite, such as --set perDriver=200. */
+const overrides: Record<string, number> = {};
+args.forEach((a, i) => {
+  if (a !== "--set") return;
+  const [key, value] = (args[i + 1] ?? "").split("=");
+  if (!key || value === undefined || !Number.isFinite(Number(value))) throw new Error(`--set needs key=number, not ${args[i + 1]}`);
+  overrides[key] = Number(value);
+});
 const label = (() => {
   const i = args.indexOf("--name");
   return i === -1 ? "" : `-${args[i + 1]}`;
@@ -63,13 +73,14 @@ const record = {
   run, suite, ...provenance(),
   environment: ENVIRONMENT,
   versions: await versions(),
-  config: { warmupS, durationS, points: chosen.points },
+  config: { warmupS, durationS, overrides, points: chosen.points },
   notes: [
     "Open-loop load: call i of a driver is due at startAt + i / rate whatever earlier calls did; latency runs from when a call was due to its answer.",
     "Drivers are Durable Objects of a separate Worker, created with the same locationHint as the partitions (advisory). Calls go driver → PoneglyphApi entrypoint (service binding RPC) → partition.",
     "Latency uses Date.now() inside Workers, which advances only across I/O: each sample spans an awaited RPC, to about 1 ms.",
     "Every point writes to a fresh graph. verification.lost counts acknowledged writes missing from the index once the watermark passed the end of the point.",
     "Index shards own field buckets (bucket = hash(field) mod 64, shard = bucket mod shards); a graph's shards default to ceil(partitions / 25). Reads use the default consistency (the watermark) unless noted; read-backs carry the write's read token.",
+    "The probe (--probe) runs on the machine that started the run, over HTTPS to the public hostname through Access: its latency includes the network to the nearest Cloudflare location.",
     "Queries read sorted R2 segments by byte range: an entity lookup reads the EAV blocks under (field, entity), a value lookup the AVE blocks under (field, value); headers and blocks are cached per isolate.",
   ],
   points: [] as unknown[],
@@ -79,11 +90,14 @@ save(file, record);
 const graphs: string[] = [];
 for (const [i, point] of chosen.points.entries()) {
   if (i < from) continue;
-  const config: Record<string, unknown> = { warmupS, durationS, ...point, point: `${run.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 24)}-${i}`.replace(/^-+/, "") };
+  const config: Record<string, unknown> = { warmupS, durationS, ...point, ...overrides, point: `${run.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 24)}-${i}`.replace(/^-+/, "") };
   if (typeof config.graph === "string" && config.graph.startsWith("@")) config.graph = graphs[Number(config.graph.slice(1))];
   console.log(`\n▶ point ${i + 1}/${chosen.points.length} ${JSON.stringify(point)}`);
-  const result = await measure(config);
-  record.points.push({ config, result });
+  const probe: ProbeSample[] = [];
+  const result = await measure(config, probe);
+  const probeSummary = probeRate > 0 ? summarizeProbe(probe) : null;
+  record.points.push({ config, result, probe: probeSummary === null ? null : { rate: probeRate, ...probeSummary, samples: probe } });
+  if (probeSummary) console.log(`  probe from here: writes p50 ${probeSummary.write.p50} ms p99 ${probeSummary.write.p99} ms max ${probeSummary.write.max} ms (n ${probeSummary.write.n}, errors ${probeSummary.write.errors})  own-write reads p50 ${probeSummary.read.p50} ms p99 ${probeSummary.read.p99} ms (misses ${probeSummary.rywMisses})`);
   save(file, record);
   if (result === null) break;
   graphs.push(String(result.graph));
@@ -118,7 +132,51 @@ for (const [i, point] of chosen.points.entries()) {
 }
 console.log(`\nsaved ${file}`);
 
-async function measure(config: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+type ProbeSample = { kind: "write" | "read"; dueAt: number; ms: number; status: number; miss?: boolean };
+
+/**
+ * An open loop from this machine, as a user would call: HTTPS to the public hostname, through
+ * Access and the edge, to the API Worker. One write in four is read back with its read token.
+ */
+async function runProbe(graph: string, startAt: number, durationS: number, out: ProbeSample[]): Promise<void> {
+  const headers = { ...accessHeaders(), "content-type": "application/json" };
+  const wait = startAt - Date.now();
+  if (wait > 0) await Bun.sleep(wait);
+  const interval = 1_000 / probeRate;
+  const total = Math.floor(durationS * probeRate);
+  const calls: Promise<void>[] = [];
+  for (let i = 0; i < total; i++) {
+    const dueAt = startAt + i * interval;
+    const delay = dueAt - Date.now();
+    if (delay > 0) await Bun.sleep(delay);
+    calls.push((async () => {
+      const entity = `bench:e:probe-${i}`, value = `probe-${i}`;
+      const body = JSON.stringify({ facts: [{ source: "bench:s:probe", entity, field: "bench:f:probe", value: { type: "text", value } }] });
+      const response = await fetch(`${API_ORIGIN}/v1/graphs/${graph}/transactions`, { method: "POST", headers, body }).catch(() => null);
+      const text = response ? await response.text() : "";
+      out.push({ kind: "write", dueAt, ms: Date.now() - dueAt, status: response?.status ?? 0 });
+      if (!response?.ok || i % 4 !== 0) return;
+      const { readToken } = JSON.parse(text) as { readToken: string };
+      const readStarted = Date.now();
+      const read = await fetch(`${API_ORIGIN}/v1/graphs/${graph}/query`, { method: "POST", headers, body: JSON.stringify({ query: `'bench:f:probe'("${entity}", V)`, readToken }) }).catch(() => null);
+      const answer = read?.ok ? ((await read.json()) as { rows: { V?: { value: string } }[] }) : null;
+      out.push({ kind: "read", dueAt: readStarted, ms: Date.now() - readStarted, status: read?.status ?? 0, miss: answer !== null && !answer.rows.some((r) => r.V?.value === value) });
+    })());
+  }
+  await Promise.allSettled(calls);
+}
+
+function summarizeProbe(samples: readonly ProbeSample[]) {
+  const of = (kind: "write" | "read") => {
+    const ok = samples.filter((s) => s.kind === kind && s.status === 200).map((s) => s.ms).sort((a, b) => a - b);
+    const at = (p: number) => (ok.length === 0 ? null : ok[Math.min(ok.length - 1, Math.ceil(p * ok.length) - 1)]!);
+    return { n: ok.length, errors: samples.filter((s) => s.kind === kind && s.status !== 200).length, p50: at(0.5), p95: at(0.95), p99: at(0.99), max: ok.at(-1) ?? null };
+  };
+  return { write: of("write"), read: of("read"), rywMisses: samples.filter((s) => s.miss).length };
+}
+
+async function measure(config: Record<string, unknown>, probe: ProbeSample[]): Promise<Record<string, unknown> | null> {
+  let probing: Promise<void> | null = null;
   const response = await fetch(`${BENCH_ORIGIN}/points`, { method: "POST", headers: { ...accessHeaders(), "content-type": "application/json" }, body: JSON.stringify(config) });
   if (!response.ok || response.body === null) {
     console.log(`  HTTP ${response.status}: ${(await response.text()).slice(0, 300)}`);
@@ -132,11 +190,15 @@ async function measure(config: Record<string, unknown>): Promise<Record<string, 
     while ((nl = buffer.indexOf("\n")) !== -1) {
       const line = JSON.parse(buffer.slice(0, nl)) as Record<string, unknown>;
       buffer = buffer.slice(nl + 1);
-      if (line.kind === "result") return line;
+      if (line.kind === "result") {
+        await probing;
+        return line;
+      }
       if (line.kind === "error") {
         console.log(`  error: ${String(line.error)}`);
         return null;
       }
+      if (line.kind === "start" && probeRate > 0) probing = runProbe(String(line.graph), Number(line.startAt) + Number(config.warmupS) * 1_000, Number(config.durationS), probe);
       if (line.kind === "start") console.log(`  graph ${line.graph}: ${line.drivers} drivers, each ${Number(line.writeRate).toFixed(1)} writes/s and ${Number(line.queryRate).toFixed(1)} queries/s, ${line.totalS} s`);
       else if (line.kind === "progress") process.stdout.write(`  t=${line.elapsedS}s watermark lag ${line.stalenessMs} ms\r`);
       else if (line.kind === "drivers_failed") console.log(`\n  ✗ drivers failed: ${JSON.stringify(line.failedDrivers).slice(0, 400)}`);
