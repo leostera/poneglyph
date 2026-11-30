@@ -2,7 +2,7 @@
 //
 // Each scan reads the segments of its field's bucket: with an entity, the EAV blocks under
 // (field, entity); with only a value, the AVE blocks under (field, value); with neither, every
-// EAV block of the field. Every write of a tuple sorts under the same prefix, so a scan sees all
+// EAV block of the field. Blocks and the entries inside them are found by binary search. Every write of a tuple sorts under the same prefix, so a scan sees all
 // of them and keeps each tuple whose last write in key order asserts it.
 
 import type { FactLookup, FactSource, FactTuple } from "../../poneglyph/src/datalog/fact-source.js";
@@ -11,7 +11,7 @@ import { MAX_QUERY_TUPLES } from "../../poneglyph/src/storage/constants.js";
 import { bucketOf, compareFacts, lastWrites, tupleKey, type IndexedFact } from "./facts.ts";
 import { epochOf, lastTsOf } from "./keys.ts";
 import {
-  aveEntriesOf, aveEntry, avePrefix, blockMayHold, eavFact, eavPrefix, readBlock, readHeader,
+  aveEntriesOf, aveEntry, avePrefix, blocksFor, eavFact, eavPrefix, entriesUnder, readBlock, readHeader,
   type AveEntry, type ReadMetrics, type Section, type SegmentRef, type SegmentStore,
 } from "./segment.ts";
 
@@ -62,11 +62,12 @@ export class SegmentFactSource implements FactSource {
     const refs = (this.segments[String(bucketOf(field, BUCKETS))] ?? []).filter((r) => r.minEpoch <= epochOf(this.maxTs));
     const blocks = await Promise.all(refs.map(async (ref) => {
       const header = await readHeader(this.store, ref, this.metrics);
-      const wanted = header[section].filter((b) => blockMayHold(b, prefix));
+      const wanted = blocksFor(header[section], prefix);
       if (wanted.length > 0) this.metrics.segmentsTouched++;
-      return Promise.all(wanted.map((b) => readBlock(this.store, ref, section, b, this.metrics)));
+      return Promise.all(wanted.map(async (b) => entriesUnder(section, await readBlock(this.store, ref, section, b, this.metrics), prefix)));
     }));
     signal?.throwIfAborted();
+    // Only entries under the prefix count, and only they are decoded: the rest of a block is read, not scanned.
     const entries = blocks.flat(2);
     this.metrics.tuplesRead += entries.length;
     if (this.metrics.tuplesRead > MAX_QUERY_TUPLES) throw new TupleBudgetExceeded();

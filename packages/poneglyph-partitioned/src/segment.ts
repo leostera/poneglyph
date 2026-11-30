@@ -78,6 +78,52 @@ export function blockMayHold(block: Pick<BlockRef, "lo" | "hi">, prefix: string)
   return block.hi >= prefix && (block.lo <= prefix || block.lo.startsWith(prefix));
 }
 
+/**
+ * The blocks that may hold keys starting with `prefix`: a contiguous run, found by binary search.
+ * Blocks are sorted and their `hi` bounds never decrease, so the first candidate is the first block
+ * whose `hi` is not below the prefix.
+ */
+export function blocksFor(blocks: readonly BlockRef[], prefix: string): readonly BlockRef[] {
+  let lo = 0, hi = blocks.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (blocks[mid]!.hi < prefix) lo = mid + 1;
+    else hi = mid;
+  }
+  let end = lo;
+  while (end < blocks.length && blockMayHold(blocks[end]!, prefix)) end++;
+  return blocks.slice(lo, end);
+}
+
+/**
+ * The entries of a block, as stored, whose sort key starts with `prefix`: a contiguous run, found by
+ * binary search on the key's leading part (field, then entity for EAV or value for AVE). Neither
+ * part holds the separator, so ordering by the leading part agrees with ordering by the whole key.
+ */
+export function entriesUnder(section: Section, entries: readonly unknown[], prefix: string): readonly unknown[] {
+  const lead = section === "eav" ? eavLead : aveLead;
+  let lo = 0, hi = entries.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (lead(entries[mid]) < prefix) lo = mid + 1;
+    else hi = mid;
+  }
+  let end = lo;
+  while (end < entries.length && lead(entries[end]).startsWith(prefix)) end++;
+  return entries.slice(lo, end);
+}
+
+// The key's leading part, straight from a stored entry: field SEP entity SEP, or field SEP value SEP.
+function eavLead(entry: unknown): string {
+  const w = entry as unknown[];
+  return `${w[6] as string}${SEP}${w[5] as string}${SEP}`;
+}
+
+function aveLead(entry: unknown): string {
+  const [integer, value, , w] = entry as [number, string, number, unknown[]];
+  return `${w[6] as string}${SEP}${integer === 1 ? "i" : "s"}:${value}${SEP}`;
+}
+
 export function encodeSegment(facts: readonly IndexedFact[], watermark: number): Readonly<{ bytes: Uint8Array; ref: Omit<SegmentRef, "name"> }> {
   const encoder = new TextEncoder();
   const eav = facts.map((f) => ({ key: eavKey(f), f })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : compareFacts(a.f, b.f)));

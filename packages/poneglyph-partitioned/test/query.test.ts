@@ -10,7 +10,9 @@ import { ApiError, query, status, transact, type TransactReceipt } from "../src/
 import type { Env } from "../src/env.ts";
 import { ActiveFacts, compareFacts, resolveActive, type IndexedFact } from "../src/facts.ts";
 import { epochOf } from "../src/keys.ts";
-import { blockMayHold, eavPrefix, encodeSegment, readAllFacts, type SegmentRef } from "../src/segment.ts";
+import { aveEntriesOf, avePrefix, blockMayHold, blocksFor, eavPrefix, encodeSegment, entriesUnder, readAllFacts, type SegmentHeader, type SegmentRef } from "../src/segment.ts";
+import { factValueToDatalogValues } from "../../poneglyph/src/datalog/value.js";
+import { fromWire } from "../src/facts.ts";
 
 const testEnv = env as unknown as Env;
 let graphs = 0;
@@ -210,3 +212,54 @@ describe("queries on the index", () => {
     await expect(query(testEnv, graph, { query: `'app:task:status'(T, S)` })).rejects.toSatisfy((e) => e instanceof ApiError && e.status === 413);
   });
 });
+
+describe("finding a prefix by binary search", () => {
+  // A segment of several blocks, with entities long enough that block bounds are truncated, and
+  // both string and integer values: every prefix's entries must match a filter over every entry.
+  const long = "e:" + "x".repeat(150);
+  const facts: IndexedFact[] = [];
+  let offset = 0;
+  for (let e = 0; e < 90; e++) {
+    const entity = e % 9 === 0 ? `${long}${e}` : `e:${String(e).padStart(3, "0")}`;
+    for (let k = 0; k < 7; k++) {
+      const value: FactValue = k % 2 === 0 ? { type: "number", value: String((e * 7 + k) % 13) } : { type: "text", value: `v:${(e + k) % 11}` };
+      facts.push({ ts: 1_000 + offset, partition: 0, offset: offset++, index: 0, source: `s:${k % 3}`, entity, field: k < 5 ? "f:a" : "f:b", value, retraction: false });
+    }
+  }
+  const { bytes } = encodeSegment(facts, 99);
+  // Lengths count bytes, and bounds may hold U+FFFF (three bytes): decode from the bytes.
+  const headerLength = Number(new TextDecoder().decode(bytes.subarray(0, 10)));
+  const header = JSON.parse(new TextDecoder().decode(bytes.subarray(10, 10 + headerLength))) as SegmentHeader;
+  const body = bytes.subarray(10 + headerLength);
+  const blockOf = (b: SegmentHeader["eav"][number]) => JSON.parse(new TextDecoder().decode(body.subarray(b.offset, b.offset + b.length))) as unknown[];
+  const found = (section: "eav" | "ave", prefix: string) => blocksFor(header[section], prefix).flatMap((b) => entriesUnder(section, blockOf(b), prefix));
+
+  it("reads several blocks with truncated bounds", () => {
+    expect(header.eav.length).toBeGreaterThan(2);
+    expect(header.eav.some((b) => b.hi.endsWith("\uffff"))).toBe(true);
+  });
+
+  it("finds exactly the EAV entries of an entity, or of a field", () => {
+    const entities = [...new Set(facts.map((f) => f.entity))];
+    for (const field of ["f:a", "f:b", "f:c"]) {
+      for (const entity of [...entities, "e:000", "e:9999", "e:", long]) {
+        const want = facts.filter((f) => f.field === field && f.entity === entity).length;
+        expect(found("eav", eavPrefix(field, entity)).length, `${field} ${entity.slice(0, 12)}`).toBe(want);
+        for (const w of found("eav", eavPrefix(field, entity))) expect(fromWire(w).entity).toBe(entity);
+      }
+      expect(found("eav", eavPrefix(field)).length).toBe(facts.filter((f) => f.field === field).length);
+    }
+  });
+
+  it("finds exactly the AVE entries of a value, string or integer", () => {
+    for (const field of ["f:a", "f:b"]) {
+      const entries = facts.filter((f) => f.field === field).flatMap(aveEntriesOf);
+      const values = [...new Map(facts.flatMap((f) => factValueToDatalogValues(f.value)).map((v) => [`${v.type}:${v.value}`, v])).values()];
+      for (const dv of [...values, { type: "integer" as const, value: "99" }, { type: "string" as const, value: "v:" }]) {
+        const want = entries.filter((e) => e.dv.type === dv.type && e.dv.value === dv.value).length;
+        expect(found("ave", avePrefix(field, dv)).length, `${field} ${dv.type}:${dv.value}`).toBe(want);
+      }
+    }
+  });
+});
+

@@ -12,10 +12,15 @@
 //   reads      seeds a 16-partition graph (about 320,000 facts), then queries it at 500 → 5,000/s
 //              (entity, value and join lookups), then queries it while writing at 4,000/s
 //   facts      16 partitions at 2,000 calls/s, 1 → 100 facts a call
+//   onepiece   queries from a verified pool on the One Piece corpus graph, 250 → 8,000/s, every
+//              answer checked: --graph <id> --pool <name> (see bench/onepiece.ts)
 //
 // A point stops a suite's ramp when its p99 is over 100 ms, or more than 1% of calls fail or are
 // shed. Results: bench/results/<stamp>-<suite>.json; each point's raw per-driver seconds stay in
 // the bench Worker's R2 bucket under points/<point>.json.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { rowsDigest, type QueryPool, type Row } from "../src/rows.ts";
 import { accessHeaders, API_ORIGIN, BENCH_ORIGIN, ENVIRONMENT, provenance, RESULTS_DIR, save, stamp, versions } from "./harness.ts";
 
 type Point = Record<string, number | string>;
@@ -40,10 +45,13 @@ args.forEach((a, i) => {
   if (!key || value === undefined || !Number.isFinite(Number(value))) throw new Error(`--set needs key=number, not ${args[i + 1]}`);
   overrides[key] = Number(value);
 });
-const label = (() => {
-  const i = args.indexOf("--name");
-  return i === -1 ? "" : `-${args[i + 1]}`;
-})();
+const text = (name: string): string | null => {
+  const i = args.indexOf(`--${name}`);
+  return i === -1 ? null : String(args[i + 1]);
+};
+const label = text("name") === null ? "" : `-${text("name")}`;
+/** The corpus graph and the pool of verified queries the onepiece suite reads. */
+const corpusGraph = text("graph"), poolName = text("pool");
 
 // A read point names the graph a seeding point wrote: "@0" is the graph of this run's first point.
 const READ_DATA = { values: 1_000, entities: 10_000, fields: 64 };
@@ -65,7 +73,16 @@ const SUITES: Record<string, { ramp: boolean; points: Point[] }> = {
   },
   // 100 facts a call is 200,000 facts a second: more index shards than the default one for 16 partitions.
   facts: { ramp: true, points: [[1, 1], [10, 1], [100, 8]].map(([factsPerCall, shards]) => ({ partitions: 16, rate: 2_000, factsPerCall, shards })) },
+  onepiece: {
+    ramp: true,
+    points: [
+      ...[250, 500, 1_000, 2_000, 4_000, 8_000].map((readRate) => ({ graph: corpusGraph ?? "", queryPool: poolName ?? "", rate: 0, readRate })),
+      // Queries while the graph takes writes, in fields of their own, so the pool's answers stay right.
+      { graph: corpusGraph ?? "", queryPool: poolName ?? "", rate: 2_000, readRate: 2_000 },
+    ],
+  },
 };
+if (args[0] === "onepiece" && (corpusGraph === null || poolName === null)) throw new Error("onepiece needs --graph <id> and --pool <name>");
 
 const chosen = SUITES[suite];
 if (!chosen) throw new Error(`unknown suite ${suite}; one of ${Object.keys(SUITES).join(", ")}`);
@@ -104,9 +121,11 @@ for (const [i, point] of chosen.points.entries()) {
   console.log(`\n▶ point ${i + 1}/${chosen.points.length} ${JSON.stringify(point)}`);
   const probe: ProbeSample[] = [];
   const result = await measure(config, probe);
+  const probeQueries = probe.filter((p) => p.kind === "query");
   const probeSummary = probeRate > 0 ? summarizeProbe(probe) : null;
   record.points.push({ config, result, probe: probeSummary === null ? null : { rate: probeRate, ...probeSummary, samples: probe } });
-  if (probeSummary) console.log(`  probe from here: writes p50 ${probeSummary.write.p50} ms p99 ${probeSummary.write.p99} ms max ${probeSummary.write.max} ms (n ${probeSummary.write.n}, errors ${probeSummary.write.errors})  own-write reads p50 ${probeSummary.read.p50} ms p99 ${probeSummary.read.p99} ms (misses ${probeSummary.rywMisses})`);
+  if (probeSummary && probeQueries.length > 0) console.log(`  probe from here: queries p50 ${probeSummary.query.p50} ms p99 ${probeSummary.query.p99} ms max ${probeSummary.query.max} ms (n ${probeSummary.query.n}, errors ${probeSummary.query.errors}, wrong ${probeSummary.wrong})`);
+  else if (probeSummary) console.log(`  probe from here: writes p50 ${probeSummary.write.p50} ms p99 ${probeSummary.write.p99} ms max ${probeSummary.write.max} ms (n ${probeSummary.write.n}, errors ${probeSummary.write.errors})  own-write reads p50 ${probeSummary.read.p50} ms p99 ${probeSummary.read.p99} ms (misses ${probeSummary.rywMisses})`);
   save(file, record);
   if (result === null) break;
   graphs.push(String(result.graph));
@@ -114,7 +133,7 @@ for (const [i, point] of chosen.points.entries()) {
   const s = result.summary as {
     writeLatencyMs: Latency; okPerS: number; due: number; ok: number; shed: number; errors: Record<string, number>; rywMisses: number; reads: number; readLatencyMs: Latency; lagMaxMs: number;
     queries: number; queriesPerS: number; queryErrors: number; queryShed: number; queryLatencyMs: Latency;
-    byKind: Record<string, { n: number; latencyMs: Latency; rowsPerQuery: number; r2GetsPerQuery: number; edgeHitsPerQuery: number; tuplesPerQuery: number; errors: Record<string, number> }>;
+    byKind: Record<string, { n: number; checked?: number; wrong?: number; latencyMs: Latency; rowsPerQuery: number; r2GetsPerQuery: number; edgeHitsPerQuery: number; tuplesPerQuery: number; errors: Record<string, number> }>;
   };
   const v = result.verification as { lostFacts: number | null; notYetIndexedFacts?: number | null; storedUnackedFacts: number | null; reachedWatermark: boolean } | null;
   const st = result.storage as { callsPerCommit: number | null; maxBatch: number; restarts: number };
@@ -129,11 +148,14 @@ for (const [i, point] of chosen.points.entries()) {
   if (s.queries > 0) {
     console.log(`  queries ${s.queriesPerS.toFixed(0)}/s  p50 ${s.queryLatencyMs.p50} ms  p95 ${s.queryLatencyMs.p95} ms  p99 ${s.queryLatencyMs.p99} ms  max ${s.queryLatencyMs.max} ms  errors ${s.queryErrors}  shed ${s.queryShed}`);
     for (const [kind, k] of Object.entries(s.byKind)) {
-      console.log(`    ${kind.padEnd(6)} n ${k.n}  p50 ${k.latencyMs.p50} ms  p99 ${k.latencyMs.p99} ms  rows/q ${k.rowsPerQuery.toFixed(1)}  tuples/q ${k.tuplesPerQuery.toFixed(0)}  R2 GETs/q ${k.r2GetsPerQuery.toFixed(2)}  edge hits/q ${k.edgeHitsPerQuery.toFixed(2)}  errors ${JSON.stringify(k.errors)}`);
+      console.log(`    ${kind.padEnd(20)} n ${String(k.n).padStart(6)}  p50 ${k.latencyMs.p50} ms  p99 ${k.latencyMs.p99} ms  rows/q ${k.rowsPerQuery.toFixed(1)}  tuples/q ${k.tuplesPerQuery.toFixed(0)}  R2 GETs/q ${k.r2GetsPerQuery.toFixed(2)}  edge hits/q ${k.edgeHitsPerQuery.toFixed(2)}  errors ${JSON.stringify(k.errors)}${k.checked ? `  checked ${k.checked} wrong ${k.wrong}` : ""}`);
     }
   }
   const writeBroke = s.due > 0 && (s.writeLatencyMs.p99 > 100 || (failed + s.shed) > 0.01 * s.due);
-  const readBroke = s.queries > 0 && (s.queryErrors + s.queryShed) > 0.01 * s.queries;
+  // A wrong answer breaks a point whatever the rest says.
+  const wrong = Object.values(s.byKind).reduce((n, k) => n + (k.wrong ?? 0), 0);
+  if (wrong > 0) console.log(`  ✗ ${wrong} wrong answers`);
+  const readBroke = s.queries > 0 && ((s.queryErrors + s.queryShed) > 0.01 * s.queries || wrong > 0);
   // A point that only seeds a graph for reads does not stop the ramp on its write latency.
   const seeding = chosen.points.slice(i + 1).some((p) => p.graph === `@${i}`);
   // So does a point whose writes the index could not take within the verification wait.
@@ -146,7 +168,28 @@ for (const [i, point] of chosen.points.entries()) {
 }
 console.log(`\nsaved ${file}`);
 
-type ProbeSample = { kind: "write" | "read"; dueAt: number; ms: number; status: number; miss?: boolean };
+type ProbeSample = { kind: "write" | "read" | "query"; dueAt: number; ms: number; status: number; miss?: boolean; wrong?: boolean; id?: string };
+
+/** Queries from the pool, from this machine over HTTPS, each answer checked like the drivers check theirs. */
+async function runQueryProbe(graph: string, pool: QueryPool, startAt: number, durationS: number, out: ProbeSample[]): Promise<void> {
+  const headers = { ...accessHeaders(), "content-type": "application/json" };
+  const wait = startAt - Date.now();
+  if (wait > 0) await Bun.sleep(wait);
+  const interval = 1_000 / probeRate;
+  const calls: Promise<void>[] = [];
+  for (let i = 0; i < Math.floor(durationS * probeRate); i++) {
+    const dueAt = startAt + i * interval;
+    const delay = dueAt - Date.now();
+    if (delay > 0) await Bun.sleep(delay);
+    const q = pool.queries[Math.floor(Math.random() * pool.queries.length)]!;
+    calls.push((async () => {
+      const response = await fetch(`${API_ORIGIN}/v1/graphs/${graph}/query`, { method: "POST", headers, body: JSON.stringify({ query: q.query }) }).catch(() => null);
+      const answer = response?.ok ? ((await response.json()) as { rows: Row[] }) : null;
+      out.push({ kind: "query", dueAt, ms: Date.now() - dueAt, status: response?.status ?? 0, id: q.id, wrong: answer !== null && (answer.rows.length !== q.rows || rowsDigest(answer.rows) !== q.digest) });
+    })());
+  }
+  await Promise.allSettled(calls);
+}
 
 /**
  * An open loop from this machine, as a user would call: HTTPS to the public hostname, through
@@ -181,12 +224,12 @@ async function runProbe(graph: string, startAt: number, durationS: number, out: 
 }
 
 function summarizeProbe(samples: readonly ProbeSample[]) {
-  const of = (kind: "write" | "read") => {
+  const of = (kind: "write" | "read" | "query") => {
     const ok = samples.filter((s) => s.kind === kind && s.status === 200).map((s) => s.ms).sort((a, b) => a - b);
     const at = (p: number) => (ok.length === 0 ? null : ok[Math.min(ok.length - 1, Math.ceil(p * ok.length) - 1)]!);
     return { n: ok.length, errors: samples.filter((s) => s.kind === kind && s.status !== 200).length, p50: at(0.5), p95: at(0.95), p99: at(0.99), max: ok.at(-1) ?? null };
   };
-  return { write: of("write"), read: of("read"), rywMisses: samples.filter((s) => s.miss).length };
+  return { write: of("write"), read: of("read"), query: of("query"), rywMisses: samples.filter((s) => s.miss).length, wrong: samples.filter((s) => s.wrong).length };
 }
 
 async function measure(config: Record<string, unknown>, probe: ProbeSample[]): Promise<Record<string, unknown> | null> {
@@ -212,7 +255,10 @@ async function measure(config: Record<string, unknown>, probe: ProbeSample[]): P
         console.log(`  error: ${String(line.error)}`);
         return null;
       }
-      if (line.kind === "start" && probeRate > 0) probing = runProbe(String(line.graph), Number(line.startAt) + Number(config.warmupS) * 1_000, Number(config.durationS), probe);
+      if (line.kind === "start" && probeRate > 0 && typeof config.queryPool === "string") {
+        const pool = JSON.parse(readFileSync(join(import.meta.dirname, "onepiece", `${config.queryPool}.json`), "utf8")) as QueryPool;
+        probing = runQueryProbe(String(line.graph), pool, Number(line.startAt) + Number(config.warmupS) * 1_000, Number(config.durationS), probe);
+      } else if (line.kind === "start" && probeRate > 0) probing = runProbe(String(line.graph), Number(line.startAt) + Number(config.warmupS) * 1_000, Number(config.durationS), probe);
       if (line.kind === "start") console.log(`  graph ${line.graph}: ${line.drivers} drivers, each ${Number(line.writeRate).toFixed(1)} writes/s and ${Number(line.queryRate).toFixed(1)} queries/s, ${line.totalS} s`);
       else if (line.kind === "progress") process.stdout.write(`  t=${line.elapsedS}s watermark lag ${line.stalenessMs} ms\r`);
       else if (line.kind === "drivers_failed") console.log(`\n  ✗ drivers failed: ${JSON.stringify(line.failedDrivers).slice(0, 400)}`);

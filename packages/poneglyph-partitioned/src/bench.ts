@@ -1,7 +1,8 @@
 // The load generator: its own Worker, so its CPU never shares an isolate with a partition.
 //
-//   POST /points  a PointConfig → NDJSON: progress lines, then { kind: "result", ... }
-//   GET  /runs/:key  a stored result
+//   POST /points        a PointConfig → NDJSON: progress lines, then { kind: "result", ... }
+//   GET  /runs/:key     a stored result
+//   PUT  /pools/:name   a pool of queries with their expected answers, for points with queryPool
 //
 // Drivers are Durable Objects placed by LOCATION_HINT next to the partitions. Each runs open loops:
 // write i is due at startAt + i / writeRate, query j at startAt + j / readRate, whether or not
@@ -20,6 +21,7 @@ import { Histogram, latencyOf, type HistogramData } from "./histogram.ts";
 import type { ApiResult, PoneglyphApi } from "./index.ts";
 import { epochOf } from "./keys.ts";
 import type { RootStatus } from "./root.ts";
+import { parseQueryPool, POOL_NAME, rowsDigest, type QueryPool } from "./rows.ts";
 
 export interface BenchEnv extends AccessEnv {
   API: Service<PoneglyphApi>;
@@ -47,6 +49,11 @@ export type PointConfig = Readonly<{
   readRate: number;
   /** Shares of entity, value, join and whole-field scan queries, in that order. */
   queryMix: readonly number[];
+  /**
+   * Draw queries uniformly from this stored pool instead, and check every answer against the one the
+   * pool expects: a wrong answer under load counts as such, apart from errors.
+   */
+  queryPool: string | null;
   warmupS: number;
   durationS: number;
   factsPerCall: number;
@@ -93,20 +100,22 @@ export function parsePointConfig(input: unknown): PointConfig {
   };
   const graph = raw.graph ?? null;
   if (graph !== null && (typeof graph !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}-p\d{1,3}(-s\d{1,2})?$/.test(graph))) throw new RangeError("graph must be a graph id ending in -p<n>");
+  const pool = raw.queryPool ?? null;
+  if (pool !== null && (typeof pool !== "string" || !POOL_NAME.test(pool))) throw new RangeError("queryPool must be a pool name");
   const mix = raw.queryMix ?? [0.5, 0.3, 0.2, 0];
   if (!Array.isArray(mix) || mix.length !== QUERY_KINDS.length || !mix.every((x) => typeof x === "number" && x >= 0) || mix.reduce((a, b) => a + b, 0) <= 0) {
     throw new RangeError(`queryMix must be ${QUERY_KINDS.length} non-negative shares`);
   }
   const config: PointConfig = {
     point, graph: graph as string | null, partitions: Math.round(num("partitions", 1)), shards: Math.round(num("shards", 0)),
-    rate: num("rate", 100), readRate: num("readRate", 0), queryMix: mix as number[],
+    rate: num("rate", 100), readRate: num("readRate", 0), queryMix: mix as number[], queryPool: pool as string | null,
     warmupS: Math.round(num("warmupS", 10)), durationS: Math.round(num("durationS", 30)),
     factsPerCall: Math.round(num("factsPerCall", 2)), valueBytes: Math.round(num("valueBytes", 32)), values: Math.round(num("values", 0)),
     fields: Math.round(num("fields", 64)), entities: Math.round(num("entities", 1_000_000)), tokenShare: share("tokenShare"), readShare: share("readShare"),
     perDriver: num("perDriver", 400), perDriverReads: num("perDriverReads", 25), maxInFlight: Math.round(num("maxInFlight", 400)),
   };
   if (config.rate + config.readRate <= 0) throw new RangeError("a point offers writes, queries, or both");
-  if (config.readRate > 0 && config.values === 0 && (config.queryMix[1]! > 0 || config.queryMix[2]! > 0)) throw new RangeError("value and join queries need values > 0");
+  if (config.readRate > 0 && config.queryPool === null && config.values === 0 && (config.queryMix[1]! > 0 || config.queryMix[2]! > 0)) throw new RangeError("value and join queries need values > 0");
   return config;
 }
 
@@ -132,7 +141,8 @@ export type SecondStats = {
   query: HistogramData;
 };
 
-export type KindStats = { n: number; errors: Record<string, number>; rows: number; r2Gets: number; edgeHits: number; blocksRead: number; cacheHits: number; tuplesRead: number; scans: number; latency: HistogramData };
+/** `checked`: answers compared with a pool's expected ones, warm-up included; `wrong`: those that differed. */
+export type KindStats = { n: number; checked: number; wrong: number; errors: Record<string, number>; rows: number; r2Gets: number; edgeHits: number; blocksRead: number; cacheHits: number; tuplesRead: number; scans: number; latency: HistogramData };
 
 export type DriverResult = Readonly<{
   driver: number; colo: string | null; isolate: string; seconds: SecondStats[]; kinds: Record<string, KindStats>;
@@ -170,9 +180,26 @@ let isolate: string | undefined;
 // Random values are not allowed at global scope, so the id is made on first use, inside a handler.
 const isolateId = (): string => (isolate ??= crypto.randomUUID().slice(0, 8));
 
+/** Pools never change under a name once a run uses it, so an isolate keeps what it read. */
+const pools = new Map<string, Promise<QueryPool>>();
+
+function poolOf(env: BenchEnv, name: string): Promise<QueryPool> {
+  let pool = pools.get(name);
+  if (pool === undefined) {
+    pool = env.RESULTS.get(`pools/${name}.json`).then(async (object) => {
+      if (object === null) throw new Error(`no pool named ${name}`);
+      return parseQueryPool(await object.json());
+    });
+    pools.set(name, pool);
+    pool.catch(() => pools.delete(name));
+  }
+  return pool;
+}
+
 export class LoadDriverDO extends DurableObject<BenchEnv> {
   async run(input: DriverInput): Promise<DriverResult> {
     const colo = await coloOf();
+    const pool = input.queryPool === null ? null : await poolOf(this.env, input.queryPool);
     const wait = input.startAt - Date.now();
     if (wait > 0) await sleep(wait);
     const totalS = input.warmupS + input.durationS;
@@ -237,27 +264,40 @@ export class LoadDriverDO extends DurableObject<BenchEnv> {
     };
 
     const query = async (dueAt: number, s: SecondStats, q: Histogram, measured: boolean): Promise<void> => {
-      let pick = random() * mixTotal, kind: QueryKind = "entity";
-      for (const [i, k] of QUERY_KINDS.entries()) {
-        pick -= input.queryMix[i]!;
-        if (pick < 0) {
-          kind = k;
-          break;
+      let kind: string = "entity", text: string;
+      const expected = pool === null ? null : pool.queries[Math.floor(random() * pool.queries.length)]!;
+      if (expected !== null) {
+        kind = expected.kind;
+        text = expected.query;
+      } else {
+        let pick = random() * mixTotal;
+        for (const [i, k] of QUERY_KINDS.entries()) {
+          pick -= input.queryMix[i]!;
+          if (pick < 0) {
+            kind = k;
+            break;
+          }
         }
+        text = queryFor(kind as QueryKind, random, input);
       }
-      const text = queryFor(kind, random, input);
       const result = await api.query(input.graphId, { query: text });
       const latency = Date.now() - dueAt;
       s.queries++;
-      const stats = kinds.get(kind) ?? { n: 0, errors: {}, rows: 0, r2Gets: 0, edgeHits: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0, latency: empty(), hist: new Histogram() };
+      const stats = kinds.get(kind) ?? { n: 0, checked: 0, wrong: 0, errors: {}, rows: 0, r2Gets: 0, edgeHits: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0, latency: empty(), hist: new Histogram() };
       kinds.set(kind, stats);
       if (!result.ok) {
         s.queryErrors++;
         if (measured) stats.errors[String(result.status)] = (stats.errors[String(result.status)] ?? 0) + 1;
-        sample(`query ${kind} ${result.status} ${result.error}`);
+        sample(`query ${kind} ${expected?.id ?? ""} ${result.status} ${result.error}`);
         return;
       }
       q.record(latency);
+      // Checked during the warm-up too: a wrong answer is wrong whenever it comes.
+      if (expected !== null) stats.checked++;
+      if (expected !== null && (result.value.rows.length !== expected.rows || rowsDigest(result.value.rows) !== expected.digest)) {
+        stats.wrong++;
+        sample(`wrong ${expected.id}: ${result.value.rows.length} rows (digest ${rowsDigest(result.value.rows)}), expected ${expected.rows} (${expected.digest})`);
+      }
       if (!measured) return;
       const m = result.value.metrics.source;
       stats.n++;
@@ -335,6 +375,18 @@ export default {
     if (isRefusal(viewer)) return refusal(viewer);
     if (isCrossSiteWrite(request)) return refusal({ status: 403, reason: "Cross-site writes are refused" });
     const url = new URL(request.url);
+    const poolPath = /^\/pools\/([a-z0-9][a-z0-9-]{0,62})$/.exec(url.pathname);
+    if (poolPath && request.method === "PUT") {
+      let pool: QueryPool;
+      try {
+        pool = parseQueryPool(await request.json());
+      } catch (error) {
+        return new Response(`${String(error)}\n`, { status: 400 });
+      }
+      if (pool.name !== poolPath[1]) return new Response("the pool's name differs from the path\n", { status: 400 });
+      await env.RESULTS.put(`pools/${pool.name}.json`, JSON.stringify(pool));
+      return Response.json({ name: pool.name, queries: pool.queries.length });
+    }
     if (url.pathname === "/version" && request.method === "GET") {
       return Response.json({ bench: { id: env.VERSION.id, commit: env.GIT_COMMIT }, api: await apiOf(env).version() });
     }
@@ -489,14 +541,15 @@ function summarize(config: PointConfig, results: readonly DriverResult[]) {
     perSecond.push({ second, due: sDue, ok: sOk, errors: sErr, p50: l.p50, p99: l.p99, queries: sQ, queryP99: lq.p99, lagMaxMs: sLag });
   }
   const byKind: Record<string, Omit<KindStats, "latency"> & { latencyMs: ReturnType<typeof latencyOf>; rowsPerQuery: number; r2GetsPerQuery: number; edgeHitsPerQuery: number; tuplesPerQuery: number }> = {};
-  for (const kind of QUERY_KINDS) {
+  const kindNames = [...new Set(results.flatMap((r) => Object.keys(r.kinds)))].sort();
+  for (const kind of kindNames) {
     const parts = results.map((r) => r.kinds[kind]).filter((k): k is KindStats => k !== undefined);
     if (parts.length === 0) continue;
     const h = new Histogram();
-    const sum = { n: 0, errors: {} as Record<string, number>, rows: 0, r2Gets: 0, edgeHits: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0 };
+    const sum = { n: 0, checked: 0, wrong: 0, errors: {} as Record<string, number>, rows: 0, r2Gets: 0, edgeHits: 0, blocksRead: 0, cacheHits: 0, tuplesRead: 0, scans: 0 };
     for (const p of parts) {
       h.merge(p.latency);
-      sum.n += p.n; sum.rows += p.rows; sum.r2Gets += p.r2Gets; sum.edgeHits += p.edgeHits; sum.blocksRead += p.blocksRead; sum.cacheHits += p.cacheHits; sum.tuplesRead += p.tuplesRead; sum.scans += p.scans;
+      sum.n += p.n; sum.checked += p.checked ?? 0; sum.wrong += p.wrong ?? 0; sum.rows += p.rows; sum.r2Gets += p.r2Gets; sum.edgeHits += p.edgeHits; sum.blocksRead += p.blocksRead; sum.cacheHits += p.cacheHits; sum.tuplesRead += p.tuplesRead; sum.scans += p.scans;
       for (const [k, v] of Object.entries(p.errors)) sum.errors[k] = (sum.errors[k] ?? 0) + v;
     }
     const per = (x: number) => (sum.n === 0 ? 0 : x / sum.n);
