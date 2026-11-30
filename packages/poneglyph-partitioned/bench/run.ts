@@ -63,7 +63,8 @@ const SUITES: Record<string, { ramp: boolean; points: Point[] }> = {
       { graph: "@0", partitions: 16, rate: 4_000, readRate: 2_000, ...READ_DATA },
     ],
   },
-  facts: { ramp: true, points: [1, 10, 100].map((factsPerCall) => ({ partitions: 16, rate: 2_000, factsPerCall })) },
+  // 100 facts a call is 200,000 facts a second: more index shards than the default one for 16 partitions.
+  facts: { ramp: true, points: [[1, 1], [10, 1], [100, 8]].map(([factsPerCall, shards]) => ({ partitions: 16, rate: 2_000, factsPerCall, shards })) },
 };
 
 const chosen = SUITES[suite];
@@ -115,14 +116,14 @@ for (const [i, point] of chosen.points.entries()) {
     queries: number; queriesPerS: number; queryErrors: number; queryShed: number; queryLatencyMs: Latency;
     byKind: Record<string, { n: number; latencyMs: Latency; rowsPerQuery: number; r2GetsPerQuery: number; edgeHitsPerQuery: number; tuplesPerQuery: number; errors: Record<string, number> }>;
   };
-  const v = result.verification as { lostFacts: number | null; storedUnackedFacts: number | null; reachedWatermark: boolean } | null;
+  const v = result.verification as { lostFacts: number | null; notYetIndexedFacts?: number | null; storedUnackedFacts: number | null; reachedWatermark: boolean } | null;
   const st = result.storage as { callsPerCommit: number | null; maxBatch: number; restarts: number };
   const ix = result.indexing as { shardStalenessMs: { p50: number | null; p99: number | null } };
   const failed = Object.values(s.errors).reduce((a, b) => a + b, 0);
   if (s.due > 0) {
     console.log(`  writes ${s.okPerS.toFixed(0)}/s  p50 ${s.writeLatencyMs.p50} ms  p95 ${s.writeLatencyMs.p95} ms  p99 ${s.writeLatencyMs.p99} ms  max ${s.writeLatencyMs.max} ms  errors ${failed}  shed ${s.shed}  lag ${s.lagMaxMs} ms`);
     console.log(`  driver colos ${JSON.stringify(result.colos)}  partition colos ${JSON.stringify(result.partitionColos)}  partition service ${JSON.stringify((result.storage as { serviceMs: unknown }).serviceMs)}`);
-    console.log(`  calls/commit ${st.callsPerCommit?.toFixed(2)}  max batch ${st.maxBatch}  restarts ${st.restarts}  index lag p50 ${ix.shardStalenessMs.p50} ms p99 ${ix.shardStalenessMs.p99} ms` + (v ? `  lost facts ${v.lostFacts}  stored-unacked ${v.storedUnackedFacts}${probeSummary ? ` (the probe's own writes: ${probeSummary.write.n})` : ""}  watermark reached ${v.reachedWatermark}` : ""));
+    console.log(`  calls/commit ${st.callsPerCommit?.toFixed(2)}  max batch ${st.maxBatch}  restarts ${st.restarts}  index lag p50 ${ix.shardStalenessMs.p50} ms p99 ${ix.shardStalenessMs.p99} ms` + (v ? `  lost facts ${v.lostFacts}  stored-unacked ${v.storedUnackedFacts}${probeSummary ? ` (the probe's own writes: ${probeSummary.write.n})` : ""}  watermark reached ${v.reachedWatermark}${v.notYetIndexedFacts ? `  not yet indexed ${v.notYetIndexedFacts}` : ""}` : ""));
   }
   if (s.reads > 0) console.log(`  read-backs ${s.reads}  p50 ${s.readLatencyMs.p50} ms  p99 ${s.readLatencyMs.p99} ms  ryw misses ${s.rywMisses}`);
   if (s.queries > 0) {
@@ -135,9 +136,11 @@ for (const [i, point] of chosen.points.entries()) {
   const readBroke = s.queries > 0 && (s.queryErrors + s.queryShed) > 0.01 * s.queries;
   // A point that only seeds a graph for reads does not stop the ramp on its write latency.
   const seeding = chosen.points.slice(i + 1).some((p) => p.graph === `@${i}`);
-  const broke = (writeBroke && !seeding) || readBroke || (v !== null && (v.lostFacts ?? 0) > 0);
+  // So does a point whose writes the index could not take within the verification wait.
+  const indexBehind = v !== null && s.due > 0 && !v.reachedWatermark;
+  const broke = (writeBroke && !seeding) || readBroke || indexBehind || (v !== null && (v.lostFacts ?? 0) > 0);
   if (chosen.ramp && broke) {
-    console.log("  ✗ over budget (write p99 > 100 ms, > 1% failed, or a lost write); the ramp stops here");
+    console.log("  ✗ over budget (write p99 > 100 ms, > 1% failed, the index behind, or a lost write); the ramp stops here");
     break;
   }
 }

@@ -177,3 +177,37 @@ describe("the index", () => {
     expect(epochOf(second.key.ts)).toBeGreaterThan(closed);
   });
 });
+
+describe("a shard that is behind", () => {
+  it("catches up on big transactions in whole epochs of about maxFacts each, every fact once", async () => {
+    const graph = freshGraph(1);
+    const first = await write(graph, Array.from({ length: 1_000 }, (_, j) => fact(`app:task:0-${j}`, "open")));
+    for (let i = 1; i < 6; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 60)); // the next epoch
+      await write(graph, Array.from({ length: 1_000 }, (_, j) => fact(`app:task:${i}-${j}`, "open")));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 120)); // every write's epoch closes
+    const stub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
+    const seen = new Set<string>();
+    let from = epochOf(first.key.ts) - 1, steps = 0;
+    for (;;) {
+      const h = await runInDurableObject(stub, (p: PartitionDO) => p.handoff({ partition: 0, from, maxFacts: 1_500, shard: 0, shards: 1 }));
+      steps++;
+      for (const [ts, , offset, index] of h.facts) {
+        expect(epochOf(ts)).toBeGreaterThan(from);
+        expect(epochOf(ts)).toBeLessThanOrEqual(h.covered);
+        seen.add(`${ts}/${offset}/${index}`);
+      }
+      // Whole epochs, so a step may pass the budget by at most one epoch's transactions.
+      expect(h.facts.length).toBeLessThanOrEqual(1_500 + 1_000);
+      if (h.covered >= h.closed) break;
+      expect(h.covered).toBeGreaterThan(from);
+      from = h.covered;
+    }
+    expect(steps).toBeGreaterThan(1);
+    expect(seen.size).toBe(6_000);
+    // The shard indexes them too: wait for it, so no flush is left running when the test ends.
+    const s = await waitForWatermark(graph, from);
+    expect(s.root.indexed.facts).toBe(6_000);
+  });
+});

@@ -17,7 +17,11 @@ import { BUCKETS } from "./source.ts";
 const FLUSH_MS = 1_000;
 const IDLE_STOP_MS = 600_000; // stop scheduling itself; partitions start it again on their next write
 // Bounds the transactions a flush scans; a shard keeps only its buckets' facts, about 1/shards of them.
-const TXS_PER_FLUSH = 60_000;
+// Facts a shard takes into memory in one flush, split across the partitions it reads. Counted in
+// facts, not transactions: one transaction holds up to 1,000.
+const FACTS_PER_FLUSH = 120_000;
+// What one partition parses for one handoff, whatever the split says.
+const MAX_FACTS_PER_HANDOFF = 30_000;
 // Size-tiered compaction: tier 0 holds segments under TIER_BASE facts, each tier TIER_FANOUT times
 // the last. TIER_FANOUT segments of a tier in a row merge into one of the next, so a bucket keeps
 // fewer than TIER_FANOUT segments a tier, and a lookup reads a few segments, not one per flush.
@@ -105,9 +109,10 @@ export class IndexShardDO extends DurableObject<Env> {
     if (meta === null) return false;
     const t0 = Date.now();
     const parts = Array.from({ length: meta.partitions }, (_, p) => p);
-    const maxTxs = Math.max(500, Math.floor((TXS_PER_FLUSH * meta.shards) / meta.partitions));
+    // A partition hands this shard about 1/shards of what it reads, so this keeps the flush near FACTS_PER_FLUSH.
+    const maxFacts = Math.min(MAX_FACTS_PER_HANDOFF, Math.max(1_000, Math.floor((FACTS_PER_FLUSH * meta.shards) / meta.partitions)));
     const handoffs = await Promise.all(parts.map((p) =>
-      partitionStub(this.env, meta.graph, p).handoff({ partition: p, from: meta.watermark, maxTxs, shard: meta.shard, shards: meta.shards })));
+      partitionStub(this.env, meta.graph, p).handoff({ partition: p, from: meta.watermark, maxFacts, shard: meta.shard, shards: meta.shards })));
     const t1 = Date.now();
     const next = Math.min(...handoffs.map((h) => h.covered));
     const behind = handoffs.some((h) => h.covered < h.closed);

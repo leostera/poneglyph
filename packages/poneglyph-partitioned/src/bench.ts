@@ -411,12 +411,15 @@ async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progres
     root = await retried("root status", () => api.root(graphId));
   }
   const indexedFacts = root.ok ? root.value.indexed.facts : null;
+  const reached = root.ok && root.value.watermark >= needs;
   const verification = config.graph !== null ? null : {
     acked, ackedFacts, unknown, indexedFacts, needs, waitedMs: Date.now() - verifyStarted, failedDrivers: failedDrivers.length,
-    reachedWatermark: root.ok && root.value.watermark >= needs,
+    reachedWatermark: reached,
     // Writes carry no repeated tokens here, so indexed = acknowledged + the unknown ones that were stored.
     // With a failed driver its acknowledged writes are unknown here, so loss cannot be computed.
-    lostFacts: indexedFacts === null || failedDrivers.length > 0 ? null : Math.max(0, ackedFacts - indexedFacts),
+    // Below the watermark every acknowledged fact must be indexed; short of it, the rest may be on the way.
+    lostFacts: indexedFacts === null || failedDrivers.length > 0 || !reached ? null : Math.max(0, ackedFacts - indexedFacts),
+    notYetIndexedFacts: indexedFacts === null || reached ? null : Math.max(0, ackedFacts - indexedFacts),
     storedUnackedFacts: indexedFacts === null ? null : Math.max(0, indexedFacts - ackedFacts),
   };
 

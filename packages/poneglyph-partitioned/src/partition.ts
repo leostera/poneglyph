@@ -20,7 +20,9 @@ const START_INDEXER_EVERY_MS = 60_000;
 let isolate: string | undefined;
 // Random values are not allowed at global scope, so the id is made on first use, inside a handler.
 const isolateId = (): string => (isolate ??= crypto.randomUUID().slice(0, 8));
-const PARSED_CACHE_TXS = 20_000; // recent rows, parsed: every index shard reads them each second
+// Recent rows, parsed: every index shard reads them each second. Counted in facts, since one
+// transaction holds up to 1,000 of them and the object has 128 MB.
+const PARSED_CACHE_FACTS = 50_000;
 
 export type AppendInput = Readonly<{
   graph: string;
@@ -76,7 +78,7 @@ export class PartitionDO extends DurableObject<Env> {
   private lastIndexerStart = 0;
   private boots = 0;
   private readonly parsed = new Map<number, readonly StoredTx[]>();
-  private parsedTxs = 0;
+  private parsedFacts = 0;
   private readonly service = new Histogram();
   private colo: string | null = null;
   private coloAsked = false;
@@ -221,41 +223,53 @@ export class PartitionDO extends DurableObject<Env> {
 
   /**
    * Closes the epochs before the current one and hands an index shard the facts in its buckets
-   * above `from`, whole epochs at a time, from up to about `maxTxs` transactions. The closed epoch is
-   * stored before it is reported (rule closedEpochsStayClosed), and later writes are stamped above it.
+   * above `from`, whole epochs at a time, reading about `maxFacts` facts at most: a shard that falls
+   * behind catches up in steps both sides can hold, instead of asking for everything at once. The
+   * closed epoch is stored before it is reported (rule closedEpochsStayClosed), and later writes are
+   * stamped above it.
    */
-  async handoff(input: Readonly<{ partition: number; from: number; maxTxs: number; shard: number; shards: number }>): Promise<Handoff> {
+  async handoff(input: Readonly<{ partition: number; from: number; maxFacts: number; shard: number; shards: number }>): Promise<Handoff> {
     this.remember(input.partition);
     const closed = Math.max(this.closed, wallEpoch(Date.now()) - 1);
     if (closed > this.closed) {
       this.closed = closed;
       this.setState("closed", closed);
     }
-    const txs = this.readAbove(input.from, input.maxTxs + 1).filter((tx) => epochOf(tx.key.ts) <= closed);
-    if (txs.length <= input.maxTxs) return { closed, covered: closed, txs: txs.length, facts: factsFor(txs, input.shard, input.shards) };
-    // Too many: stop before the epoch of the first one over, but always hand over one whole epoch.
-    const cut = epochOf(txs[input.maxTxs]!.key.ts);
-    const first = epochOf(txs[0]!.key.ts);
-    const covered = cut > first ? cut - 1 : first;
-    const all = covered === first && cut === first ? this.readAbove(input.from).filter((tx) => epochOf(tx.key.ts) <= first) : txs.filter((tx) => epochOf(tx.key.ts) <= covered);
-    return { closed, covered, txs: all.length, facts: factsFor(all, input.shard, input.shards) };
+    const txs: StoredTx[] = [];
+    let read = 0, current = -1, covered = closed;
+    for (const tx of this.txsAbove(input.from)) {
+      const epoch = epochOf(tx.key.ts);
+      if (epoch > closed) break;
+      if (epoch !== current) {
+        // Whole epochs only, and always at least one, so a shard that is behind still moves.
+        if (current !== -1 && read >= input.maxFacts) {
+          covered = current;
+          break;
+        }
+        current = epoch;
+      }
+      txs.push(tx);
+      read += tx.facts.length;
+    }
+    return { closed, covered, txs: txs.length, facts: factsFor(txs, input.shard, input.shards) };
   }
 
   /** The session's transactions above the reader's watermark, and how far rows are deleted. (Not `tail`: Workers reserve that name for Tail Workers.) */
   async sessionTail(input: Readonly<{ session: string; watermark: number }>): Promise<Tail> {
-    return { txs: this.readAbove(input.watermark).filter((tx) => tx.session === input.session), floor: this.floor };
+    const txs: StoredTx[] = [];
+    for (const tx of this.txsAbove(input.watermark)) if (tx.session === input.session) txs.push(tx);
+    return { txs, floor: this.floor };
   }
 
-  /** Transactions in epochs above `epoch`, in key order; stops reading rows once it has `limit`. */
-  private readAbove(epoch: number, limit = Infinity): StoredTx[] {
-    // Stamps never go down, so rows are sorted by epochMax.
+  /** Transactions in epochs above `epoch`, in key order, parsing rows only as they are reached. */
+  private *txsAbove(epoch: number): Generator<StoredTx> {
+    // Stamps never go down, so rows are sorted by epochMax and transactions by key.
     let lo = 0, hi = this.rows.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
       if (this.rows[mid]!.epochMax > epoch) hi = mid;
       else lo = mid + 1;
     }
-    const txs: StoredTx[] = [];
     for (let i = lo; i < this.rows.length; i++) {
       const seq = this.rows[i]!.seq;
       let batch = this.parsed.get(seq);
@@ -263,19 +277,17 @@ export class PartitionDO extends DurableObject<Env> {
         batch = JSON.parse(this.sql.exec<{ batch: string }>("SELECT batch FROM log WHERE seq = ?", seq).one().batch) as StoredTx[];
         this.rememberParsed(seq, batch);
       }
-      for (const tx of batch) if (epochOf(tx.key.ts) > epoch) txs.push(tx);
-      if (txs.length >= limit) break;
+      for (const tx of batch) if (epochOf(tx.key.ts) > epoch) yield tx;
     }
-    return txs;
   }
 
   private rememberParsed(seq: number, batch: readonly StoredTx[]): void {
     this.parsed.set(seq, batch);
-    this.parsedTxs += batch.length;
-    while (this.parsedTxs > PARSED_CACHE_TXS && this.parsed.size > 1) {
+    this.parsedFacts += factCount(batch);
+    while (this.parsedFacts > PARSED_CACHE_FACTS && this.parsed.size > 1) {
       const [oldest, held] = this.parsed.entries().next().value!;
       this.parsed.delete(oldest);
-      this.parsedTxs -= held.length;
+      this.parsedFacts -= factCount(held);
     }
   }
 
@@ -303,7 +315,7 @@ export class PartitionDO extends DurableObject<Env> {
       const held = this.parsed.get(row.seq);
       if (held) {
         this.parsed.delete(row.seq);
-        this.parsedTxs -= held.length;
+        this.parsedFacts -= factCount(held);
       }
     }
     this.floor = Math.max(this.floor, last.epochMax);
@@ -344,4 +356,10 @@ function factsFor(txs: readonly StoredTx[], shard: number, shards: number): Wire
     });
   }
   return out;
+}
+
+function factCount(batch: readonly StoredTx[]): number {
+  let n = 0;
+  for (const tx of batch) n += tx.facts.length;
+  return n;
 }
