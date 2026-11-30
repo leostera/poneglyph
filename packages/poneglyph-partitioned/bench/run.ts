@@ -133,7 +133,10 @@ for (const [i, point] of chosen.points.entries()) {
   const s = result.summary as {
     writeLatencyMs: Latency; okPerS: number; due: number; ok: number; shed: number; errors: Record<string, number>; rywMisses: number; reads: number; readLatencyMs: Latency; lagMaxMs: number;
     queries: number; queriesPerS: number; queryErrors: number; queryShed: number; queryLatencyMs: Latency;
-    byKind: Record<string, { n: number; checked?: number; wrong?: number; latencyMs: Latency; rowsPerQuery: number; r2GetsPerQuery: number; edgeHitsPerQuery: number; tuplesPerQuery: number; errors: Record<string, number> }>;
+    byKind: Record<string, {
+      n: number; checked?: number; wrong?: number; latencyMs: Latency; serverMs?: Latency; rowsPerQuery: number; r2GetsPerQuery: number; edgeHitsPerQuery: number; tuplesPerQuery: number;
+      segmentsTouchedPerQuery?: number; segmentsSkippedPerQuery?: number; errors: Record<string, number>;
+    }>;
   };
   const v = result.verification as { lostFacts: number | null; notYetIndexedFacts?: number | null; storedUnackedFacts: number | null; reachedWatermark: boolean } | null;
   const st = result.storage as { callsPerCommit: number | null; maxBatch: number; restarts: number };
@@ -148,7 +151,21 @@ for (const [i, point] of chosen.points.entries()) {
   if (s.queries > 0) {
     console.log(`  queries ${s.queriesPerS.toFixed(0)}/s  p50 ${s.queryLatencyMs.p50} ms  p95 ${s.queryLatencyMs.p95} ms  p99 ${s.queryLatencyMs.p99} ms  max ${s.queryLatencyMs.max} ms  errors ${s.queryErrors}  shed ${s.queryShed}`);
     for (const [kind, k] of Object.entries(s.byKind)) {
-      console.log(`    ${kind.padEnd(20)} n ${String(k.n).padStart(6)}  p50 ${k.latencyMs.p50} ms  p99 ${k.latencyMs.p99} ms  rows/q ${k.rowsPerQuery.toFixed(1)}  tuples/q ${k.tuplesPerQuery.toFixed(0)}  R2 GETs/q ${k.r2GetsPerQuery.toFixed(2)}  edge hits/q ${k.edgeHitsPerQuery.toFixed(2)}  errors ${JSON.stringify(k.errors)}${k.checked ? `  checked ${k.checked} wrong ${k.wrong}` : ""}`);
+      const server = k.serverMs ? `  (API p50 ${k.serverMs.p50} p99 ${k.serverMs.p99})` : "";
+      const segments = k.segmentsTouchedPerQuery === undefined ? "" : `  segments/q ${k.segmentsTouchedPerQuery.toFixed(1)} (+${(k.segmentsSkippedPerQuery ?? 0).toFixed(1)} skipped)`;
+      console.log(`    ${kind.padEnd(20)} n ${String(k.n).padStart(6)}  p50 ${k.latencyMs.p50} ms  p99 ${k.latencyMs.p99} ms${server}  rows/q ${k.rowsPerQuery.toFixed(1)}  tuples/q ${k.tuplesPerQuery.toFixed(0)}${segments}  R2 GETs/q ${k.r2GetsPerQuery.toFixed(2)}  edge hits/q ${k.edgeHitsPerQuery.toFixed(2)}  errors ${JSON.stringify(k.errors)}${k.checked ? `  checked ${k.checked} wrong ${k.wrong}` : ""}`);
+    }
+    // Where the tail is: per driver, per API isolate, and the slowest queries with what the API spent on them.
+    const drivers = (result.queryDrivers ?? []) as { driver: number; colo: string | null; latencyMs: Latency }[];
+    if (drivers.length > 0) {
+      const p99s = drivers.map((d) => d.latencyMs.p99).sort((a, b) => a - b);
+      console.log(`  per driver p99: min ${p99s[0]} median ${p99s[Math.floor(p99s.length / 2)]} max ${p99s[p99s.length - 1]} ms (${drivers.length} drivers)`);
+    }
+    const isolates = Object.values((result.apiIsolates ?? {}) as Record<string, { queries: number; cache: { blocks: { bytes: number; evictions: number } } | null }>);
+    if (isolates.length > 0) console.log(`  API isolates ${isolates.length}, queries each ${isolates.map((x) => x.queries).sort((a, b) => b - a).slice(0, 8).join(" ")}…, block cache evictions ${isolates.reduce((n, x) => n + (x.cache?.blocks.evictions ?? 0), 0)}`);
+    const slow = (result.slowestQueries ?? []) as { kind: string; id: string | null; latencyMs: number; error: string | null; metrics: { totalMs: number; manifestMs: number; tailMs: number; evaluationMs: number; isolate?: string } | null }[];
+    for (const q of slow.slice(0, 5)) {
+      console.log(`    slow ${q.kind} ${q.id ?? ""} ${q.latencyMs} ms: ${q.error ?? `API ${q.metrics?.totalMs} ms (manifest ${q.metrics?.manifestMs}, tail ${q.metrics?.tailMs}, evaluation ${q.metrics?.evaluationMs}) on ${q.metrics?.isolate}`}`);
     }
   }
   const writeBroke = s.due > 0 && (s.writeLatencyMs.p99 > 100 || (failed + s.shed) > 0.01 * s.due);
