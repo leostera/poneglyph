@@ -29,11 +29,6 @@ export default defineConfig({
       IndexShardDO: exports.durableObject({ storage: "sqlite" }),
       GraphRootDO: exports.durableObject({ storage: "sqlite" }),
       TodoHubDO: exports.durableObject({ storage: "sqlite" }),
-      // The storage RFD0008 replaced. Deleting a class deletes its objects: no graph is carried over.
-      GraphCoordinatorDO: exports.durableObject({ state: "deleted" }),
-      GraphLedgerDO: exports.durableObject({ state: "deleted" }),
-      GraphTreeDO: exports.durableObject({ state: "deleted" }),
-      GraphShardDO: exports.durableObject({ state: "deleted" }),
     },
   },
 });
