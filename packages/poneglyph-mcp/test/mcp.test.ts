@@ -19,7 +19,7 @@ function served(body: Record<string, unknown>, init: RequestInit | undefined): R
 
 async function withClient(reader: GraphReader, run: (client: Client) => Promise<void>) {
   const handler = createPoneglyphMcpHandler({ reader, dataset: DATASET, allowedHostnames: ["example.test"] });
-  const client = new Client({ name: "offline-playground-test", version: "1" });
+  const client = new Client({ name: "offline-mcp-test", version: "1" });
   try {
     await client.connect(new StreamableHTTPClientTransport(new URL(MCP_URL), {
       fetch: (input, init) => {
@@ -151,7 +151,7 @@ test("malformed successful backend replies never become valid MCP answers", asyn
   }
 });
 
-test("playground response budget fails without slicing rows", async () => {
+test("a response over the byte budget fails without slicing rows", async () => {
   await withClient(fakeGraph(async (_input, init) => served({ ...answer, rows: [{ Value: { type: "string", value: "x".repeat(2_000_001) } }] }, init)), async client => {
     const result = await client.callTool({ name: "query", arguments: { query: "wiki:page:title(Page, Title)" } });
     assert.equal(result.isError, true);

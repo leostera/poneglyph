@@ -24,7 +24,7 @@ Each top-level query authenticates/authorizes the binding identity again. Unlike
 
 Reads are at the graph's watermark, a few seconds behind writes, plus the caller's own writes above it ([RFD0008](../../docs/rfds/RFD0008-fast-state-facts.md)). A handle carries its session's read token from call to call, so it reads its own writes. Across requests, as from one page load to the next, pass the `readToken` of an earlier answer. With `consistency: "snapshot"`, a read instead waits until the watermark has passed the token's writes.
 
-The binding's deployment-controlled `props.clientId` identifies the application. Deployment-owned JSON grants map that identity to allowed graphs and `read`/`write` permissions. Missing/malformed identity/policy, unknown clients and ungranted graphs deny access before storage. The generic runtime contains no application names or One Piece rules; the initial grants live in `cloudflare.config.ts`.
+The binding's deployment-controlled `props.clientId` identifies the application. Deployment-owned JSON grants map that identity to allowed graphs and `read`/`write` permissions. Missing/malformed identity/policy, unknown clients and ungranted graphs deny access before storage. The generic runtime contains no application names or One Piece rules; the grants live in `cloudflare.config.ts`.
 
 Read handles expose the same typed method shape but their write methods **always deny on the server**, before parsing facts or accessing storage. This is not advisory metadata/TypeScript enforcement. A write-enabled subclass supplies the canonical write operation. Handle acquisition does not create durable state. Handles delegate their captured authority when shared and do not survive the caller's invocation; dispose them with `using`. Static grants are captured at acquisition, not an immediate-revocation control plane.
 
@@ -41,17 +41,8 @@ bun run --cwd packages/poneglyph-worker build
 bun run --cwd packages/poneglyph-worker deploy
 ```
 
-## Isolated control-plane validation deployment
+## Deploying
 
-The `mavplus-validation` cf mode selects the existing private `poneglyph-mavplus-validation-worker` name. It adds one graph-scoped grant: `playground-loader` may read/write `control-plane-validation`. The default mode still selects `poneglyph-service-worker` with its existing grants. The validation Worker has no public domain, workers.dev, or preview URL. A deploy does not create test facts or run the live test.
+No Worker of the replaced storage exists anymore, so a deploy creates `poneglyph-service-worker` fresh: the partition, index shard and root Durable Object classes, and the R2 bucket `poneglyph-service-worker-index`. No application binds the service now, so its grants are empty and every graph request is denied until one is added. `evidence/` holds the measurements of the replaced storage that RFD0004 cites.
 
-The first deploy of either mode after RFD0008's hard cutover deletes the Worker's four Durable Object classes of the replaced storage, and every graph stored in them. It adds the partition, index shard and root classes, and binds the R2 bucket `<worker name>-index`. Reload the graphs afterwards. `evidence/` holds the measurements of the replaced storage that RFD0004 cites.
-
-```sh
-cd packages/poneglyph-worker
-cf deploy --mode mavplus-validation --dry-run
-# Only after verifying the selected Worker/config and receiving explicit approval:
-cf deploy --mode mavplus-validation --message "isolated control-plane test grant"
-```
-
-This private package exports Worker source/config for in-workspace cf composition. It is not a new published npm storage-embedding API. The old canonical validation Worker/harness remains separate; this service does not expose its testing/admin routes.
+This private package exports Worker source/config for in-workspace cf composition. It is not a new published npm storage-embedding API. It exposes no testing or admin routes.

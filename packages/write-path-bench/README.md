@@ -1,6 +1,6 @@
 # One Piece corpus
 
-Prepares the pinned One Piece wiki corpus, as ordinary facts, from the cached MediaWiki XML dump: the [One Piece playground](../../sites/onepiece.poneglyph.dev/) loads it, and the [hosted benchmarks](../poneglyph-bench/) replay it. It writes nothing to a graph.
+Prepares the pinned One Piece wiki corpus, as ordinary facts, from the cached MediaWiki XML dump, for the [hosted benchmarks](../poneglyph-bench/) to load and query. It writes nothing to a graph.
 
 The package keeps the name of the write-path benchmark it used to hold, since the corpus paths and RFD0005 name it. That benchmark measured the storage [RFD0008](../../docs/rfds/RFD0008-fast-state-facts.md) replaced and was deleted with it. [`results/`](results/README.md) keeps its final reports, which [RFD0005](../../docs/rfds/RFD0005-write-path-experiment.md) cites.
 

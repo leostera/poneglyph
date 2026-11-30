@@ -15,7 +15,7 @@ These instructions apply to the whole repository unless a deeper `AGENTS.md` ove
 - Poneglyph is a strict-TypeScript semantic knowledge graph implementation for Cloudflare Workers, on Durable Objects and R2.
 - The Rust workspace and implementation were removed from this branch only; their earlier commits remain in Git history and other branches are unchanged.
 - The reusable graph semantics are append-only facts; entities, indexes, and search-oriented views are derived/replayable projections.
-- The repository contains package examples, validation harnesses and a user-requested read-only MCP playground under `sites/`. The playground is an application of Poneglyph, not a separate database implementation; see RFD0006.
+- The repository contains package examples, validation harnesses, hosted benchmarks and, under `sites/`, the landing page.
 
 Architectural decisions align with [RFD0008](docs/rfds/RFD0008-fast-state-facts.md), accepted on 2026-11-30: partitioned logs, index shards and immutable segments in R2, reads at a watermark plus the caller's own writes. It replaced the storage [RFD0004](docs/rfds/RFD0004-expandable-cloudflare-sharding.md) and [RFD0005](docs/rfds/RFD0005-write-path-experiment.md) describe by a hard cutover, with no migration: no graph of that storage was carried over. [RFD0003](docs/rfds/RFD0003-cloudflare-native-graph-database.md) records the earlier fixed-leaf checkpoint.
 
@@ -28,7 +28,7 @@ Architectural decisions align with [RFD0008](docs/rfds/RFD0008-fast-state-facts.
 - Model new transaction/publication algorithms as tsmodel specs in `specs/` before building them, with their properties, rules and faults, and keep `bunx tsmodel check` passing. A bounded check is not whole-protocol safety, implementation refinement or a performance proof; tests mirror the specs. See `specs/README.md`.
 - Preserve append-only semantics in new designs. Do not introduce mutable source-of-truth entity tables as the primary model.
 - Treat facts as durable truth, entities as derived views, and projections as replayable workers.
-- Keep Cloudflare resource changes scoped to explicitly authorized account/resources. The validation setup uses `*.poneglyph.leostera.dev`; the owner-approved MCP hostname is `onepiece.poneglyph.dev`. Run local gates before deploying; never delete durable resources without separate approval.
+- Keep Cloudflare resource changes scoped to explicitly authorized account/resources. The validation setup uses `*.poneglyph.leostera.dev`. Run local gates before deploying; never delete durable resources without separate approval.
 
 ## Workspace
 

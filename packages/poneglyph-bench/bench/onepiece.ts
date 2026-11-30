@@ -199,7 +199,6 @@ async function load(): Promise<void> {
 
 // ---------------------------------------------------------------------------------------------
 // the independent evaluation: every active tuple in memory, and a nested-loop evaluator over it
-// (after sites/onepiece.poneglyph.dev/scripts/run-query-rubric.ts)
 
 type Tuple = Readonly<{ entity: string; value: DatalogValue }>;
 type Relation = { all: Tuple[]; byEntity: Map<string, Tuple[]>; byValue: Map<string, Tuple[]> };

@@ -44,7 +44,6 @@ This is a Bun workspace. Install **Bun 1.4.2** and **Node.js 26**: Bun manages d
 | [`packages/write-path-bench`](packages/write-path-bench/) | The pinned One Piece corpus, prepared as facts |
 | [`tests/conformance`](tests/conformance/) | Independent correctness oracle and disk-backed E2E tests within the root test battery |
 | `examples/*` | Three individually built, typechecked and offline-tested client examples |
-| [`sites/onepiece.poneglyph.dev`](sites/onepiece.poneglyph.dev/) | The public One Piece playground and read-only MCP endpoint |
 | [`sites/poneglyph.dev`](sites/poneglyph.dev/) | The project's landing page |
 
 One root `bun.lock` pins dependencies. Private harnesses link the library with `workspace:*`, consuming its built package exports. From the repository root:

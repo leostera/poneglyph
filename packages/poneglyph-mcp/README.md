@@ -40,7 +40,7 @@ return handler.fetch(request);
 
 `createPoneglyphMcpServer` exposes the server factory separately for other compositions. Tools are `describe_dataset`, `get_schema`, and `query`. `get_schema` returns observed fields and FactValue tags with the watermark it read at; it never asserts constraints or population completeness. Successful query output preserves complete typed rows/multiplicity, the watermark and metrics. Reads are at the graph's watermark, a few seconds behind writes ([RFD0008](../../docs/rfds/RFD0008-fast-state-facts.md)). The tools never write, so they return no read token. Errors never become truncated successes or automatic retries. The HTTP handler bounds bodies, rejects JSON-RPC batches, and creates fresh Agents SDK server/transport state per request.
 
-The owner supplies ingress policy, CORS, rate limiter, graph/backend selection, resource bindings, static website and deployment lifecycle. Reusing the package does not create a new database implementation or grant clients write access. The [playground](../../sites/playground.poneglyph.leostera.dev/) is one consumer; [RFD0006](../../docs/rfds/RFD0006-public-read-only-mcp-playground.md) records the boundary and its first deployment.
+The owner supplies ingress policy, CORS, rate limiter, graph/backend selection, resource bindings, static website and deployment lifecycle. Reusing the package does not create a new database implementation or grant clients write access. [RFD0006](../../docs/rfds/RFD0006-public-read-only-mcp-playground.md) records the boundary, and the One Piece playground and MemoryBench sites that used the package until 2026-11-30.
 
 ```sh
 # From repository root; Node runs the tests.

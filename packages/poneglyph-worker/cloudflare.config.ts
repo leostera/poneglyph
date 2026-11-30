@@ -2,25 +2,10 @@ import { bindings, defineConfig, exports } from "cf/config";
 import * as service from "./src/index.ts" with { type: "cf-worker" };
 import type { GraphPermission } from "./src/authorization.js";
 
-// Deployment-owned policy. The generic service/authorizer has no product names.
+// Deployment-owned policy: each application that binds the service gets a principal (the
+// binding's props.clientId) and its graphs here. None binds it now, so nothing is granted.
 type GrantJson = Record<string, Record<string, GraphPermission[]>>;
-
-// The One Piece playground reads (MCP + browser), appends attributed browser
-// facts, and bulk-loads the pinned corpus, each through a distinct principal.
-const serviceGrants: GrantJson = {
-  playground: { "onepiece-wiki": ["read"] },
-  "playground-writer": { "onepiece-wiki": ["read", "write"] },
-  "playground-loader": { "onepiece-wiki": ["read", "write"] },
-};
-
-const validationGrants: GrantJson = {
-  ...serviceGrants,
-  "playground-loader": {
-    "onepiece-wiki": ["read", "write"],
-    onepiece: ["read", "write"],
-    "control-plane-validation": ["read", "write"],
-  },
-};
+const serviceGrants: GrantJson = {};
 
 function makeServiceWorker(name: string, grants: GrantJson) {
   return {
@@ -46,17 +31,9 @@ function makeServiceWorker(name: string, grants: GrantJson) {
       PartitionDO: exports.durableObject({ storage: "sqlite" }),
       IndexShardDO: exports.durableObject({ storage: "sqlite" }),
       GraphRootDO: exports.durableObject({ storage: "sqlite" }),
-      // The storage RFD0008 replaced. Deleting a class deletes its objects: no graph is carried over.
-      GraphCoordinatorDO: exports.durableObject({ state: "deleted" }),
-      GraphLedgerDO: exports.durableObject({ state: "deleted" }),
-      GraphTreeDO: exports.durableObject({ state: "deleted" }),
-      GraphShardDO: exports.durableObject({ state: "deleted" }),
     },
   };
 }
 
 export const serviceWorker = makeServiceWorker("poneglyph-service-worker", serviceGrants);
-export const validationWorker = makeServiceWorker("poneglyph-mavplus-validation-worker", validationGrants);
-export default defineConfig(({ mode }) => ({
-  worker: mode === "mavplus-validation" ? validationWorker : serviceWorker,
-}));
+export default defineConfig({ worker: serviceWorker });
