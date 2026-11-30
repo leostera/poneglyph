@@ -53,6 +53,8 @@ export type PartitionStats = Readonly<{
   /** How many times this partition has started, including this one. */
   boots: number;
   isolate: string;
+  /** The data center this partition runs in, once it has looked. */
+  colo: string | null;
   /** From an append's handler starting to its answer: the partition's own service time, queueing in it included. */
   service: HistogramData;
 }>;
@@ -76,6 +78,8 @@ export class PartitionDO extends DurableObject<Env> {
   private readonly parsed = new Map<number, readonly StoredTx[]>();
   private parsedTxs = 0;
   private readonly service = new Histogram();
+  private colo: string | null = null;
+  private coloAsked = false;
   private readonly counters = { commits: 0, txs: 0, replays: 0, conflicts: 0, maxBatch: 0, startedAt: Date.now() };
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -135,6 +139,10 @@ export class PartitionDO extends DurableObject<Env> {
   async append(input: AppendInput): Promise<AppendResult> {
     this.remember(input.partition);
     this.ensureIndexer(input.graph);
+    if (!this.coloAsked) {
+      this.coloAsked = true;
+      void fetch("https://cloudflare.com/cdn-cgi/trace").then((r) => r.text()).then((t) => (this.colo = /^colo=(\w+)$/m.exec(t)?.[1] ?? null)).catch(() => undefined);
+    }
     if (input.tokenHash !== null) {
       const prior = this.tokens.get(input.tokenHash);
       if (prior) return this.replay(prior.payloadHash === input.payloadHash ? { kind: "replayed", txId: prior.txId, key: prior.key } : { kind: "conflict" });
@@ -305,7 +313,7 @@ export class PartitionDO extends DurableObject<Env> {
   async stats(): Promise<PartitionStats> {
     return {
       partition: this.partition, ...this.counters, rows: this.rows.length, tokens: this.tokens.size, closed: this.closed,
-      floor: this.floor, indexed: this.indexed, lastEpoch: epochOf(this.lastTs), pending: this.pending.length, boots: this.boots, isolate: isolateId(), service: this.service.toData(),
+      floor: this.floor, indexed: this.indexed, lastEpoch: epochOf(this.lastTs), pending: this.pending.length, boots: this.boots, isolate: isolateId(), colo: this.colo, service: this.service.toData(),
     };
   }
 }

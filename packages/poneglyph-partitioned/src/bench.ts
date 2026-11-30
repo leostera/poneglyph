@@ -364,7 +364,8 @@ export default {
 async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progress) => Promise<void>) {
   const api = apiOf(env);
   const graphId = graphOf(config);
-  const drivers = Math.ceil(config.rate / config.perDriver + config.readRate / config.perDriverReads);
+  // Read-backs are queries too, and a driver's thread evaluates them.
+  const drivers = Math.ceil(config.rate / config.perDriver + (config.readRate + config.rate * config.readShare) / config.perDriverReads);
   const writeRate = config.rate / drivers, queryRate = config.readRate / drivers;
   const startAt = Date.now() + 3_000 + drivers * 5;
   const totalS = config.warmupS + config.durationS;
@@ -431,6 +432,7 @@ async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progres
     colos: countBy(results.map((r) => r.colo ?? "unknown")),
     // How many drivers, and partitions, shared an isolate (and so a thread): the most, and how many isolates.
     packing: { drivers: packing(results.map((r) => r.isolate)), partitions: packing(partitions.map((p) => p.isolate)) },
+    partitionColos: countBy(partitions.map((p) => p.colo ?? "unknown")),
     summary, verification,
     storage: {
       commits, txs, callsPerCommit: commits === 0 ? null : txs / commits,
@@ -440,7 +442,7 @@ async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progres
       // Every partition's own service time over the whole point, warm-up included.
       serviceMs: latencyOf(mergeHistograms(partitions.map((p) => p.service))),
       shards: status.ok ? status.value.shards.map(({ flushes: _f, ...s }) => s) : [],
-      partitions: partitions.map(({ partition, commits, txs, maxBatch, rows, tokens, boots, isolate, service }) => ({ partition, commits, txs, maxBatch, rows, tokens, boots, isolate, serviceMs: latencyOf(service) })),
+      partitions: partitions.map(({ partition, commits, txs, maxBatch, rows, tokens, boots, isolate, colo, service }) => ({ partition, commits, txs, maxBatch, rows, tokens, boots, isolate, colo, serviceMs: latencyOf(service) })),
     },
     watermarks,
     shardFlushes: status.ok ? status.value.shards.map((s) => ({ shard: s.shard, flushes: s.flushes })) : [],
