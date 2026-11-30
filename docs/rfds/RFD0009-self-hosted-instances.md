@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-11-30), at the owner's decision: Poneglyph ships as one npm package, `@leostera/poneglyph`, whose `create` command makes a project that deploys an instance to the user's own Cloudflare account, and apps bind to the instance. Version 0.1 implements it. The control plane of 0.2 is outlined here and gets its own RFD.
+Accepted (2026-11-30), at the owner's decision: Poneglyph ships as one npm package, `@leostera/poneglyph`, whose `create` command makes a project that deploys an instance to the user's own Cloudflare account, and apps bind to the instance. Version 0.1 implements it, and was published to npm as `@leostera/poneglyph@0.1.0` on 2026-11-30. The control plane of 0.2 is outlined here and gets its own RFD.
 
 ## Summary
 
@@ -33,7 +33,15 @@ Embedding was proposed; the owner chose a scaffolded instance instead, because o
 
 Measured on 2026-11-30, from a tarball packed by `npm pack`, outside the repository: `bunx --package file:<tarball> poneglyph create my_db` wrote the project; it installed, type-checked and built (one 136.55 kB bundle, with the three classes, the bucket, the grants and the limits); an app whose code and `vite.config.ts` follow the package README type-checked against the published declarations, and that only binds it, running the instance through `devInstance`, wrote a transaction and read it in the same handle before the index had it, read nothing in another request without the token and the row with it, got `replayed: true` and the same transaction ID on a retry, was refused a malformed graph id, and read the row from the index alone 3 s later. Unit tests cover the helper, the grants (including `"*"`), the CLI and the RPC service over real partitions, shards and R2 in Miniflare.
 
-Not yet measured: a deploy of a scaffolded instance to an account, and an app's calls to it there.
+Measured the same day in production, on throwaway resources in `lostera-individual-account`:
+
+- `cf deploy` of an instance scaffolded from the tarball created the Worker, its three Durable Object classes and the R2 bucket, which the deploy provisioned itself, and deployed no targets: no `workers.dev` URL, routes or domains.
+- An app on a custom domain behind Access bound it twice, as a read-write and a read-only client. Props arrived over the production service binding: the read-write client wrote, the read-only one read and was refused a write, and a malformed graph id was refused.
+- A handle read its own write before the index had it (watermark 0, one transaction from the partition). A one-shot read without the token right after saw nothing, and with it saw the write. A snapshot read with the token waited 962 ms for the index, after which the write was there without a token. A retry returned the same transaction ID with `replayed: true`.
+- Removing the read-only client from the grants and deploying denied it on the first call after the deploy returned (0.3 s later). The graph's data was unchanged, and the app kept writing.
+- After publishing, `bunx @leostera/poneglyph@0.1 create` from the registry installed, type-checked and built the same bundle.
+
+Not measured: load, latency beyond single calls, and a deploy while writes are in flight.
 
 ## Alternatives
 
@@ -49,5 +57,4 @@ An instance is the unit a control plane manages, like a Postgres server is to pg
 
 - `DEFAULT_PARTITIONS` remains a storage setting for tests: changing it on a live instance routes an existing graph's writes to other partitions, whose reports its root refuses, so its index stops (`storage/operations.ts:48`, `storage/root.ts:72`). The helper does not set it. A graph's layout should come from what its first write stored.
 - The TODO demo still lives in `packages/poneglyph`, on the development Worker there, which is no longer how Poneglyph deploys.
-- 0.1 is not published yet: it needs an `npm login` with the `@leostera` scope.
 - **Grants are deployed config, so changing one is a deploy.** A change takes effect as soon as the deploy is live, since the instance's Worker checks grants. The Durable Objects move to the new version too: under Cloudflare's default deferred code update (the pinned `cf` sets no other), a busy one resets within five minutes, and calls in flight then fail with a retryable 503; a write retried with its client request token is still stored once, because a partition rebuilds its token map from its rows when it starts. Accepted for 0.1 at the owner's call (2026-11-30). The control plane should keep grants in the instance and change them without a deploy. Client ids also stay self-asserted within the account until apps get credentials of their own.
