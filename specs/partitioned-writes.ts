@@ -8,10 +8,12 @@
 // order. A partition closes an epoch when its clock moves past it (every 50 ms in the design) and
 // never stamps a closed epoch again; closing it sends the epoch's entries to the indexer. Once
 // every partition has closed epoch e, the indexer writes e to R2 and moves the manifest's
-// watermark to e, then tells the partitions to drop their copies. A query reads R2 at the
-// watermark, then asks the partitions for the writes its caller's read-your-writes token names
-// above it; the SDK keeps that token. A fact is active when its last write in key order asserts
-// it: retracting an inactive fact does nothing.
+// watermark to e, then tells the partitions, which delete their copies once a few minutes (the
+// client request token window) have passed too. Until then a retry with the same token gets the
+// original key; after, it is a new write. A query reads R2 at the watermark, then asks the
+// partitions for the writes its caller's read-your-writes token names above it; the SDK keeps
+// that token. A fact is active when its last write in key order asserts it: retracting an
+// inactive fact does nothing.
 //
 // Two partitions (P1, P2) and one fact (x), which each write toggles. The Worker only forwards
 // writes, so clients call the partition directly. One indexer stands for the index shards; each
@@ -61,10 +63,10 @@ const closedEpochsStayClosed = defineRule("closedEpochsStayClosed", {
   description: "A partition stores the highest epoch it has reported closed and never stamps a write at or below it, even after a restart on a machine whose clock is behind.",
 });
 const appendsAreIdempotent = defineRule("appendsAreIdempotent", {
-  description: "A partition keeps the key of every client request token it stored, and answers a retry with it instead of storing the write again.",
+  description: "A partition answers a retry whose client request token is in a row it still holds with that row's key, instead of storing the write again. It looks tokens up in memory, rebuilt from those rows after a restart.",
 });
 const trimmedTailsRestartReads = defineRule("trimmedTailsRestartReads", {
-  description: "A partition answers a tail read with the epoch it has trimmed up to; a query whose watermark is below it reads R2 again.",
+  description: "A partition answers a tail read with the epoch it has deleted rows up to; a query whose watermark is below it reads R2 again.",
 });
 
 // --- Messages ----------------------------------------------------------------------------------
@@ -77,12 +79,12 @@ const Answer = defineMessage("Answer", { watermark: Number, txs: listOf(String),
 const ReadSnapshot = defineMessage("ReadSnapshot", { client: String, attempt: Number }, { name: "GET manifest and segments", over: "R2" });
 const Snapshot = defineMessage("Snapshot", { client: String, attempt: Number, watermark: Number, entries: listOf(EntryS) }, { name: "segments at the watermark", tone: "reply" });
 const ReadTail = defineMessage("ReadTail", { client: String, attempt: Number, offsets: listOf(Number) }, { name: "the token's writes", over: "DO fetch" });
-const Tail = defineMessage("Tail", { client: String, attempt: Number, partition: PartId, entries: listOf(EntryS), floor: Number }, { name: "writes, and the trim floor", tone: "reply" });
+const Tail = defineMessage("Tail", { client: String, attempt: Number, partition: PartId, entries: listOf(EntryS), floor: Number }, { name: "writes, and how far it has deleted", tone: "reply" });
 
 const Closed = defineMessage("Closed", { partition: PartId, epoch: Number, entries: listOf(EntryS) }, { name: "closed epoch", over: "DO fetch" });
 const PutEpoch = defineMessage("PutEpoch", { epoch: Number, entries: listOf(EntryS) }, { name: "PUT segment, then manifest", over: "R2" });
 const EpochStored = defineMessage("EpochStored", { epoch: Number }, { name: "watermark moved", tone: "reply" });
-const Trim = defineMessage("Trim", { upTo: Number }, { name: "drop indexed epochs", over: "DO fetch" });
+const Watermark = defineMessage("Watermark", { upTo: Number }, { name: "watermark moved", over: "DO fetch" });
 
 // --- Zones -------------------------------------------------------------------------------------
 
@@ -106,14 +108,14 @@ function partition(name: Part) {
       epoch: 1, // from the clock: a restart may land on a machine whose clock is behind
       closed: 0, // the last epoch it closed and sent to the indexer
       next: 0,
-      log: [] as Entry[],
-      floor: 0, // epochs up to here are in R2 and dropped from the log
-      stored: {} as Record<string, Key>, // client request token to key, kept for the retry window
+      log: [] as Entry[], // its rows: not yet indexed, or younger than the token window
+      indexed: 0, // the watermark it last heard
+      floor: 0, // epochs up to here are deleted from the log
     }),
     display: {
       icon: "queue",
-      status: (s) => `epoch ${current(s)} · ${s.log.length} unindexed`,
-      mood: (s) => (s.log.length ? "busy" : "ok"),
+      status: (s) => `epoch ${current(s)} · ${s.log.filter((e) => e.key.epoch > s.indexed).length} unindexed of ${s.log.length}`,
+      mood: (s) => (s.log.some((e) => e.key.epoch > s.indexed) ? "busy" : "ok"),
       rows: (s) => s.log.map((e) => ({ label: `${e.tx}: ${e.op} x`, detail: showKey(e.key), owner: e.client })),
     },
     transitions: {
@@ -133,23 +135,31 @@ function partition(name: Part) {
         on: Append,
         description: "Stamps the write with the current epoch and the next offset, and stores it.",
         sends: [Appended],
-        say: (s, msg) => `${msg.tx} stored at ${showKey(s.stored[msg.tx] ?? NOTHING)}`,
+        say: (s, msg) => `${msg.tx} stored at ${showKey(s.log.findLast((e) => e.tx === msg.tx)?.key ?? NOTHING)}`,
         run(s, msg, ctx) {
-          const prior = s.stored[msg.tx];
-          if (appendsAreIdempotent.on && prior) return ctx.reply(Appended, { tx: msg.tx, key: prior }, "Already stored: the same key.");
+          const prior = s.log.find((e) => e.tx === msg.tx);
+          if (appendsAreIdempotent.on && prior) return ctx.reply(Appended, { tx: msg.tx, key: prior.key }, "Token still held: the same key.");
           const epoch = Math.max(current(s), dependentWritesAfter.on ? msg.after + 1 : 0);
           const key: Key = { epoch, partition: name, offset: s.next++ };
           s.epoch = epoch;
           s.log.push({ tx: msg.tx, client: msg.client, op: msg.op, key });
-          s.stored[msg.tx] = key;
           ctx.reply(Appended, { tx: msg.tx, key });
         },
       },
-      trim: {
-        on: Trim,
-        description: "Drops the entries the index now holds.",
+      watermark: {
+        on: Watermark,
+        description: "Learns that the index holds every epoch up to the watermark.",
         run(s, msg) {
-          s.floor = Math.max(s.floor, msg.upTo);
+          s.indexed = Math.max(s.indexed, msg.upTo);
+        },
+      },
+      forget: {
+        description: "The token window passes (a few minutes): deletes the rows the index holds.",
+        after: "5 minutes",
+        when: (s) => s.log.some((e) => e.key.epoch <= s.indexed),
+        say: (s) => `Deleted rows up to epoch ${s.floor}`,
+        run(s) {
+          s.floor = s.indexed;
           s.log = s.log.filter((e) => e.key.epoch > s.floor);
         },
       },
@@ -162,7 +172,7 @@ function partition(name: Part) {
           ctx.reply(Tail, { client: msg.client, attempt: msg.attempt, partition: name, entries, floor: trimmedTailsRestartReads.on ? s.floor : 0 });
         },
       },
-      crash: crash({ keeps: ["closed", "next", "log", "floor", "stored"], spend: faults }),
+      crash: crash({ keeps: ["closed", "next", "log", "indexed", "floor"], spend: faults }),
     },
   });
 }
@@ -232,13 +242,13 @@ export const Indexer = defineActor({
     },
     epochStored: {
       on: EpochStored,
-      description: "The watermark moved: tells the partitions to drop what R2 now holds.",
-      sends: [Trim, PutEpoch],
+      description: "The watermark moved: tells the partitions.",
+      sends: [Watermark, PutEpoch],
       run(s, msg, ctx) {
         s.watermark = msg.epoch;
         s.writing = false;
         delete s.closed[msg.epoch];
-        for (const p of PARTS) ctx.send(ctx.the(actorOf(p)), Trim, { upTo: msg.epoch });
+        for (const p of PARTS) ctx.send(ctx.the(actorOf(p)), Watermark, { upTo: msg.epoch });
         next(s, ctx);
       },
     },
@@ -297,7 +307,7 @@ export const Worker = defineActor({
     },
     tail: {
       on: Tail,
-      description: "Adds the caller's writes; reads R2 again when the partition has trimmed past the watermark.",
+      description: "Adds the caller's writes; reads R2 again when the partition has deleted rows past the watermark.",
       sends: [ReadSnapshot, Answer],
       run(s, msg, ctx) {
         const q = s.queries[msg.client];
@@ -305,7 +315,7 @@ export const Worker = defineActor({
         if (msg.floor > q.watermark) {
           q.attempt++;
           q.waiting = [];
-          ctx.note(`${msg.partition} trimmed to ${msg.floor}, above watermark ${q.watermark}: reads R2 again`);
+          ctx.note(`${msg.partition} deleted rows up to ${msg.floor}, above watermark ${q.watermark}: reads R2 again`);
           return ctx.send(ctx.the(R2), ReadSnapshot, { client: msg.client, attempt: q.attempt });
         }
         q.entries.push(...msg.entries);
@@ -454,15 +464,12 @@ const noAcknowledgedWriteIsLost = defineProperty("noAcknowledgedWriteIsLost", {
   },
   needs: [closedEpochsStayClosed],
 });
-const storedOnce = defineProperty("storedOnce", {
-  description: "A transaction is stored under one key, however often it is retried.",
-  always: (w) => {
-    const keys = new Map<string, string>();
-    return written(w).every((e) => {
-      const k = showKey(e.key), prior = keys.get(e.tx);
-      keys.set(e.tx, k);
-      return prior === undefined || prior === k;
-    });
+const heldRows = (w: WorldView) => [w.the(P1).state.log, w.the(P2).state.log];
+const retriesInTheWindowAreStoredOnce = defineProperty("retriesInTheWindowAreStoredOnce", {
+  description: "A partition never stores a transaction again while it still holds the first copy.",
+  everyStep: (before, after) => {
+    const held = heldRows(before);
+    return heldRows(after).every((log, i) => log.every((e) => held[i]!.some((h) => h.key.offset === e.key.offset) || !held[i]!.some((h) => h.tx === e.tx)));
   },
   needs: [appendsAreIdempotent],
 });
@@ -478,7 +485,7 @@ const readSeesUnindexedWrite = defineProperty("readSeesUnindexedWrite", {
   reachable: (w) => reads(w).some((r) => r.overlaid > 0),
 });
 const readRestartsAfterTrim = defineProperty("readRestartsAfterTrim", {
-  description: "A query reads R2 again because a partition trimmed past its watermark.",
+  description: "A query reads R2 again because a partition deleted rows past its watermark.",
   reachable: (w) => Object.values(w.the(Worker).state.queries).some((q) => q.attempt > 0),
 });
 const writeIsIndexed = defineProperty("writeIsIndexed", {
@@ -515,7 +522,7 @@ const dependentAcrossPartitions = defineScenario("A retraction in another partit
   },
 });
 const raceWithTrim = defineScenario("A query races a trim", {
-  description: "Alice's query reads R2 at watermark 0; the indexer then moves to 1 and P1 drops her write. P1's answer says so, and the query reads R2 again.",
+  description: "Alice's query reads R2 at watermark 0; the indexer then moves to 1 and P1 deletes her write's row. P1's answer says so, and the query reads R2 again.",
   run(s) {
     const alice = s.spawn(Client, "Alice");
     s.act(alice, "transact", { partition: "P1" });
@@ -531,7 +538,27 @@ const raceWithTrim = defineScenario("A query races a trim", {
     s.deliver(s.the(Indexer), Closed);
     s.deliver(s.the(R2), PutEpoch);
     s.deliver(s.the(Indexer), EpochStored);
-    s.deliver(s.the(P1), Trim);
+    s.deliver(s.the(P1), Watermark);
+    s.step(s.the(P1), "forget");
+    s.settle();
+  },
+});
+const lateRetry = defineScenario("A retry after the token window", {
+  description: "Alice's answer is lost. By the time she retries, her write is indexed and P1 has deleted its row, so the retry is stored again under a new key. Intended: a client request token is honoured for a few minutes.",
+  run(s) {
+    const alice = s.spawn(Client, "Alice");
+    s.act(alice, "transact", { partition: "P1" });
+    s.deliver(s.the(P1), Append);
+    s.step(alice, "appendedLost");
+    s.step(s.the(P1), "tick");
+    s.step(s.the(P2), "tick");
+    s.deliver(s.the(Indexer), Closed);
+    s.deliver(s.the(Indexer), Closed);
+    s.deliver(s.the(R2), PutEpoch);
+    s.deliver(s.the(Indexer), EpochStored);
+    s.deliver(s.the(P1), Watermark);
+    s.step(s.the(P1), "forget");
+    s.step(alice, "appendFailed");
     s.settle();
   },
 });
@@ -574,8 +601,8 @@ export default defineSpec({
   description: "How a write commits in one partition and becomes visible: epochs, the watermark in R2, and the read-your-writes token (RFD0008).",
   actors: [Client, Worker, P1, P2, Indexer, R2],
   groups: [defineGroup({ name: "Partitions", actors: [P1, P2], icon: "queue", collapsed: false })],
-  properties: [readYourWrites, watermarksAreFinal, writesFollowWhatTheirCallerSaw, noAcknowledgedWriteIsLost, storedOnce, callsAreAnswered, readSeesUnindexedWrite, readRestartsAfterTrim, writeIsIndexed],
-  scenarios: [readBeforeIndexed, dependentAcrossPartitions, raceWithTrim, partitionRestarts, twoCallers],
+  properties: [readYourWrites, watermarksAreFinal, writesFollowWhatTheirCallerSaw, noAcknowledgedWriteIsLost, retriesInTheWindowAreStoredOnce, callsAreAnswered, readSeesUnindexedWrite, readRestartsAfterTrim, writeIsIndexed],
+  scenarios: [readBeforeIndexed, dependentAcrossPartitions, raceWithTrim, lateRetry, partitionRestarts, twoCallers],
   finalState: {
     description: "Every call is answered and nothing is in flight.",
     when: (w) => w.quiet && w.all(Client).every((c) => c.state.pending === null && c.state.asking === null),

@@ -15,7 +15,7 @@ Make a write one Durable Object commit. A graph gets a fixed set of **partitions
 1. Default reads may lag behind writes behind a watermark, as long as a caller always reads its own writes. Everything else is open.
 2. Retracting an inactive fact becomes a no-op, not a 422.
 3. `MAX_ACTIVE_FACTS_PER_ENTITY` and `MAX_ENTITY_FIELDS` and their 413s go: this design cannot check them when a write commits.
-4. Client request tokens stay, honoured for 24 hours instead of seven days. They are worth having in general; the cost of every call carrying one at full load is not something to load-test.
+4. Client request tokens stay, honoured for a few minutes instead of seven days, and kept in memory rather than in a table of their own.
 5. A write's p99 must be under 100 ms.
 6. The target is about 100,000 writes (`transact` calls; earlier RFDs call it `stateFacts`) per second per graph.
 7. Spikes may deploy throwaway Workers and R2 buckets, to the `lostera-individual-account` Cloudflare account (`776b37f0f2474156eb01cf93c764b2e9`) only.
@@ -102,11 +102,12 @@ A read with a token may show the caller's new write next to another caller's old
 
 A partition is a Durable Object named `graph/<id>/partition/<n>`, `n < N`, placed in the graph's region. Its SQLite holds:
 
-- `log(epoch, counter, seq, session, batch)`: the recent writes, one row per commit. A commit holds every call that arrived while the previous commit was in flight (group commit), so a row carries one or more transactions in `batch`.
-- `tokens(token, key, payload_hash, expires_at)`: the client request tokens of the last 24 hours.
-- `state(closed_epoch, floor)`: the last epoch the partition closed, and how far it has trimmed.
+- `log(epoch, counter, seq, session, tokens, batch)`: the recent writes, one row per commit. A commit holds every call that arrived while the previous commit was in flight (group commit), so a row carries one or more transactions in `batch`, and their client request tokens and payload hashes in `tokens`.
+- `state(closed_epoch, indexed, floor)`: the last epoch the partition handed off, the last watermark it heard, and how far it has deleted rows.
 
-**Append.** Parse, check the per-call limits, then: if the token is in `tokens`, answer its key, or 409 if the payload hash differs (rule `appendsAreIdempotent`). Otherwise stamp the next key, add the transaction to the pending commit, and answer when that commit is durable. The partition reads nothing but its own `tokens` and `state`.
+In memory it keeps a map from a 128-bit hash of each client request token in its rows to the transaction's key and payload hash. It rebuilds the map from the rows' `tokens` column when it starts, so a restart forgets nothing it still holds. A restart is when retries are most likely: the commit lands and the answer is lost with the old instance.
+
+**Append.** Parse, check the per-call limits, then: if the token is in the map, answer its key, or 409 if the payload hash differs (rule `appendsAreIdempotent`). Otherwise stamp the next key, add the transaction to the pending commit, and answer when that commit is durable. The partition reads nothing from storage to answer a write.
 
 **Key.** `(ts, partition, offset)`, ordered in that order. `ts` is a hybrid logical clock: `(epoch, counter)`, where `epoch` is the partition's wall clock in 50 ms slots and `counter` orders writes inside one. A partition stamps `ts = max(last ts, (wall epoch, 0), after + 1)`, where `after` is the highest `ts` the caller has seen (its token): a write that follows what its caller read or wrote is ordered after it (rule `dependentWritesAfter`). The counter keeps a chain of dependent writes across partitions from running the epoch ahead of the clock. Writes no caller has related, in different partitions, are ordered by partition number: an arbitrary order, and any order of them is correct, since neither depends on the other.
 
@@ -114,7 +115,7 @@ A partition is a Durable Object named `graph/<id>/partition/<n>`, `n < N`, place
 
 **Handing off.** Once per flush interval (1 s), a partition stores `closed_epoch`, the last epoch it has closed, and then sends the epochs closed since the last hand-off to the index shards, each the part in its key range. From then on it never stamps a `ts` at or below `closed_epoch`, even when it restarts on a machine whose clock is behind (rule `closedEpochsStayClosed`): its stored `closed_epoch` and last stamped `ts` bound the next stamp from below. Storing it once per hand-off, not once per epoch, costs one row written a second per partition.
 
-**Trim.** When the watermark passes epoch e plus a grace period (60 s), the partition deletes `log` rows up to e and sets `floor`.
+**Trim.** The partition deletes a row once the watermark has passed its epoch and the row is older than the token window (5 minutes proposed), and sets `floor`. Until then a retry with the same token gets the original key; after, it is a new write.
 
 **Tail reads.** For a token read, the partition returns the session's transactions above the reader's watermark, with its `floor`.
 
@@ -151,11 +152,11 @@ A tuple is active when its last write in key order asserts it. That is what the 
 
 | Failure | What happens |
 | --- | --- |
-| The answer to a write is lost | The caller retries with the same token, which reaches the same partition and gets the same key. Without a token, a retry is a new write, as today. |
-| A partition restarts | It recomputes its clock from `closed_epoch` and its last `ts`; nothing it acknowledged is lost. |
+| The answer to a write is lost | The caller retries with the same token, which reaches the same partition and gets the same key while the partition still holds the row. After the token window, or without a token, a retry is a new write. |
+| A partition restarts | It recomputes its clock from `closed_epoch` and its last `ts`, and its token map from its rows; nothing it acknowledged is lost or forgotten early. |
 | A partition is stuck | No epoch after its last closed one can be indexed, so the watermark stops for the whole graph. Reads still answer, staler; writes to other partitions and token reads still work. This is the design's main availability risk (Consequences). |
 | An index shard restarts | It resumes from the manifest and the epochs its partitions still hold: a partition keeps an epoch until the watermark passes it. |
-| A query races a trim | The partition's `floor` is above the query's watermark, and the query reads the manifest again. |
+| A query races a trim | The partition's `floor` is above the query's watermark, and the query reads the manifest again. With rows kept for the token window, this needs a manifest minutes old. |
 
 ### The spec
 
@@ -165,14 +166,14 @@ A tuple is active when its last write in key order asserts it. That is what the 
 - a query includes every write stamped at or below its watermark, even one stamped after it answered (`watermarksAreFinal`);
 - a write is ordered after its caller's earlier writes and reads (`writesFollowWhatTheirCallerSaw`);
 - no acknowledged write is lost (`noAcknowledgedWriteIsLost`);
-- a transaction is stored under one key however often it is retried (`storedOnce`);
+- a partition never stores a transaction again while it still holds the first copy (`retriesInTheWindowAreStoredOnce`);
 - every write and every query is answered (`callsAreAnswered`).
 
-All hold over the complete state space with one client (375,113 states, about 2 s), and with two clients on every path of up to 22 events with one fault, or 30 without. Each of the four rules is needed: without `dependentWritesAfter` a retraction sent to another partition is ordered before the assertion it follows (6 events); without `closedEpochsStayClosed` a restarted partition stamps an acknowledged write into an epoch already indexed, and the trim deletes it (11 events); without `appendsAreIdempotent` a retry is stored twice (5 events); without `trimmedTailsRestartReads` a query misses its caller's write (17 events).
+All hold over the complete state space with one client (303,109 states, about 4 s), and with two clients on every path of up to 21 events with one fault, or 26 without. Each of the four rules is needed: without `dependentWritesAfter` a retraction sent to another partition is ordered before the assertion it follows (6 events); without `closedEpochsStayClosed` a restarted partition stamps an acknowledged write below the watermark, and deleting indexed rows loses it (5 events); without `appendsAreIdempotent` a retry is stored twice (5 events); without `trimmedTailsRestartReads` a query misses its caller's write (18 events). A retry after the window is stored again, as intended ("A retry after the token window").
 
 ### Sizing
 
-At 100,000 calls/s and 200 partitions, each partition takes 500 calls/s, half the platform's soft limit and a quarter of what do-kit measured for one object. With about 5 facts per call (an assumption), that is 500,000 facts/s for the graph and 2,500 per partition. A call waits for one Worker-to-Durable-Object round trip in the region, at most one commit already in flight, and its own commit. Whether that is under 100 ms at p99 is the first thing slice 2 measures.
+At 100,000 calls/s and 200 partitions, each partition takes 500 calls/s, half the platform's soft limit and a quarter of what do-kit measured for one object. With about 5 facts per call (an assumption), that is 500,000 facts/s for the graph and 2,500 per partition. Five minutes of rows at about 1 KB a call is about 150 MB per partition, and the token map, at about 60 bytes a token, about 9 MB of the object's 128 MB if every call carries one (estimates). A call waits for one Worker-to-Durable-Object round trip in the region, at most one commit already in flight, and its own commit. Whether that is under 100 ms at p99 is the first thing slice 2 measures.
 
 ### Cost, estimated
 
@@ -189,7 +190,7 @@ At 100,000 calls/s sustained, 8.64 billion calls a day. `c` is the number of cal
 | Duration, 232 objects always active | | $32 | $32 |
 | **Per day** | | **about $21,700** | **about $6,850** |
 
-A call with a client request token costs two more rows (insert, expiry): about $17,280 a day more if every call carried one. Slice 2 measures a tokened call's latency and rows, not tokened calls at full load. R2 storage grows by about 8.6 TB a day at 100 bytes per index entry (an assumption), about $130 a month more for each day of writes.
+Client request tokens add no rows: they ride in the row of the commit that stores their transaction. R2 storage grows by about 8.6 TB a day at 100 bytes per index entry (an assumption), about $130 a month more for each day of writes.
 
 ## Validation
 
@@ -252,7 +253,9 @@ Writes stay at their measured local p99 of about 1.1–1.3 s and a few hundred p
 
 ### During implementation
 
-- Whether the SDK should send a client request token with every call and retry a call whose answer was lost, so writes are safe to retry by default. Today it sends one only when asked and does not retry.
+- Whether the SDK should send a client request token with every call and retry, within the window, a call whose answer was lost, so writes are safe to retry by default. Tokens cost no rows here. Today the SDK sends one only when asked and does not retry.
+- How long a partition takes to rebuild its token map when it starts, and whether reading only the `tokens` column keeps that short.
+- The token window: 5 minutes is a proposal, and it must be longer than any caller's retries.
 - Epoch length and flush interval: lag against cost.
 - Partitions per graph, placement in one region or several, and whether writes from far regions pay the round trip.
 - What to do with a stuck partition, and whether it can be fenced from outside.
