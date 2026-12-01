@@ -3,14 +3,21 @@
 // Once a second it asks every partition to close its past epochs and hand over the facts in its
 // buckets above its watermark. Its next watermark is the lowest epoch every partition has fully
 // handed over. It writes those facts as one segment per bucket, stores what it wrote, and reports
-// its watermark and segments to the graph's root, which publishes the manifest. Bucket b belongs
-// to shard b mod the graph's shard count, so a hot field stays on one shard (RFD0008 splits a
-// field by key range; the prototype does not).
+// its watermark and segments to the graph's root, which publishes the manifest.
+//
+// A shard is a leaf of the graph's layout (layout.ts): it owns the buckets b with b mod 2^depth =
+// prefix, so a hot field stays on one shard. It reads the partitions of the layout it knows, and
+// learns a newer one from partition 0, which holds its watermark below the partitions it does not
+// read yet, or from the root's answer to its report (RFD0011). A shard that cannot keep up asks the
+// root to split it; once the root has, the shard hands the buckets of its new half, with their
+// segments and its watermark, to that half's object, and keeps the rest.
 
 import { DurableObject } from "cloudflare:workers";
-import { partitionStub, rootStub, type StorageEnv } from "./environment.js";
+import { partitionStub, rootStub, shardStub, type StorageEnv } from "./environment.js";
 import { BUCKETS, bucketOf, compareFacts, fromWire, lastWrites, resolveActive, type IndexedFact } from "./facts.js";
 import { epochEndMs, epochOf } from "./keys.js";
+import { halves, initialLayout, isShardCount, isLeaf, MAX_DEPTH, newer, owns, partitionCount, partitionLayout, type Layout, type Leaf, type PartitionLayout } from "./layout.js";
+import type { Load } from "./root.js";
 import { encodeSegment, readEavFacts, type SegmentRef } from "./segment.js";
 
 const FLUSH_MS = 1_000;
@@ -31,11 +38,18 @@ const MIN_HANDOFF_BYTES = 64 * 2 ** 10;
 const RATIO = 2;
 const MAX_MERGED_BYTES = 16 * 2 ** 20;
 const RETIRE_AFTER_MS = 60_000; // readers holding an older manifest may still read retired segments
+/** Flushes in a row that held a partition back, after which a shard asks to be split. */
+const SPLIT_AFTER_BEHIND = 5;
 
 /** Durable Objects in one isolate share its memory: one merge at a time among them. */
 let merging = false;
 
-export type ShardInput = Readonly<{ graph: string; partitions: number; shards: number; shard: number }>;
+export type ShardInput = Readonly<{ graph: string; leaf: Leaf; layout: Layout }>;
+/** What a shard's new half takes over: its buckets' segments, and the watermark they are at. */
+export type AdoptInput = Readonly<{
+  graph: string; leaf: Leaf; layout: PartitionLayout; watermark: number; seq: number; facts: number;
+  buckets: Readonly<Record<string, readonly SegmentRef[]>>;
+}>;
 
 export type FlushStat = Readonly<{
   at: number; watermark: number; stalenessMs: number; txs: number; facts: number; segments: number; compacted: number;
@@ -43,13 +57,13 @@ export type FlushStat = Readonly<{
 }>;
 
 export type ShardStatus = Readonly<{
-  shard: number; watermark: number; graphWatermark: number; facts: number; segments: number;
+  shard: number; depth: number; layoutVersion: number; watermark: number; graphWatermark: number; facts: number; segments: number;
   /** Merges done since this shard started, and how long the last one took. */
   compactions: Readonly<{ runs: number; segmentsIn: number; bytesIn: number; lastMs: number; maxMs: number }>;
   flushes: readonly FlushStat[]; errors: readonly string[];
 }>;
 
-type Meta = { graph: string; partitions: number; shards: number; shard: number; watermark: number; seq: number; facts: number };
+type Meta = { graph: string; depth: number; prefix: number; layout: PartitionLayout; watermark: number; seq: number; facts: number };
 
 export class IndexShardDO extends DurableObject<StorageEnv> {
   private readonly sql = this.ctx.storage.sql;
@@ -63,6 +77,10 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
   private readonly errors: string[] = [];
   private lastActivity = Date.now();
   private readonly compactions = { runs: 0, segmentsIn: 0, bytesIn: 0, lastMs: 0, maxMs: 0 };
+  private behindStreak = 0;
+  private partitionLoad: Load | null = null;
+  /** The root's layout, once it shows this shard split. */
+  private splitDue: Layout | null = null;
 
   constructor(ctx: DurableObjectState, env: StorageEnv) {
     super(ctx, env);
@@ -70,11 +88,13 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
   }
 
   private load(): void {
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY CHECK (id = 1), graph TEXT NOT NULL, partitions INTEGER NOT NULL,
-      shards INTEGER NOT NULL, shard INTEGER NOT NULL, watermark INTEGER NOT NULL, seq INTEGER NOT NULL, facts INTEGER NOT NULL)`);
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS shard (id INTEGER PRIMARY KEY CHECK (id = 1), graph TEXT NOT NULL, depth INTEGER NOT NULL,
+      prefix INTEGER NOT NULL, layout TEXT NOT NULL, watermark INTEGER NOT NULL, seq INTEGER NOT NULL, facts INTEGER NOT NULL)`);
     this.sql.exec(`CREATE TABLE IF NOT EXISTS segments (name TEXT PRIMARY KEY, bucket INTEGER NOT NULL, seq INTEGER NOT NULL, position REAL NOT NULL,
       ref TEXT NOT NULL, retired_at INTEGER)`);
-    this.meta = this.sql.exec<Meta>("SELECT graph, partitions, shards, shard, watermark, seq, facts FROM meta").toArray()[0] ?? null;
+    this.adoptFixedLayout();
+    const row = this.sql.exec<Omit<Meta, "layout"> & { layout: string }>("SELECT graph, depth, prefix, layout, watermark, seq, facts FROM shard").toArray()[0];
+    this.meta = row === undefined ? null : { ...row, layout: JSON.parse(row.layout) as PartitionLayout };
     for (const row of this.sql.exec<{ bucket: number; ref: string; position: number }>("SELECT bucket, ref, position FROM segments WHERE retired_at IS NULL ORDER BY bucket, position")) {
       const list = this.buckets.get(row.bucket) ?? [];
       const ref = JSON.parse(row.ref) as SegmentRef;
@@ -84,17 +104,108 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
     }
   }
 
+  /**
+   * A shard written before layouts could change kept its graph's fixed partitions and shard count
+   * in `meta`: its leaf is its number in a full tree of that many shards (layout.ts), and its
+   * layout the graph's first.
+   */
+  private adoptFixedLayout(): void {
+    const tables = new Set(this.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map((t) => t.name));
+    if (!tables.has("meta")) return;
+    this.ctx.storage.transactionSync(() => {
+      const old = this.sql.exec<{ graph: string; partitions: number; shards: number; shard: number; watermark: number; seq: number; facts: number }>(
+        "SELECT graph, partitions, shards, shard, watermark, seq, facts FROM meta").toArray()[0];
+      // Its root refuses the graph (root.ts); the shard keeps what it holds, and is never started.
+      if (old && !isShardCount(old.shards)) return;
+      if (old) {
+        const layout = initialLayout(old.partitions, old.shards, 0);
+        this.sql.exec("INSERT INTO shard (id, graph, depth, prefix, layout, watermark, seq, facts) VALUES (1, ?, ?, ?, ?, ?, ?, ?)",
+          old.graph, layout.firstDepth, old.shard, JSON.stringify(partitionLayout(layout)), old.watermark, old.seq, old.facts);
+      }
+      this.sql.exec("DROP TABLE meta");
+    });
+  }
+
+  private storeMeta(meta: Meta): void {
+    this.meta = meta;
+    this.sql.exec(
+      "INSERT INTO shard (id, graph, depth, prefix, layout, watermark, seq, facts) VALUES (1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET graph = excluded.graph, depth = excluded.depth, prefix = excluded.prefix, layout = excluded.layout, watermark = excluded.watermark, seq = excluded.seq, facts = excluded.facts",
+      meta.graph, meta.depth, meta.prefix, JSON.stringify(meta.layout), meta.watermark, meta.seq, meta.facts);
+  }
+
+  /**
+   * The root starts the shards of its layout. A shard of the graph's first layout starts empty; a
+   * half made by a split has nothing until the shard it split from hands it its buckets (adopt).
+   */
   async start(input: ShardInput): Promise<void> {
     if (this.meta === null) {
-      this.meta = { ...input, watermark: 0, seq: 0, facts: 0 };
-      this.sql.exec("INSERT INTO meta (id, graph, partitions, shards, shard, watermark, seq, facts) VALUES (1, ?, ?, ?, ?, 0, 0, 0)",
-        input.graph, input.partitions, input.shards, input.shard);
-    } else if (this.meta.graph !== input.graph || this.meta.partitions !== input.partitions || this.meta.shards !== input.shards || this.meta.shard !== input.shard) {
-      throw new Error(`shard ${this.meta.shard}/${this.meta.shards} of ${this.meta.graph} was started as ${JSON.stringify(input)}`);
+      if (input.leaf.depth !== input.layout.firstDepth) return;
+      this.storeMeta({ graph: input.graph, depth: input.leaf.depth, prefix: input.leaf.prefix, layout: partitionLayout(input.layout), watermark: 0, seq: 0, facts: 0 });
+    } else if (this.meta.graph !== input.graph || this.meta.prefix !== input.leaf.prefix) {
+      throw new Error(`shard ${this.meta.prefix} of ${this.meta.graph} was started as ${JSON.stringify(input.leaf)} of ${input.graph}`);
     }
+    this.takeLayout(input.layout);
     this.lastActivity = Date.now();
     const alarm = await this.ctx.storage.getAlarm();
     if (alarm === null || alarm > Date.now() + FLUSH_MS) await this.ctx.storage.setAlarm(Date.now() + FLUSH_MS);
+  }
+
+  /** Takes the partitions of a newer layout for the next flush, and notes when it shows this shard split. */
+  private takeLayout(layout: Layout): void {
+    const meta = this.meta!;
+    const next = newer(meta.layout, partitionLayout(layout));
+    if (next !== meta.layout) this.storeMeta({ ...meta, layout: next });
+    if (!isLeaf(layout, { depth: meta.depth, prefix: meta.prefix }) && layout.shards.some((l) => l.prefix === meta.prefix && l.depth > meta.depth)) this.splitDue = layout;
+  }
+
+  /** The half of a split shard takes over its buckets. Once only: a repeated call, from a shard that restarted mid-split, changes nothing. */
+  async adopt(input: AdoptInput): Promise<void> {
+    if (this.meta !== null) {
+      if (this.meta.graph !== input.graph || this.meta.prefix !== input.leaf.prefix) throw new Error(`shard ${this.meta.prefix} of ${this.meta.graph} was handed ${JSON.stringify(input.leaf)} of ${input.graph}`);
+      return;
+    }
+    this.ctx.storage.transactionSync(() => {
+      for (const [bucket, refs] of Object.entries(input.buckets)) {
+        refs.forEach((ref, i) => this.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, ?, ?, ?)", ref.name, Number(bucket), input.seq, i, JSON.stringify(ref)));
+      }
+      this.storeMeta({ graph: input.graph, depth: input.leaf.depth, prefix: input.leaf.prefix, layout: input.layout, watermark: input.watermark, seq: input.seq, facts: input.facts });
+    });
+    for (const [bucket, refs] of Object.entries(input.buckets)) {
+      this.buckets.set(Number(bucket), [...refs]);
+      refs.forEach((ref, i) => this.positions.set(ref.name, i));
+    }
+    // The root must name these buckets' segments from this shard before the one it split from stops reporting them.
+    this.reportPending = true;
+    await this.report();
+    await this.ctx.storage.setAlarm(Date.now() + FLUSH_MS);
+  }
+
+  /** Hands the buckets of each new half to its object, until this shard is a leaf of the root's layout. */
+  private async split(layout: Layout): Promise<void> {
+    let meta = this.meta!;
+    while (!isLeaf(layout, { depth: meta.depth, prefix: meta.prefix })) {
+      const [, give] = halves({ depth: meta.depth, prefix: meta.prefix });
+      const moved = [...this.buckets].filter(([bucket]) => owns(give, bucket));
+      const movedFacts = moved.reduce((n, [, refs]) => n + refs.reduce((m, r) => m + r.facts, 0), 0);
+      await shardStub(this.env, meta.graph, give.prefix).adopt({
+        graph: meta.graph, leaf: give, layout: meta.layout, watermark: meta.watermark, seq: meta.seq, facts: movedFacts,
+        buckets: Object.fromEntries(moved.map(([bucket, refs]) => [String(bucket), refs])),
+      });
+      const next = { ...meta, depth: meta.depth + 1, facts: Math.max(0, meta.facts - movedFacts) };
+      this.ctx.storage.transactionSync(() => {
+        for (const [bucket] of moved) this.sql.exec("DELETE FROM segments WHERE bucket = ? AND retired_at IS NULL", bucket);
+        this.storeMeta(next);
+      });
+      for (const [bucket, refs] of moved) {
+        this.buckets.delete(bucket);
+        for (const ref of refs) this.positions.delete(ref.name);
+      }
+      meta = next;
+      console.log(JSON.stringify({ event: "shard.split", graph: meta.graph, shard: meta.prefix, depth: meta.depth, gave: give.prefix, buckets: moved.length }));
+    }
+    this.splitDue = null;
+    this.reportPending = true;
+    await this.report();
   }
 
   override async alarm(): Promise<void> {
@@ -102,12 +213,13 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
     let behind = false;
     try {
       behind = await this.flush();
+      if (this.splitDue !== null) await this.split(this.splitDue);
       // Apart from the flush, so the two never hold their memory at once; not while behind.
-      if (!behind) await this.compactOnce();
+      else if (!behind) await this.compactOnce();
     } catch (error) {
       this.errors.push(`${new Date().toISOString()} ${String(error)}`);
       if (this.errors.length > 20) this.errors.shift();
-      console.error(JSON.stringify({ event: "shard.flush_failed", shard: this.meta?.shard, error: String(error) }));
+      console.error(JSON.stringify({ event: "shard.flush_failed", shard: this.meta?.prefix, error: String(error) }));
     }
     if (!behind && Date.now() - this.lastActivity > IDLE_STOP_MS) return;
     await this.ctx.storage.setAlarm(Math.max(Date.now() + 50, behind ? 0 : started + FLUSH_MS));
@@ -118,17 +230,27 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
     const meta = this.meta;
     if (meta === null) return false;
     const t0 = Date.now();
-    const parts = Array.from({ length: meta.partitions }, (_, p) => p);
-    // A partition hands this shard about 1/shards of what it reads, so this keeps the flush near FACTS_PER_FLUSH.
-    const maxFacts = Math.min(MAX_FACTS_PER_HANDOFF, Math.max(1_000, Math.floor((FACTS_PER_FLUSH * meta.shards) / meta.partitions)));
-    const maxBytes = Math.max(MIN_HANDOFF_BYTES, Math.floor(FLUSH_BYTES / meta.partitions));
+    const partitions = partitionCount(meta.layout);
+    const parts = Array.from({ length: partitions }, (_, p) => p);
+    const shards = 2 ** meta.depth;
+    // A partition hands this shard about 1/2^depth of what it reads, so this keeps the flush near FACTS_PER_FLUSH.
+    const maxFacts = Math.min(MAX_FACTS_PER_HANDOFF, Math.max(1_000, Math.floor((FACTS_PER_FLUSH * shards) / partitions)));
+    const maxBytes = Math.max(MIN_HANDOFF_BYTES, Math.floor(FLUSH_BYTES / partitions));
     const handoffs = await Promise.all(parts.map((p) =>
-      partitionStub(this.env, meta.graph, p).handoff({ partition: p, from: meta.watermark, maxFacts, maxBytes, shard: meta.shard, shards: meta.shards })));
+      partitionStub(this.env, meta.graph, p).handoff({ partition: p, from: meta.watermark, maxFacts, maxBytes, shard: meta.prefix, shards, layout: meta.layout })));
     const t1 = Date.now();
     const next = Math.min(...handoffs.map((h) => h.covered));
     const behind = handoffs.some((h) => h.covered < h.closed);
+    this.behindStreak = behind ? this.behindStreak + 1 : 0;
+    // The partitions' calls, for the root to grow the graph by: one shard sends them.
+    this.partitionLoad = meta.prefix === 0
+      ? { calls: handoffs.reduce((n, h) => n + h.calls, 0), windowMs: handoffs[0]?.windowMs ?? 0, pending: handoffs.reduce((n, h) => n + h.pending, 0), partitions }
+      : null;
+    // Partition 0 tells a shard of a layout it does not read yet, and held its watermark below it: read it from the next flush.
+    const learned = handoffs.reduce<PartitionLayout>((l, h) => newer(l, h.layout), meta.layout);
     if (next <= meta.watermark) {
-      if (this.reportPending) await this.report();
+      if (learned !== meta.layout) this.storeMeta({ ...meta, layout: learned });
+      if (this.reportPending || this.partitionLoad !== null) await this.report();
       return behind;
     }
 
@@ -160,9 +282,8 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
     this.ctx.storage.transactionSync(() => {
       for (const a of added) this.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, ?, ?, ?)", a.ref.name, a.bucket, a.seq, a.position, JSON.stringify(a.ref));
       for (const name of retired) this.sql.exec("UPDATE segments SET retired_at = ? WHERE name = ?", now, name);
-      this.sql.exec("UPDATE meta SET watermark = ?, seq = ?, facts = facts + ? WHERE id = 1", next, seq, facts.length);
+      this.storeMeta({ ...meta, layout: learned, watermark: next, seq, facts: meta.facts + facts.length });
     });
-    this.meta = { ...meta, watermark: next, seq, facts: meta.facts + facts.length };
     this.buckets = buckets;
     for (const a of added) this.positions.set(a.ref.name, a.position);
     for (const name of retired) this.positions.delete(name);
@@ -215,9 +336,8 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
     this.ctx.storage.transactionSync(() => {
       if (ref) this.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, ?, ?, ?)", ref.name, bucket, s, position, JSON.stringify(ref));
       for (const name of retired) this.sql.exec("UPDATE segments SET retired_at = ? WHERE name = ?", now, name);
-      this.sql.exec("UPDATE meta SET seq = ? WHERE id = 1", s);
+      this.storeMeta({ ...this.meta!, seq: s });
     });
-    this.meta = { ...this.meta!, seq: s };
     this.buckets.set(bucket, [...refs.slice(0, run.start), ...(ref ? [ref] : []), ...refs.slice(run.end)]);
     if (ref) this.positions.set(ref.name, position);
     for (const name of retired) this.positions.delete(name);
@@ -232,21 +352,24 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
   }
 
   private async put(meta: Meta, bucket: number, watermark: number, seq: number, kind: "flush" | "compacted", facts: readonly IndexedFact[]): Promise<SegmentRef> {
-    const name = `graphs/${meta.graph}/segments/${bucket}/${String(watermark).padStart(14, "0")}-${meta.shard}-${seq}-${kind}.seg`;
+    const name = `graphs/${meta.graph}/segments/${bucket}/${String(watermark).padStart(14, "0")}-${meta.prefix}-${seq}-${kind}.seg`;
     const { bytes, ref } = encodeSegment(facts, watermark);
     await this.env.INDEX.put(name, bytes);
     return { name, ...ref };
   }
 
-  /** Tells the root this shard's watermark and segments; it answers with the graph's watermark. */
+  /** Tells the root this shard's watermark and segments; it answers with the graph's watermark and its layout. */
   private async report(): Promise<void> {
     const meta = this.meta!;
+    const wantsSplit = this.behindStreak >= SPLIT_AFTER_BEHIND && meta.depth < MAX_DEPTH && this.buckets.size > 1;
     try {
       const answer = await rootStub(this.env, meta.graph).report({
-        graph: meta.graph, partitions: meta.partitions, shards: meta.shards, shard: meta.shard,
+        graph: meta.graph, leaf: { depth: meta.depth, prefix: meta.prefix },
         watermark: meta.watermark, facts: meta.facts, buckets: Object.fromEntries([...this.buckets].map(([b, refs]) => [String(b), refs])),
+        ...(this.partitionLoad === null ? {} : { load: this.partitionLoad }), ...(wantsSplit ? { split: true } : {}),
       });
       this.graphWatermark = Math.max(this.graphWatermark, answer.watermark);
+      this.takeLayout(answer.layout);
       this.reportPending = false;
     } catch (error) {
       this.reportPending = true;
@@ -265,7 +388,7 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
   async status(brief = false): Promise<ShardStatus> {
     const m = this.meta;
     return {
-      shard: m?.shard ?? -1, watermark: m?.watermark ?? 0, graphWatermark: this.graphWatermark, facts: m?.facts ?? 0,
+      shard: m?.prefix ?? -1, depth: m?.depth ?? 0, layoutVersion: m?.layout.version ?? 0, watermark: m?.watermark ?? 0, graphWatermark: this.graphWatermark, facts: m?.facts ?? 0,
       segments: [...this.buckets.values()].reduce((n, refs) => n + refs.length, 0), compactions: { ...this.compactions },
       flushes: brief ? [] : this.flushes.slice(-120), errors: this.errors,
     };

@@ -70,7 +70,7 @@ From the Cloudflare docs, 2026-11-29: a Durable Object has a soft limit of 1,000
 - Reads at "now" across the graph. A default read is behind by the watermark's lag.
 - Conditional writes (assert if absent, compare and set). They need a read on the write path, which this design removes.
 - Moving existing graphs in place. The cutover uses new namespaces and reloads the corpus, as RFD0007 planned.
-- Growing and shrinking a graph's partitions. This RFD fixes the count per graph; resizing gets its own spec and RFD.
+- Growing and shrinking a graph's partitions. This RFD fixes the count per graph; growing is [RFD0011](RFD0011-growing-graphs.md), and shrinking is not planned.
 - A change feed and live updates. Closed epochs are one, but delivering it is a later RFD.
 
 ## Guide-level explanation
@@ -231,7 +231,7 @@ Still open from the prototype: a hot field's index lives on one shard (one shard
 
 ## Validation
 
-- **Spec first.** `specs/partitioned-writes.ts` is in `bun run specs:check` and CI. Specs to write before their code: resizing a graph's partitions, compaction against readers that hold an old manifest, and index shards merging epochs across a restart.
+- **Spec first.** `specs/partitioned-writes.ts` is in `bun run specs:check` and CI. Specs to write before their code: resizing a graph's partitions (written: `specs/growing-partitions.ts`, RFD0011), compaction against readers that hold an old manifest, and index shards merging epochs across a restart.
 - **The oracle.** The model in `tests/conformance/model.ts` changes in three ways: an inactive retraction is stored, a write's position comes from its key, and a read is checked against the model at its watermark plus the caller's session. The tests that expect 422 `inactive-fact-retraction` (`packages/poneglyph/tests/integrated-storage.test.ts:502`, `packages/poneglyph/tests/transaction-diagnostics.test.ts:7`) change with it. The focused tier gates each slice and the small tier the cutover.
 - **Measurements.** Raw data and the scripts that produce it are kept for every run (leo-code-bench). The hosted baseline of today's storage was not taken before the cutover; the owner judged the prototype's results enough to decide (2026-11-30).
 
@@ -246,7 +246,7 @@ Still open from the prototype: a hot field's index lives on one shard (one shard
 
 Slice 1 can land on its own. Slices 2 to 4 are each a branch, landed when its gate passes.
 
-Progress (2026-11-30): slices 2 to 4 were built in the prototype and measured above. Slice 1 is folded into the cutover: there is no old storage left to change. Slice 5 is the hard cutover: the prototype becomes `packages/poneglyph/src/storage/`, today's storage is deleted, and the small tier is rebuilt against the new oracle. Slice 6 is not started.
+Progress (2026-11-30): slices 2 to 4 were built in the prototype and measured above. Slice 1 is folded into the cutover: there is no old storage left to change. Slice 5 is the hard cutover: the prototype becomes `packages/poneglyph/src/storage/`, today's storage is deleted, and the small tier is rebuilt against the new oracle. Slice 6 is [RFD0011](RFD0011-growing-graphs.md), built for 0.2 (2026-12-01): partitions grow, and index shards split.
 
 ## Alternatives
 

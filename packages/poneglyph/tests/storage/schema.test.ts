@@ -8,10 +8,10 @@ import { resolveActive, type IndexedFact } from "../../src/storage/facts.js";
 import { epochOf } from "../../src/storage/keys.js";
 import { schema, status, tagsOf, transact, type TransactReceipt } from "../../src/storage/operations.js";
 import { schemaOf } from "../../src/storage/segment.js";
+import { freshGraph as makeGraph } from "./support/graphs.js";
 
 const testEnv = env as unknown as StorageEnv;
-let graphs = 0;
-const freshGraph = () => `s${Date.now().toString(36)}-${graphs++}-p4`;
+const freshGraph = () => makeGraph("s", 4);
 
 const fact = (entity: string, field: string, value: FactValue, retraction = false) => ({ source: "test:source", entity, field, value, retraction });
 
@@ -29,7 +29,7 @@ async function write(graph: string, facts: unknown[], readToken?: string): Promi
 
 describe("the graph's schema", () => {
   it("lists the fields and value tags of active facts, the caller's newer writes included", async () => {
-    const graph = freshGraph();
+    const graph = await freshGraph();
     const receipt = await write(graph, [
       fact("app:task:1", "app:task:title", { type: "text", value: "Ship it" }),
       fact("app:task:1", "app:task:owner", { type: "reference", value: "app:person:1" }),
@@ -50,7 +50,7 @@ describe("the graph's schema", () => {
   });
 
   it("drops a value tag once its last active fact is retracted, before and after the index has the retraction", async () => {
-    const graph = freshGraph();
+    const graph = await freshGraph();
     const owner = (value: FactValue, retraction = false) => fact("app:task:1", "app:task:owner", value, retraction);
     const first = await write(graph, [owner({ type: "text", value: "someone" }), owner({ type: "reference", value: "app:person:1" })]);
     await waitForWatermark(graph, epochOf(first.key.ts));

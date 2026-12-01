@@ -5,7 +5,8 @@ import { MAX_REQUEST_BYTES } from "../../src/storage/constants.js";
 
 const origin = "https://poneglyph.test";
 let graphs = 0;
-const freshGraph = () => `h${Date.now().toString(36)}-${graphs++}-p4`;
+// Made by its first write, with the instance's initial partitions (4 here).
+const freshGraph = () => `h${Date.now().toString(36)}-${graphs++}`;
 
 const fact = (entity: string, value: string) => ({
   source: "test:source", entity, field: "test:status", value: { type: "text", value },
@@ -17,6 +18,7 @@ function call(path: string, init: RequestInit = {}): Promise<Response> {
 
 const post = (path: string, body: unknown) =>
   call(path, { method: "POST", headers: { "content-type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body) });
+const put = (path: string, body: unknown) => call(path, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
 async function json(response: Response): Promise<Record<string, unknown>> {
   return (await response.json()) as Record<string, unknown>;
@@ -67,6 +69,12 @@ describe("the graph routes", () => {
       [post(`/v1/graphs/${graph}/transactions`, "x".repeat(MAX_REQUEST_BYTES + 1)), 413],
       [post(`/v1/graphs/${graph}/transactions`, { facts: Array.from({ length: 1_001 }, (_, i) => fact(`app:task:${i}`, "open")) }), 413],
       [post("/v1/graphs/%E0%A4%A/query", { query: `'test:status'(T, S)` }), 400],
+      [call(`/v1/graphs/${graph}`), 405],
+      [put(`/v1/graphs/${graph}`, { partitions: 0 }), 400],
+      [put(`/v1/graphs/${graph}`, { partitions: 513 }), 400],
+      [put(`/v1/graphs/${graph}`, { partitions: 1.5 }), 400],
+      [put(`/v1/graphs/${graph}`, { shards: 3 }), 400],
+      [put(`/v1/graphs/${graph}`, { shards: 128 }), 400],
     ];
     for (const [response, expected] of refusals) {
       const answer = await response;
@@ -79,5 +87,14 @@ describe("the graph routes", () => {
     await post(`/v1/graphs/${graph}/transactions`, { facts: [fact("app:task:1", "open")], clientRequestToken: "route-2" });
     const conflict = await post(`/v1/graphs/${graph}/transactions`, { facts: [fact("app:task:1", "done")], clientRequestToken: "route-2" });
     expect(conflict.status).toBe(409);
+  });
+
+  it("make a graph before its first write, with the layout asked for, once", async () => {
+    const graph = freshGraph();
+    expect(await json(await put(`/v1/graphs/${graph}`, { partitions: 8, shards: 2 }))).toEqual({ graph, created: true, partitions: 8, shards: 2 });
+    expect(await json(await put(`/v1/graphs/${graph}`, {}))).toEqual({ graph, created: false, partitions: 8, shards: 2 });
+    expect(await json(await call(`/v1/graphs/${graph}/status`))).toMatchObject({ root: { partitions: 8, shards: 2, watermark: 0 } });
+    const other = freshGraph();
+    expect(await json(await put(`/v1/graphs/${other}`, {}))).toEqual({ graph: other, created: true, partitions: 4, shards: 1 });
   });
 });

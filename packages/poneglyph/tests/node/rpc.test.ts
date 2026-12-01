@@ -18,7 +18,7 @@ const storage = (worker: string) => ({
   SHARDS: { type: "durable-object" as const, worker, exportName: "IndexShardDO" },
   ROOTS: { type: "durable-object" as const, worker, exportName: "GraphRootDO" },
   INDEX: { type: "r2" as const },
-  DEFAULT_PARTITIONS: { type: "text" as const, value: "4" },
+  INITIAL_PARTITIONS: { type: "text" as const, value: "4" },
   TOKEN_WINDOW_MS: { type: "text" as const, value: "10000" },
   INDEX_CHECK_MS: { type: "text" as const, value: "600000" },
 });

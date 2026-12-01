@@ -1,124 +1,389 @@
-// A graph's root: publishes the manifest (RFD0008, "Watermark").
+// A graph's root: keeps its layout and publishes its manifest (RFD0008, "Watermark"; RFD0011).
 //
-// Index shards report their watermark and segments after every flush. At most once a second (the
-// most R2 takes per key) the root writes the manifest: every shard's segments, and the graph's
-// watermark, the lowest of the shards'. Then it tells the partitions, which may delete rows the
-// watermark has passed once their token window is over too.
+// The layout. The root makes a graph's first layout when it is first asked for it, and serves it
+// to the Workers that route writes, which cache it. It grows the graph when the partitions' calls
+// outgrow them, or the Workers report partitions refusing calls: it installs the new layout in
+// partition 0 first, which chooses the epoch the new partitions start at, and publishes it after
+// (rule layoutThroughPartitionZero). It splits an index shard that cannot keep up when the shard
+// asks. One change at a time: a split waits for a growth to be published.
+//
+// The manifest. Index shards report their watermark and segments after every flush. At most once
+// a second (the most R2 takes per key) the root writes the manifest: each bucket's segments, from
+// the shard that owns the bucket, or from the shard it was split from until the new one reports,
+// and the graph's watermark, the lowest of its shards'. Then it tells the partitions, which may
+// delete rows the watermark has passed once their token window is over too.
 
 import { DurableObject } from "cloudflare:workers";
-import { manifestKey, partitionStub, type StorageEnv } from "./environment.js";
+import { manifestKey, MAX_PARTITIONS, partitionStub, settings, shardStub, type StorageEnv } from "./environment.js";
+import { BUCKETS } from "./facts.js";
 import { epochEndMs } from "./keys.js";
+import {
+  initialLayout, isShardCount, isLeaf, MAX_DEPTH, ownerOf, partitionCount, partitionLayout, withEra, withSplit, type Layout, type Leaf,
+} from "./layout.js";
 import type { SegmentRef } from "./segment.js";
 import type { Manifest } from "./manifest.js";
 
 const MANIFEST_GAP_MS = 1_000;
+const NOTIFY_GAP_MS = 2_000;
+const NOTIFY_BATCH = 128;
+/** A graph grows at most this often, and judges its load over this long (Durability PR #129 grows after five seconds, again after ten). */
+const GROW_EVERY_MS = 10_000;
+const LOAD_WINDOW_MS = 5_000;
+/** Overloaded partitions the Workers report within the load window that make a graph grow, whatever its calls. */
+const GROW_ON_OVERLOADS = 3;
+/** A shard splits at most this often. */
+const SPLIT_EVERY_MS = 10_000;
+const START_SHARDS_EVERY_MS = 10_000;
+
+/** The calls the partitions took over their last few seconds, summed by the shard that owns bucket 0. */
+export type Load = Readonly<{ calls: number; windowMs: number; pending: number; partitions: number }>;
 
 export type ShardReport = Readonly<{
-  graph: string; partitions: number; shards: number; shard: number;
-  watermark: number; facts: number; buckets: Readonly<Record<string, readonly SegmentRef[]>>;
+  graph: string;
+  leaf: Leaf;
+  watermark: number;
+  facts: number;
+  buckets: Readonly<Record<string, readonly SegmentRef[]>>;
+  load?: Load;
+  /** The shard cannot keep up and asks to be split. */
+  split?: boolean;
 }>;
 
+export type ReportAnswer = Readonly<{ watermark: number; layout: Layout }>;
+
 export type RootStatus = Readonly<{
-  graph: string | null; partitions: number; shards: number;
+  graph: string | null;
+  layout: Layout | null;
+  partitions: number;
+  shards: number;
   /** What the last manifest published. */
   watermark: number;
   stalenessMs: number;
-  shardWatermarks: readonly number[];
+  /** Each shard's watermark, by its leaf's prefix, as of its last report. */
+  shardWatermarks: Readonly<Record<string, number>>;
   /** Facts the shards have indexed, as of their last reports. */
   indexed: Readonly<{ facts: number }>;
   manifests: number;
   lastManifestAt: number;
+  growth: Readonly<{ installing: boolean; lastGrewAt: number; callsPerSecond: number | null; overloads: number }>;
   /** How the root spends its time: reports taken, manifests written and how long, partition notification rounds. */
   counters: Readonly<{ reports: number; alarms: number; lastAlarmMs: number; maxAlarmMs: number; notifyRounds: number; lastNotifyMs: number; skippedNotifies: number }>;
   errors: readonly string[];
 }>;
 
-type ShardState = { watermark: number; facts: number; buckets: Readonly<Record<string, readonly SegmentRef[]>> };
+type ShardState = { depth: number; watermark: number; facts: number; buckets: Readonly<Record<string, readonly SegmentRef[]>> };
+
+/**
+ * The partitions a graph should grow to, or null to stay: when its calls average more than
+ * `growAboveCalls` a partition, or partitions refuse calls as overloaded, at least double, and
+ * enough for the calls to average half the threshold.
+ */
+export function growthTarget(input: Readonly<{ partitions: number; callsPerSecond: number | null; overloaded: boolean; growAboveCalls: number }>): number | null {
+  const { partitions: n, callsPerSecond: rate, overloaded, growAboveCalls: above } = input;
+  if (n >= MAX_PARTITIONS) return null;
+  if (!overloaded && (rate === null || rate <= above * n)) return null;
+  return Math.min(MAX_PARTITIONS, Math.max(2 * n, rate === null ? 0 : Math.ceil(rate / (above / 2))));
+}
 
 export class GraphRootDO extends DurableObject<StorageEnv> {
   private readonly sql = this.ctx.storage.sql;
-  private layout: { graph: string; partitions: number; shards: number } | null = null;
+  private graph: string | null = null;
+  private current: Layout | null = null;
+  /** A growth installed in partition 0, or about to be, and not published yet. */
+  private pending: Layout | null = null;
+  private installing: Promise<Layout> | null = null;
   private readonly shards = new Map<number, ShardState>();
   private published = 0;
   private notified = 0;
+  private lastNotifyAt = 0;
   private manifests = 0;
   private lastManifestAt = 0;
+  private lastGrewAt = 0;
+  private lastStartAt = 0;
+  private callsPerSecond: number | null = null;
+  private overloads: number[] = [];
+  private readonly splitAt = new Map<number, number>();
   /** Whether an alarm is set. Kept here, not read from storage: during an alarm, storage may still report the running one. */
   private scheduled = false;
   private notifying = false;
   private readonly counters = { reports: 0, alarms: 0, lastAlarmMs: 0, maxAlarmMs: 0, notifyRounds: 0, lastNotifyMs: 0, skippedNotifies: 0 };
   private readonly errors: string[] = [];
+  /** Why this root cannot take calls: a layout of 0.1 that no layout here can hold. */
+  private unreadable: string | null = null;
 
   constructor(ctx: DurableObjectState, env: StorageEnv) {
     super(ctx, env);
-    void ctx.blockConcurrencyWhile(async () => {
-      this.sql.exec("CREATE TABLE IF NOT EXISTS layout (id INTEGER PRIMARY KEY CHECK (id = 1), graph TEXT NOT NULL, partitions INTEGER NOT NULL, shards INTEGER NOT NULL, published INTEGER NOT NULL)");
-      this.sql.exec("CREATE TABLE IF NOT EXISTS shards (shard INTEGER PRIMARY KEY, watermark INTEGER NOT NULL, facts INTEGER NOT NULL, buckets TEXT NOT NULL)");
-      const layout = this.sql.exec<{ graph: string; partitions: number; shards: number; published: number }>("SELECT graph, partitions, shards, published FROM layout").toArray()[0];
-      if (layout) {
-        this.layout = { graph: layout.graph, partitions: layout.partitions, shards: layout.shards };
-        this.published = layout.published;
+    void ctx.blockConcurrencyWhile(async () => this.load());
+  }
+
+  private load(): void {
+    this.sql.exec("CREATE TABLE IF NOT EXISTS root (id INTEGER PRIMARY KEY CHECK (id = 1), graph TEXT NOT NULL, layout TEXT NOT NULL, pending TEXT, published INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS shard_reports (prefix INTEGER PRIMARY KEY, depth INTEGER NOT NULL, watermark INTEGER NOT NULL, facts INTEGER NOT NULL, buckets TEXT NOT NULL)");
+    this.adoptFixedLayout();
+    const row = this.sql.exec<{ graph: string; layout: string; pending: string | null; published: number }>("SELECT graph, layout, pending, published FROM root").toArray()[0];
+    if (row) {
+      this.graph = row.graph;
+      this.current = JSON.parse(row.layout) as Layout;
+      this.pending = row.pending === null ? null : (JSON.parse(row.pending) as Layout);
+      this.published = row.published;
+    }
+    for (const r of this.sql.exec<{ prefix: number; depth: number; watermark: number; facts: number; buckets: string }>("SELECT prefix, depth, watermark, facts, buckets FROM shard_reports")) {
+      this.shards.set(r.prefix, { depth: r.depth, watermark: r.watermark, facts: r.facts, buckets: JSON.parse(r.buckets) });
+    }
+  }
+
+  /**
+   * A root written before layouts could change kept a fixed one, `layout`, and its shards' reports
+   * by shard number, `shards`: their layout is the first of the graph's, and their shards the
+   * leaves of a full tree (layout.ts), so the graph keeps its data.
+   */
+  private adoptFixedLayout(): void {
+    const tables = new Set(this.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map((t) => t.name));
+    if (!tables.has("layout")) return;
+    this.ctx.storage.transactionSync(() => {
+      const old = this.sql.exec<{ graph: string; partitions: number; shards: number; published: number }>("SELECT graph, partitions, shards, published FROM layout").toArray()[0];
+      if (old && !isShardCount(old.shards)) {
+        // 0.1 gave a shard the buckets b with b % shards === shard; only a power of two is a tree of them.
+        this.unreadable = `graph ${old.graph} was laid out by Poneglyph 0.1 with ${old.shards} index shards; 0.2 adopts only a power of two, so the graph can be read but not written`;
+        return;
       }
-      for (const row of this.sql.exec<{ shard: number; watermark: number; facts: number; buckets: string }>("SELECT shard, watermark, facts, buckets FROM shards")) {
-        this.shards.set(row.shard, { watermark: row.watermark, facts: row.facts, buckets: JSON.parse(row.buckets) });
+      if (old) {
+        const layout = initialLayout(old.partitions, old.shards, 0);
+        this.sql.exec("INSERT INTO root (id, graph, layout, pending, published) VALUES (1, ?, ?, NULL, ?)", old.graph, JSON.stringify(layout), old.published);
+        const depth = layout.shards[0]!.depth;
+        if (tables.has("shards")) {
+          for (const r of this.sql.exec<{ shard: number; watermark: number; facts: number; buckets: string }>("SELECT shard, watermark, facts, buckets FROM shards").toArray()) {
+            this.sql.exec("INSERT INTO shard_reports (prefix, depth, watermark, facts, buckets) VALUES (?, ?, ?, ?, ?)", r.shard, depth, r.watermark, r.facts, r.buckets);
+          }
+        }
       }
+      this.sql.exec("DROP TABLE layout");
+      if (tables.has("shards")) this.sql.exec("DROP TABLE shards");
     });
   }
 
-  async report(input: ShardReport): Promise<Readonly<{ watermark: number }>> {
-    if (this.layout === null) {
-      this.layout = { graph: input.graph, partitions: input.partitions, shards: input.shards };
-      this.sql.exec("INSERT INTO layout (id, graph, partitions, shards, published) VALUES (1, ?, ?, ?, 0)", input.graph, input.partitions, input.shards);
-    } else if (this.layout.graph !== input.graph || this.layout.partitions !== input.partitions || this.layout.shards !== input.shards) {
-      throw new Error(`root of ${this.layout.graph} was reported to as ${input.graph} with ${input.partitions} partitions and ${input.shards} shards`);
+  private remember(graph: string): void {
+    if (this.unreadable !== null) throw new Error(this.unreadable);
+    if (this.graph === graph) return;
+    if (this.graph !== null) throw new Error(`root of ${this.graph} was called for ${graph}`);
+    this.graph = graph;
+  }
+
+  private store(): void {
+    this.sql.exec(
+      "INSERT INTO root (id, graph, layout, pending, published) VALUES (1, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET graph = excluded.graph, layout = excluded.layout, pending = excluded.pending, published = excluded.published",
+      this.graph, JSON.stringify(this.current), this.pending === null ? null : JSON.stringify(this.pending), this.published);
+  }
+
+  /** The graph's layout, made on first use with the instance's initial partitions and one index shard, or the counts given. */
+  async layout(input: Readonly<{ graph: string; partitions?: number; shards?: number }>): Promise<Layout> {
+    this.remember(input.graph);
+    if (this.current === null) {
+      const partitions = input.partitions ?? settings(this.env).initialPartitions;
+      if (!Number.isSafeInteger(partitions) || partitions < 1 || partitions > MAX_PARTITIONS) throw new RangeError(`a graph has 1 to ${MAX_PARTITIONS} partitions`);
+      this.current = initialLayout(partitions, input.shards ?? 1, Date.now());
+      this.store();
     }
-    const prior = this.shards.get(input.shard);
-    if (prior && prior.watermark > input.watermark) return { watermark: this.graphWatermark() }; // a late, older report
-    this.shards.set(input.shard, { watermark: input.watermark, facts: input.facts, buckets: input.buckets });
-    this.sql.exec("INSERT INTO shards (shard, watermark, facts, buckets) VALUES (?, ?, ?, ?) ON CONFLICT (shard) DO UPDATE SET watermark = excluded.watermark, facts = excluded.facts, buckets = excluded.buckets",
-      input.shard, input.watermark, input.facts, JSON.stringify(input.buckets));
+    if (this.pending !== null && this.installing === null) void this.publishGrowth().catch((error: unknown) => this.fail("grow", error));
+    return this.current;
+  }
+
+  /**
+   * Makes the graph's layout, and an empty manifest so the graph is listed before its first write.
+   * An operator who knows the load to come may give it more partitions or shards to start with.
+   */
+  async create(input: Readonly<{ graph: string; partitions?: number; shards?: number }>): Promise<Readonly<{ layout: Layout; created: boolean }>> {
+    const created = this.current === null;
+    const layout = await this.layout(input);
+    if ((await this.env.INDEX.head(manifestKey(input.graph))) === null) await this.putManifest(layout, 0);
+    return { layout, created };
+  }
+
+  async report(input: ShardReport): Promise<ReportAnswer> {
+    this.remember(input.graph);
+    const layout = this.current;
+    if (layout === null) throw new Error(`root of ${input.graph} was reported to before it had a layout`);
+    const prior = this.shards.get(input.leaf.prefix);
+    // A late report: from before a split, or older than the last.
+    const late = prior !== undefined && (prior.depth > input.leaf.depth || prior.watermark > input.watermark);
+    if (!late) {
+      this.shards.set(input.leaf.prefix, { depth: input.leaf.depth, watermark: input.watermark, facts: input.facts, buckets: input.buckets });
+      this.sql.exec("INSERT INTO shard_reports (prefix, depth, watermark, facts, buckets) VALUES (?, ?, ?, ?, ?) ON CONFLICT (prefix) DO UPDATE SET depth = excluded.depth, watermark = excluded.watermark, facts = excluded.facts, buckets = excluded.buckets",
+        input.leaf.prefix, input.leaf.depth, input.watermark, input.facts, JSON.stringify(input.buckets));
+    }
     this.counters.reports++;
+    if (input.load !== undefined) this.considerGrowth(input.load);
+    if (input.split === true) this.considerSplit(input.leaf);
     if (!this.scheduled) {
       this.scheduled = true;
       await this.ctx.storage.setAlarm(Math.max(Date.now(), this.lastManifestAt + MANIFEST_GAP_MS));
     }
-    return { watermark: this.graphWatermark() };
+    return { watermark: this.published, layout: this.current! };
   }
 
-  /** The lowest shard watermark, once every shard has reported. */
-  private graphWatermark(): number {
-    if (this.layout === null || this.shards.size < this.layout.shards) return 0;
-    return Math.min(...[...this.shards.values()].map((s) => s.watermark));
+  /** A Worker saw a partition refuse a call because it was overloaded. */
+  async overloaded(input: Readonly<{ graph: string }>): Promise<void> {
+    this.remember(input.graph);
+    const now = Date.now();
+    this.overloads = [...this.overloads.filter((at) => now - at < LOAD_WINDOW_MS), now];
+    if (this.overloads.length >= GROW_ON_OVERLOADS) this.considerGrowth(null);
+  }
+
+  /** Starts the index shards, at most every few seconds: partitions ask while they hold rows the index has not reached. */
+  async ensureIndexing(input: Readonly<{ graph: string }>): Promise<void> {
+    this.remember(input.graph);
+    const now = Date.now();
+    if (this.current === null || now - this.lastStartAt < START_SHARDS_EVERY_MS) return;
+    this.lastStartAt = now;
+    await this.startShards(this.current);
+  }
+
+  private async startShards(layout: Layout): Promise<void> {
+    const graph = this.graph!;
+    await Promise.allSettled(layout.shards.map((leaf) => shardStub(this.env, graph, leaf.prefix).start({ graph, leaf, layout }).catch((error: unknown) => {
+      this.lastStartAt = 0;
+      console.error(JSON.stringify({ event: "root.shard_start_failed", shard: leaf.prefix, error: String(error) }));
+    })));
+  }
+
+  /** Grows the graph to `partitions` now, as its load would. For operators and tests. */
+  async resize(input: Readonly<{ graph: string; partitions: number }>): Promise<Layout> {
+    await this.layout(input);
+    if (!Number.isSafeInteger(input.partitions) || input.partitions > MAX_PARTITIONS) throw new RangeError(`a graph has at most ${MAX_PARTITIONS} partitions`);
+    if (this.pending !== null) await this.publishGrowth();
+    if (input.partitions <= partitionCount(this.current!)) return this.current!;
+    return this.grow(input.partitions);
+  }
+
+  /** Splits an index shard now, as its asking would. For operators and tests. */
+  async split(input: Readonly<{ graph: string; prefix: number }>): Promise<Layout> {
+    await this.layout(input);
+    if (this.pending !== null) await this.publishGrowth();
+    const leaf = this.current!.shards.find((l) => l.prefix === input.prefix);
+    if (leaf === undefined) throw new RangeError(`the graph has no index shard ${input.prefix}`);
+    // Its half is made from what it hands over, so it must exist: a shard that never reported may never have started.
+    if (!this.shards.has(leaf.prefix)) throw new RangeError(`index shard ${input.prefix} has not reported yet`);
+    this.current = withSplit(this.current!, leaf);
+    this.splitAt.set(leaf.prefix, Date.now());
+    this.store();
+    await this.startShards(this.current);
+    return this.current;
+  }
+
+  private considerGrowth(load: Load | null): void {
+    const layout = this.current;
+    if (layout === null || this.installing !== null || this.pending !== null) return;
+    const now = Date.now();
+    const n = partitionCount(layout);
+    const rate = load === null ? null : load.calls / Math.max(1, load.windowMs / 1_000);
+    if (rate !== null) this.callsPerSecond = rate;
+    if (now - this.lastGrewAt < GROW_EVERY_MS) return;
+    const overloaded = this.overloads.filter((at) => now - at < LOAD_WINDOW_MS).length >= GROW_ON_OVERLOADS;
+    const target = growthTarget({ partitions: n, callsPerSecond: rate, overloaded, growAboveCalls: settings(this.env).growAboveCalls });
+    if (target === null) return;
+    this.lastGrewAt = now;
+    console.log(JSON.stringify({ event: "root.grow", graph: this.graph, from: n, to: target, callsPerSecond: rate, overloads: this.overloads.length }));
+    void this.grow(target).catch((error: unknown) => this.fail("grow", error));
+  }
+
+  private considerSplit(leaf: Leaf): void {
+    const layout = this.current;
+    if (layout === null || this.installing !== null || this.pending !== null || !isLeaf(layout, leaf) || leaf.depth >= MAX_DEPTH) return;
+    const now = Date.now();
+    if (now - (this.splitAt.get(leaf.prefix) ?? 0) < SPLIT_EVERY_MS) return;
+    this.splitAt.set(leaf.prefix, now);
+    this.current = withSplit(layout, leaf);
+    this.store();
+    console.log(JSON.stringify({ event: "root.split", graph: this.graph, shard: leaf.prefix, depth: leaf.depth }));
+  }
+
+  /** Installs a layout with more partitions in partition 0, then publishes it with the epoch partition 0 chose. */
+  private grow(partitions: number): Promise<Layout> {
+    this.pending = withEra(this.current!, partitions, Date.now());
+    this.store();
+    return this.publishGrowth();
+  }
+
+  private publishGrowth(): Promise<Layout> {
+    this.installing ??= (async () => {
+      const next = this.pending!;
+      const { since } = await partitionStub(this.env, this.graph!, 0).install({ graph: this.graph!, partition: 0, layout: partitionLayout(next) });
+      const eras = next.eras.map((era, i) => (i === next.eras.length - 1 ? { ...era, since } : era));
+      // A split never lands while a growth is pending, so the shards are the current layout's.
+      this.current = { ...this.current!, version: next.version, eras };
+      this.pending = null;
+      this.store();
+      this.lastGrewAt = Date.now();
+      void this.startShards(this.current);
+      return this.current;
+    })().finally(() => (this.installing = null));
+    return this.installing;
+  }
+
+  private fail(what: string, error: unknown): void {
+    this.errors.push(`${new Date().toISOString()} ${what}: ${String(error)}`);
+    if (this.errors.length > 20) this.errors.shift();
+    console.error(JSON.stringify({ event: `root.${what}_failed`, graph: this.graph, error: String(error) }));
+  }
+
+  /** The lowest watermark of the layout's shards, once each has reported; until then, what was published. */
+  private graphWatermark(layout: Layout): number {
+    let lowest = Infinity;
+    for (const leaf of layout.shards) {
+      const state = this.shards.get(leaf.prefix);
+      if (state === undefined) return this.published;
+      lowest = Math.min(lowest, state.watermark);
+    }
+    return Math.max(this.published, lowest === Infinity ? 0 : lowest);
+  }
+
+  /** Each bucket's segments, from the shard that owns it, or from the one it was split from until that has reported. */
+  private manifestBuckets(layout: Layout): Record<string, readonly SegmentRef[]> {
+    const buckets: Record<string, readonly SegmentRef[]> = {};
+    for (let b = 0; b < BUCKETS; b++) {
+      const owner = ownerOf(layout, b);
+      let refs = this.shards.get(owner.prefix)?.buckets[b];
+      if (refs === undefined) {
+        for (const state of this.shards.values()) {
+          const held = state.buckets[b];
+          if (held !== undefined) refs = held;
+        }
+      }
+      if (refs !== undefined) buckets[b] = refs;
+    }
+    return buckets;
+  }
+
+  private async putManifest(layout: Layout, watermark: number): Promise<void> {
+    const manifest: Manifest = {
+      graph: this.graph!, partitions: partitionCount(layout), shards: layout.shards.length, watermark,
+      buckets: this.manifestBuckets(layout), updatedAt: Date.now(),
+    };
+    await this.env.INDEX.put(manifestKey(this.graph!), JSON.stringify(manifest), { httpMetadata: { contentType: "application/json" } });
   }
 
   override async alarm(): Promise<void> {
     // Reports from here on schedule the next manifest; this one writes what has been reported so far.
     this.scheduled = false;
-    const layout = this.layout;
-    if (layout === null) return;
+    const layout = this.current;
+    if (layout === null || this.graph === null) return;
+    if (this.pending !== null && this.installing === null) void this.publishGrowth().catch((error: unknown) => this.fail("grow", error));
     const started = Date.now();
     this.counters.alarms++;
     // R2 takes one write a second to a key; a report during the last alarm may have scheduled this one early.
     const wait = this.lastManifestAt + MANIFEST_GAP_MS - Date.now();
     if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-    const watermark = this.graphWatermark();
+    const watermark = this.graphWatermark(layout);
     try {
-      const buckets: Record<string, readonly SegmentRef[]> = {};
-      for (const s of this.shards.values()) Object.assign(buckets, s.buckets);
-      const manifest: Manifest = {
-        graph: layout.graph, partitions: layout.partitions, shards: layout.shards, watermark,
-        shardWatermarks: Array.from({ length: layout.shards }, (_, k) => this.shards.get(k)?.watermark ?? 0), buckets, updatedAt: Date.now(),
-      };
-      await this.env.INDEX.put(manifestKey(layout.graph), JSON.stringify(manifest), { httpMetadata: { contentType: "application/json" } });
+      await this.putManifest(layout, watermark);
       this.lastManifestAt = Date.now();
       this.manifests++;
       if (watermark > this.published) {
         this.published = watermark;
-        this.sql.exec("UPDATE layout SET published = ? WHERE id = 1", watermark);
+        this.sql.exec("UPDATE root SET published = ? WHERE id = 1", watermark);
       }
     } catch (error) {
-      this.errors.push(`${new Date().toISOString()} ${String(error)}`);
-      if (this.errors.length > 20) this.errors.shift();
+      this.fail("manifest", error);
       if (!this.scheduled) {
         this.scheduled = true;
         await this.ctx.storage.setAlarm(Date.now() + MANIFEST_GAP_MS);
@@ -128,33 +393,40 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
       this.counters.lastAlarmMs = Date.now() - started;
       this.counters.maxAlarmMs = Math.max(this.counters.maxAlarmMs, this.counters.lastAlarmMs);
     }
-    // Partitions only need the watermark to trim, so a slow partition must not hold up the next manifest.
-    if (this.published > this.notified) {
-      if (this.notifying) {
-        this.counters.skippedNotifies++;
-        return;
-      }
-      const w = this.published;
-      this.notifying = true;
-      const t0 = Date.now();
-      void Promise.allSettled(Array.from({ length: layout.partitions }, (_, p) => partitionStub(this.env, layout.graph, p).watermark({ watermark: w })))
-        .then(() => {
-          this.notified = Math.max(this.notified, w);
-          this.counters.notifyRounds++;
-          this.counters.lastNotifyMs = Date.now() - t0;
-        })
-        .finally(() => (this.notifying = false));
+    this.notifyPartitions(layout);
+  }
+
+  /** Partitions only need the watermark to trim, so a slow partition must not hold up the next manifest. */
+  private notifyPartitions(layout: Layout): void {
+    if (this.published <= this.notified || Date.now() - this.lastNotifyAt < NOTIFY_GAP_MS) return;
+    if (this.notifying) {
+      this.counters.skippedNotifies++;
+      return;
     }
+    const w = this.published, graph = this.graph!, n = partitionCount(layout);
+    this.notifying = true;
+    this.lastNotifyAt = Date.now();
+    const t0 = Date.now();
+    void (async () => {
+      for (let from = 0; from < n; from += NOTIFY_BATCH) {
+        await Promise.allSettled(Array.from({ length: Math.min(NOTIFY_BATCH, n - from) }, (_, i) => partitionStub(this.env, graph, from + i).watermark({ watermark: w })));
+      }
+      this.notified = Math.max(this.notified, w);
+      this.counters.notifyRounds++;
+      this.counters.lastNotifyMs = Date.now() - t0;
+    })().finally(() => (this.notifying = false));
   }
 
   async status(): Promise<RootStatus> {
-    const l = this.layout;
+    const l = this.current;
     return {
-      graph: l?.graph ?? null, partitions: l?.partitions ?? 0, shards: l?.shards ?? 0, watermark: this.published,
+      graph: this.graph, layout: l, partitions: l === null ? 0 : partitionCount(l), shards: l?.shards.length ?? 0, watermark: this.published,
       stalenessMs: this.published > 0 ? Date.now() - epochEndMs(this.published) : 0,
-      shardWatermarks: Array.from({ length: l?.shards ?? 0 }, (_, k) => this.shards.get(k)?.watermark ?? 0),
-      indexed: { facts: [...this.shards.values()].reduce((n, s) => n + s.facts, 0) },
-      manifests: this.manifests, lastManifestAt: this.lastManifestAt, counters: { ...this.counters }, errors: this.errors,
+      shardWatermarks: Object.fromEntries((l?.shards ?? []).map((leaf) => [String(leaf.prefix), this.shards.get(leaf.prefix)?.watermark ?? 0])),
+      indexed: { facts: (l?.shards ?? []).reduce((n, leaf) => n + (this.shards.get(leaf.prefix)?.facts ?? 0), 0) },
+      manifests: this.manifests, lastManifestAt: this.lastManifestAt,
+      growth: { installing: this.installing !== null || this.pending !== null, lastGrewAt: this.lastGrewAt, callsPerSecond: this.callsPerSecond, overloads: this.overloads.length },
+      counters: { ...this.counters }, errors: this.errors,
     };
   }
 }

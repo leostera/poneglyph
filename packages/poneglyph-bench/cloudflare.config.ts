@@ -91,7 +91,9 @@ function apiWorker() {
           SHARDS: bindings.durableObject({ worker: API_NAME, exportName: "IndexShardDO" }),
           ROOTS: bindings.durableObject({ worker: API_NAME, exportName: "GraphRootDO" }),
           INDEX: bindings.r2({ name: "poneglyph-partitioned-index" }),
-          DEFAULT_PARTITIONS: bindings.text("16"),
+          INITIAL_PARTITIONS: bindings.text("16"),
+          // A point measures the layout it made its graph with (PUT /v1/graphs/:id), so graphs here never grow.
+          GROW_ABOVE_CALLS: bindings.text("100000"),
           LOCATION_HINT: bindings.text(LOCATION_HINT),
           TOKEN_WINDOW_MS: bindings.text(String(5 * 60_000)),
           INDEX_CHECK_MS: bindings.text(String(30_000)),

@@ -3,6 +3,11 @@
 // A write is one call to one partition. A read is at the graph's watermark, from the index in R2,
 // plus the caller's own writes above it from the partitions holding them: the read token names
 // those partitions, and every answer carries the token to send next.
+//
+// Writes are routed by the graph's layout (RFD0011), which each isolate caches from the root for a
+// few seconds: a write with a client request token goes to the token's home, one without to any
+// partition. A partition that knows a newer layout than the Worker's answers that the token moved,
+// with the layout, and the Worker sends the write on to the token's home in it.
 
 import { parseFactDrafts, type FactDraft } from "../domain/fact.js";
 import type { FactValue } from "../domain/fact-value.js";
@@ -18,10 +23,12 @@ import {
   MAX_CLOCK_AHEAD_EPOCHS, MAX_QUERY_RESPONSE_BYTES, MAX_QUERY_RESULTS, MAX_READ_RESTARTS, MAX_TRANSACTION_BYTES,
   MAX_TRANSACTION_FACTS, QUERY_TIMEOUT_MS, SNAPSHOT_WAIT_MS,
 } from "./constants.js";
-import { layoutOf, partitionStub, partitionsOf, rootStub, segmentStore, shardStub, type StorageEnv } from "./environment.js";
-import { canonicalValue, factsOf, type IndexedFact } from "./facts.js";
+import { MAX_PARTITIONS, partitionStub, rootStub, segmentStore, shardStub, type StorageEnv } from "./environment.js";
+import { BUCKETS, canonicalValue, factsOf, type IndexedFact } from "./facts.js";
 import { afterRead, afterReplay, afterWrite, decodeToken, epochOf, hash32, wallEpoch, type Key } from "./keys.js";
+import { homeOf, isShardCount, newer, partitionCount, partitionLayout, type Layout, type PartitionLayout } from "./layout.js";
 import { readManifest, type Manifest } from "./manifest.js";
+import type { AppendResult } from "./partition.js";
 import {
   emptyReadMetrics, readEavFacts, readHeader, schemaOf, segmentCacheStats, type SegmentSchema, type TagCounts, type ValueTag,
 } from "./segment.js";
@@ -43,28 +50,87 @@ export type TransactBody = Readonly<{ facts?: unknown; clientRequestToken?: unkn
 /** `key`: the write's place in the graph's order. `replayed`: a retry with the same client request token, answered from the first write. */
 export type TransactReceipt = Readonly<{ txId: TransactionId; key: Key; replayed: boolean; readToken: ReadToken }>;
 
+/** How long an isolate routes a graph's writes by the layout it read, before reading it again. */
+const LAYOUT_TTL_MS = 10_000;
+const layouts = new Map<string, { layout: Layout; at: number }>();
+
+/** The graph's layout, as this isolate cached it: the root's, read at most LAYOUT_TTL_MS ago, or a partition's newer one. Reading it makes the graph's first. */
+export async function layoutFor(env: StorageEnv, graph: string, fresh = false): Promise<Layout> {
+  const cached = layouts.get(graph);
+  if (!fresh && cached && Date.now() - cached.at < LAYOUT_TTL_MS) return cached.layout;
+  const layout = await rootStub(env, graph).layout({ graph });
+  layouts.set(graph, { layout: cached === undefined ? layout : newer(cached.layout, layout), at: Date.now() });
+  return layouts.get(graph)!.layout;
+}
+
+function tookLayout(graph: string, layout: Layout, from: PartitionLayout): Layout {
+  if (from.version <= layout.version) return layout;
+  const next = { ...layout, version: from.version, eras: from.eras };
+  layouts.set(graph, { layout: next, at: layouts.get(graph)?.at ?? Date.now() });
+  return next;
+}
+
+/** Tests only: forget every cached layout, as a new isolate would. */
+export function forgetLayouts(): void {
+  layouts.clear();
+}
+
+const overloadReports = new Map<string, number>();
+
+/** Tells the root a partition refused a call because it was overloaded, at most once a second per graph from an isolate. */
+async function reportOverload(env: StorageEnv, graph: string): Promise<void> {
+  const now = Date.now();
+  if (now - (overloadReports.get(graph) ?? 0) < 1_000) return;
+  overloadReports.set(graph, now);
+  await rootStub(env, graph).overloaded({ graph }).catch(() => undefined);
+}
+
+function isOverloaded(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { overloaded?: unknown }).overloaded === true;
+}
+
+const MAX_MOVES = 3;
+
 export async function transact(env: StorageEnv, graphInput: string, body: TransactBody): Promise<TransactReceipt> {
   const graph = parseGraph(graphInput);
-  const partitions = partitionsOf(env, graph);
   const facts = parseFacts(body.facts);
   const bytes = new TextEncoder().encode(JSON.stringify(facts)).byteLength;
   if (bytes > MAX_TRANSACTION_BYTES) throw new GraphError(413, `a transaction cannot exceed ${MAX_TRANSACTION_BYTES} bytes`);
-  const token = readToken(body.readToken, partitions);
+  let layout = await layoutFor(env, graph);
+  const token = await readTokenFor(env, graph, body.readToken, layout);
   if (epochOf(token.after) > wallEpoch(Date.now()) + MAX_CLOCK_AHEAD_EPOCHS) throw new GraphError(400, "read token clock is ahead of the graph");
 
   let tokenHash: string | null = null;
-  let partition = Math.floor(Math.random() * partitions);
   if (body.clientRequestToken !== undefined) {
     const parsed = parseClientRequestToken(body.clientRequestToken);
     if (!parsed.ok) throw new GraphError(400, parsed.error.message);
     tokenHash = await sha256(`${graph}\u0000${parsed.value}`);
-    partition = hash32(tokenHash) % partitions;
   }
   const payloadHash = tokenHash === null ? "" : await sha256(canonicalFacts(facts));
+  const route = (l: Layout): number => (tokenHash === null ? Math.floor(Math.random() * partitionCount(l)) : homeOf(hash32(tokenHash), partitionCount(l)));
 
-  const result = await partitionStub(env, graph, partition).append({
-    graph, partition, facts, tokenHash, payloadHash, session: token.session, after: token.after, bytes,
-  });
+  let partition = route(layout);
+  let result: AppendResult;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      result = await partitionStub(env, graph, partition).append({
+        graph, partition, layout: partitionLayout(layout), facts, tokenHash, payloadHash, session: token.session, after: token.after, bytes,
+      });
+    } catch (error) {
+      if (!isOverloaded(error)) throw error;
+      await reportOverload(env, graph);
+      // The call never reached the partition: one without a token may go to another.
+      if (tokenHash === null && attempt === 0 && partitionCount(layout) > 1) {
+        partition = (partition + 1 + Math.floor(Math.random() * (partitionCount(layout) - 1))) % partitionCount(layout);
+        continue;
+      }
+      throw new GraphError(503, "the graph's partitions are overloaded and it is adding more; retry with the same client request token", true);
+    }
+    if (result.kind !== "moved") break;
+    if (attempt >= MAX_MOVES) throw new GraphError(503, "the graph's layout is changing; retry with the same client request token", true);
+    layout = tookLayout(graph, layout, result.layout);
+    partition = route(layout);
+  }
   if (result.kind === "conflict") throw new GraphError(409, "client request token was used with different facts");
   if (result.kind === "replayed" && !result.sameSession) {
     // Another session's write: the caller's reads find it in no tail of theirs, so it is answered
@@ -129,7 +195,7 @@ async function readView(env: StorageEnv, graph: string, body: ReadBody, timings:
   const parsedConsistency = parseConsistency(body.consistency);
   if (!parsedConsistency.ok) throw new GraphError(400, parsedConsistency.error.message);
   const consistency = parsedConsistency.value;
-  const token = readToken(body.readToken, partitionsOf(env, graph));
+  const token = await readTokenFor(env, graph, body.readToken, null);
   const needs = epochOf(token.after);
   let fresh = false;
   for (;;) {
@@ -278,13 +344,35 @@ export function tagsOf(layers: readonly FieldCounts[]): Readonly<{ active: Set<V
 
 export type GraphStatus = Awaited<ReturnType<typeof status>>;
 
+export type CreateBody = Readonly<{ partitions?: unknown; shards?: unknown }>;
+export type CreatedGraph = Readonly<{ graph: string; created: boolean; partitions: number; shards: number }>;
+
+/**
+ * Makes a graph before its first write, so it is listed and has a layout: the instance's initial
+ * partitions and one index shard, or the counts asked for, for a graph whose load is known ahead.
+ * A graph that exists keeps its layout, and `created` is false.
+ */
+export async function createGraph(env: StorageEnv, graphInput: string, body: CreateBody): Promise<CreatedGraph> {
+  const graph = parseGraph(graphInput);
+  const partitions = body.partitions ?? undefined, shards = body.shards ?? undefined;
+  if (partitions !== undefined && !(Number.isSafeInteger(partitions) && (partitions as number) >= 1 && (partitions as number) <= MAX_PARTITIONS)) {
+    throw new GraphError(400, `partitions must be a whole number from 1 to ${MAX_PARTITIONS}`);
+  }
+  if (shards !== undefined && !(typeof shards === "number" && isShardCount(shards))) throw new GraphError(400, `shards must be a power of two up to ${BUCKETS}`);
+  const { layout, created } = await rootStub(env, graph).create({
+    graph, ...(partitions === undefined ? {} : { partitions: partitions as number }), ...(shards === undefined ? {} : { shards }),
+  });
+  return { graph, created, partitions: partitionCount(layout), shards: layout.shards.length };
+}
+
+/** The root, every index shard and every partition. A graph never written or created has no layout, and no shards or partitions here. */
 export async function status(env: StorageEnv, graphInput: string) {
   const graph = parseGraph(graphInput);
-  const { partitions, shards } = layoutOf(env, graph);
-  const [root, shardStatus, parts] = await Promise.all([
-    rootStub(env, graph).status(),
-    Promise.all(Array.from({ length: shards }, (_, k) => shardStub(env, graph, k).status())),
-    Promise.all(Array.from({ length: partitions }, (_, p) => partitionStub(env, graph, p).stats())),
+  const root = await rootStub(env, graph).status();
+  const layout = root.layout;
+  const [shardStatus, parts] = layout === null ? [[], []] : await Promise.all([
+    Promise.all(layout.shards.map((leaf) => shardStub(env, graph, leaf.prefix).status())),
+    Promise.all(Array.from({ length: partitionCount(layout) }, (_, p) => partitionStub(env, graph, p).stats())),
   ]);
   const now = Date.now();
   return { graph, now, nowEpoch: wallEpoch(now), root, shards: shardStatus, partitions: parts };
@@ -298,7 +386,6 @@ export async function rootStatus(env: StorageEnv, graphInput: string) {
 function parseGraph(input: string): string {
   const graph = parseGraphId(input);
   if (!graph.ok) throw new GraphError(400, graph.error.message);
-  if (/-p\d+$/.test(graph.value) && !/-p([1-9]\d{0,2})$/.test(graph.value)) throw new GraphError(400, "a -p<n> suffix names the partition count");
   return graph.value;
 }
 
@@ -309,9 +396,22 @@ function parseFacts(input: unknown): readonly FactDraft[] {
   return facts.value;
 }
 
-function readToken(input: unknown, partitions: number): ReadTokenState {
+/**
+ * The caller's read token, naming only partitions the graph has. The layout is read only when the
+ * token names partitions, so a read of a graph nobody wrote makes no layout; a cached layout that
+ * is too old to have a partition the token names is read again.
+ */
+async function readTokenFor(env: StorageEnv, graph: string, input: unknown, cached: Layout | null): Promise<ReadTokenState> {
   if (input === undefined || input === null) return newReadToken();
-  const parsed = decodeToken(input, partitions);
+  const shape = decodeToken(input, Infinity);
+  if (!shape.ok) throw new GraphError(400, shape.error.message);
+  if (shape.value.partitions.length === 0) return shape.value;
+  let layout = cached ?? (await layoutFor(env, graph));
+  let parsed = decodeToken(input, partitionCount(layout));
+  if (!parsed.ok) {
+    layout = await layoutFor(env, graph, true);
+    parsed = decodeToken(input, partitionCount(layout));
+  }
   if (!parsed.ok) throw new GraphError(400, parsed.error.message);
   return parsed.value;
 }

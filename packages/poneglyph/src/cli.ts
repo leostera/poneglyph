@@ -180,7 +180,6 @@ Releases are MAJOR.minor. Before 1.0 a minor release may break, so read its note
 
 - The Worker name, \`${name}\`: it owns the Durable Objects of every graph.
 - The bucket, \`${name}-index\`.
-- A graph's id: an id ending in \`-p<n>\` has n partitions and any other id has 16, from its first write on.
 `,
   };
 }

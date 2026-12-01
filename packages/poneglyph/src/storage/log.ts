@@ -8,7 +8,9 @@
 // after a crash writes the same key again with at least the same rows. So a partition's chunks,
 // then the rows it still holds, are its whole log, each transaction once.
 
-import { layoutOf, partitionStub, type StorageEnv } from "./environment.js";
+import { partitionStub, type StorageEnv } from "./environment.js";
+import { partitionCount } from "./layout.js";
+import { layoutFor } from "./operations.js";
 import type { StoredTx } from "./facts.js";
 import { compareKeys } from "./keys.js";
 
@@ -104,7 +106,7 @@ export async function readPartitionLog(env: StorageEnv, graph: string, partition
 
 /** The graph's whole log, in key order: what the index is a projection of. */
 export async function readLog(env: StorageEnv, graph: string): Promise<StoredTx[]> {
-  const { partitions } = layoutOf(env, graph);
+  const partitions = partitionCount(await layoutFor(env, graph));
   const all = (await Promise.all(Array.from({ length: partitions }, (_, p) => readPartitionLog(env, graph, p)))).flat();
   return all.sort((a, b) => compareKeys(a.key, b.key));
 }

@@ -101,7 +101,7 @@ export function parsePointConfig(input: unknown): PointConfig {
     return value;
   };
   const graph = raw.graph ?? null;
-  if (graph !== null && (typeof graph !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}-p\d{1,3}(-s\d{1,2})?$/.test(graph))) throw new RangeError("graph must be a graph id ending in -p<n>");
+  if (graph !== null && (typeof graph !== "string" || !/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(graph))) throw new RangeError("graph must be a graph id");
   const pool = raw.queryPool ?? null;
   if (pool !== null && (typeof pool !== "string" || !POOL_NAME.test(pool))) throw new RangeError("queryPool must be a pool name");
   const mix = raw.queryMix ?? [0.5, 0.3, 0.2, 0];
@@ -124,6 +124,11 @@ export function parsePointConfig(input: unknown): PointConfig {
 export function graphOf(config: PointConfig): string {
   if (config.graph !== null) return config.graph;
   return config.shards === 0 ? `${config.point}-p${config.partitions}` : `${config.point}-p${config.partitions}-s${config.shards}`;
+}
+
+/** The index shards a point's graph is made with: as asked, or a power of two near one per 25 partitions, as graph ids once gave. */
+export function shardsOf(config: PointConfig): number {
+  return config.shards !== 0 ? config.shards : 2 ** Math.ceil(Math.log2(Math.ceil(config.partitions / 25)));
 }
 
 /** One second of one driver. `second` counts from the start of the warm-up. */
@@ -174,6 +179,7 @@ type Api = {
   query(graph: string, body: QueryBody): Promise<ApiResult<QueryAnswer>>;
   status(graph: string): Promise<ApiResult<GraphStatus>>;
   root(graph: string): Promise<ApiResult<RootStatus>>;
+  create(graph: string, body: Readonly<{ partitions: number; shards: number }>): Promise<ApiResult<Readonly<{ graph: string; created: boolean; partitions: number; shards: number }>>>;
   version(): Promise<Readonly<{ id: string; tag: string; commit: string }>>;
 };
 
@@ -469,9 +475,17 @@ async function runPoint(env: BenchEnv, config: PointConfig, send: (line: Progres
   const startAt = Date.now() + 3_000 + drivers * 5;
   const totalS = config.warmupS + config.durationS;
   const endAt = startAt + totalS * 1_000;
+  if (config.graph === null) {
+    // A fresh point makes its graph with the layout it measures; a point that names a graph reads it as it is.
+    const made = await api.create(graphId, { partitions: config.partitions, shards: shardsOf(config) });
+    if (!made.ok) throw new Error(`could not make ${graphId}: ${made.error}`);
+    if (made.value.partitions !== config.partitions || made.value.shards !== shardsOf(config)) {
+      throw new Error(`${graphId} exists with ${made.value.partitions} partitions and ${made.value.shards} shards`);
+    }
+  }
   await send({ kind: "start", graph: graphId, drivers, writeRate, queryRate, startAt, totalS });
 
-  const watermarks: { at: number; watermark: number; stalenessMs: number; shardWatermarks: readonly number[] }[] = [];
+  const watermarks: { at: number; watermark: number; stalenessMs: number; shardWatermarks: Readonly<Record<string, number>> }[] = [];
   let sampling = true;
   const sampler = (async () => {
     while (sampling) {

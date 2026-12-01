@@ -7,10 +7,12 @@ import type { StorageEnv } from "../../src/storage/environment.js";
 import { decodeToken, epochOf } from "../../src/storage/keys.js";
 import type { PartitionDO } from "../../src/storage/partition.js";
 import { primeManifest } from "../../src/storage/manifest.js";
+import { rootStub } from "../../src/storage/environment.js";
+import { partitionLayout } from "../../src/storage/layout.js";
+import { freshGraph as makeGraph } from "./support/graphs.js";
 
 const testEnv = env as unknown as StorageEnv;
-let graphs = 0;
-const freshGraph = (partitions = 4) => `t${Date.now().toString(36)}-${graphs++}-p${partitions}`;
+const freshGraph = (partitions = 4, shards = 1) => makeGraph("t", partitions, shards);
 
 const fact = (entity: string, value: string, retraction = false) => ({
   source: "test:source", entity, field: "test:status", value: { type: "text", value }, retraction,
@@ -38,7 +40,7 @@ async function waitForWatermark(graph: string, epoch: number, timeoutMs = 15_000
 
 describe("reads", () => {
   it("see the caller's own write before it is indexed", async () => {
-    const graph = freshGraph();
+    const graph = await freshGraph();
     const receipt = await write(graph, [fact("app:task:1", "open")]);
     const own = await statusOf(graph, "app:task:1", { readToken: receipt.readToken });
     expect(own.values).toEqual(["open"]);
@@ -46,7 +48,7 @@ describe("reads", () => {
   });
 
   it("without a token, answer at the watermark and catch up once it passes the write", async () => {
-    const graph = freshGraph();
+    const graph = await freshGraph();
     const receipt = await write(graph, [fact("app:task:1", "open")]);
     expect((await statusOf(graph, "app:task:1")).values).toEqual([]);
     await waitForWatermark(graph, epochOf(receipt.key.ts));
@@ -55,7 +57,7 @@ describe("reads", () => {
   });
 
   it("with consistency snapshot, wait for the watermark to pass the caller's writes", async () => {
-    const graph = freshGraph();
+    const graph = await freshGraph();
     const receipt = await write(graph, [fact("app:task:1", "open")]);
     const snap = await statusOf(graph, "app:task:1", { readToken: receipt.readToken, consistency: "snapshot" });
     expect(snap.values).toEqual(["open"]);
@@ -63,7 +65,7 @@ describe("reads", () => {
   });
 
   it("take no manifest older than the token's watermark, so the caller's indexed writes stay visible", async () => {
-    const graph = freshGraph();
+    const graph = await freshGraph();
     const receipt = await write(graph, [fact("app:task:1", "open")]);
     await waitForWatermark(graph, epochOf(receipt.key.ts));
     await new Promise((resolve) => setTimeout(resolve, 600)); // the manifest cache
@@ -78,7 +80,7 @@ describe("reads", () => {
   });
 
   it("carry the session's writes from every partition it wrote to", async () => {
-    const graph = freshGraph(8);
+    const graph = await freshGraph(8);
     let token: string | undefined;
     for (let i = 0; i < 12; i++) token = (await write(graph, [fact(`app:task:${i}`, "open")], token ? { readToken: token } : {})).readToken;
     const parsed = decodeToken(token, 8);
@@ -90,7 +92,7 @@ describe("reads", () => {
 
 describe("a read racing a trim", () => {
   it("restarts on a newer manifest when a partition has deleted rows above its watermark (rule trimmedTailsRestartReads)", async () => {
-    const graph = freshGraph(1);
+    const graph = await freshGraph(1);
     const receipt = await write(graph, [fact("app:task:1", "open")]);
     const s = await waitForWatermark(graph, epochOf(receipt.key.ts));
     const stub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
@@ -108,7 +110,7 @@ describe("a read racing a trim", () => {
 
 describe("writes", () => {
   it("order a caller's dependent writes, so a retraction after an assertion wins", async () => {
-    const graph = freshGraph(8);
+    const graph = await freshGraph(8);
     const first = await write(graph, [fact("app:task:1", "open")]);
     const second = await write(graph, [fact("app:task:1", "open", true), fact("app:task:1", "done")], { readToken: first.readToken });
     expect(second.key.ts).toBeGreaterThan(first.key.ts);
@@ -119,13 +121,13 @@ describe("writes", () => {
   });
 
   it("store a retraction of an inactive fact without effect", async () => {
-    const graph = freshGraph();
+    const graph = await freshGraph();
     const receipt = await write(graph, [fact("app:task:1", "never", true)]);
     expect((await statusOf(graph, "app:task:1", { readToken: receipt.readToken })).values).toEqual([]);
   });
 
   it("replay a client request token, and refuse it with different facts", async () => {
-    const graph = freshGraph();
+    const graph = await freshGraph();
     const first = await write(graph, [fact("app:task:1", "open")], { clientRequestToken: "req-1" });
     const again = await write(graph, [fact("app:task:1", "open")], { clientRequestToken: "req-1" });
     expect(again).toMatchObject({ txId: first.txId, key: first.key, replayed: true });
@@ -133,7 +135,7 @@ describe("writes", () => {
   });
 
   it("answer a replay at once to the session that wrote, and to another once the watermark covers the write", async () => {
-    const graph = freshGraph();
+    const graph = await freshGraph();
     const first = await write(graph, [fact("app:task:1", "open")], { clientRequestToken: "req-4" });
     const same = await write(graph, [fact("app:task:1", "open")], { clientRequestToken: "req-4", readToken: first.readToken });
     expect(same).toMatchObject({ txId: first.txId, replayed: true, readToken: first.readToken });
@@ -146,13 +148,13 @@ describe("writes", () => {
   });
 
   it("share one outcome between concurrent calls with the same token", async () => {
-    const graph = freshGraph();
+    const graph = await freshGraph();
     const calls = await Promise.all(Array.from({ length: 5 }, () => write(graph, [fact("app:task:1", "open")], { clientRequestToken: "req-2" })));
     expect(new Set(calls.map((c) => c.txId)).size).toBe(1);
   });
 
   it("keep client request tokens across a partition restart", async () => {
-    const graph = freshGraph(1);
+    const graph = await freshGraph(1);
     const first = await write(graph, [fact("app:task:1", "open")], { clientRequestToken: "req-3" });
     await evictDurableObject(testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`)));
     const again = await write(graph, [fact("app:task:1", "open")], { clientRequestToken: "req-3" });
@@ -160,7 +162,7 @@ describe("writes", () => {
   });
 
   it("refuse more than 1,000 facts, and a read token whose clock is ahead of the graph", async () => {
-    const graph = freshGraph();
+    const graph = await freshGraph();
     await expect(write(graph, Array.from({ length: 1_001 }, (_, i) => fact(`app:task:${i}`, "open")))).rejects.toBeInstanceOf(GraphError);
     const forged = `rw1.${btoa(JSON.stringify({ s: "session-1234", a: 2 ** 52, w: 0, p: [] })).replace(/=+$/, "")}`;
     await expect(write(graph, [fact("app:task:1", "open")], { readToken: forged })).rejects.toMatchObject({ status: 400 });
@@ -169,7 +171,7 @@ describe("writes", () => {
 
 describe("the index", () => {
   it("holds every acknowledged write exactly once", async () => {
-    const graph = freshGraph(4);
+    const graph = await freshGraph(4);
     const receipts = await Promise.all(Array.from({ length: 200 }, (_, i) => write(graph, [fact(`app:task:${i}`, "open")])));
     const last = Math.max(...receipts.map((r) => epochOf(r.key.ts)));
     const s = await waitForWatermark(graph, last);
@@ -181,7 +183,7 @@ describe("the index", () => {
 
   it("keeps moving the graph's watermark while writes keep coming", { timeout: 30_000 }, async () => {
     // The root once stopped publishing under load while every shard kept reporting.
-    const graph = freshGraph(4).replace(/-p4$/, "-p4-s3");
+    const graph = await freshGraph(4, 2);
     const until = Date.now() + 8_000;
     const stale: number[] = [];
     let n = 0;
@@ -196,7 +198,7 @@ describe("the index", () => {
   });
 
   it("keeps a partition's closed epochs closed across a restart", async () => {
-    const graph = freshGraph(1);
+    const graph = await freshGraph(1);
     const first = await write(graph, [fact("app:task:1", "open")]);
     await waitForWatermark(graph, epochOf(first.key.ts));
     const closed = (await status(testEnv, graph)).partitions[0]!.closed;
@@ -208,7 +210,7 @@ describe("the index", () => {
 
 describe("a shard that is behind", () => {
   it("catches up in whole epochs of about maxFacts read or maxBytes handed over each, every fact once", async () => {
-    const graph = freshGraph(1);
+    const graph = await freshGraph(1);
     const first = await write(graph, Array.from({ length: 1_000 }, (_, j) => fact(`app:task:0-${j}`, "open")));
     for (let i = 1; i < 6; i++) {
       await new Promise((resolve) => setTimeout(resolve, 60)); // the next epoch
@@ -216,12 +218,13 @@ describe("a shard that is behind", () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 120)); // every write's epoch closes
     const stub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
+    const layout = partitionLayout(await rootStub(testEnv, graph).layout({ graph }));
     const walk = async (maxFacts: number, maxBytes: number) => {
       const seen = new Set<string>();
       const sizes: number[] = [];
       let from = epochOf(first.key.ts) - 1;
       for (;;) {
-        const h = await runInDurableObject(stub, (p: PartitionDO) => p.handoff({ partition: 0, from, maxFacts, maxBytes, shard: 0, shards: 1 }));
+        const h = await runInDurableObject(stub, (p: PartitionDO) => p.handoff({ partition: 0, from, maxFacts, maxBytes, shard: 0, shards: 1, layout }));
         sizes.push(h.facts.length);
         for (const [ts, , offset, index] of h.facts) {
           expect(epochOf(ts)).toBeGreaterThan(from);
@@ -250,7 +253,7 @@ describe("a shard that is behind", () => {
 
 describe("the index check", () => {
   it("starts the shards while the partition holds rows the index has not reached", async () => {
-    const graph = freshGraph(1);
+    const graph = await freshGraph(1);
     const stub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
     // As if the shards had just been started, and then stopped: the write below does not start them.
     await runInDurableObject(stub, (p: PartitionDO) => {

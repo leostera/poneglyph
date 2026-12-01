@@ -6,8 +6,8 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import type { StorageEnv } from "../../poneglyph/src/storage/environment.ts";
 import { graphFailure, handleGraphRequest, jsonResponse } from "../../poneglyph/src/storage/http.ts";
 import {
-  GraphError, query, rootStatus, status, transact,
-  type GraphStatus, type QueryAnswer, type QueryBody, type TransactBody, type TransactReceipt,
+  createGraph, GraphError, query, rootStatus, status, transact,
+  type CreateBody, type CreatedGraph, type GraphStatus, type QueryAnswer, type QueryBody, type TransactBody, type TransactReceipt,
 } from "../../poneglyph/src/storage/operations.ts";
 import type { RootStatus } from "../../poneglyph/src/storage/root.ts";
 import { accessConfig, authenticate, isCrossSiteWrite, isRefusal, refusal, type AccessEnv } from "./access.ts";
@@ -25,6 +25,10 @@ export type ApiResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: fal
 
 /** The operations, for Workers on this account (the load generator). Errors are values: RPC drops error classes. */
 export class PoneglyphApi extends WorkerEntrypoint<ApiEnv> {
+  async create(graph: string, body: CreateBody): Promise<ApiResult<CreatedGraph>> {
+    return asResult(() => createGraph(this.env, graph, body));
+  }
+
   async transact(graph: string, body: TransactBody): Promise<ApiResult<TransactReceipt>> {
     return asResult(() => transact(this.env, graph, body));
   }
@@ -79,6 +83,7 @@ POST /v1/graphs/:id/transactions  {"facts": [...], "clientRequestToken"?: "...",
 POST /v1/graphs/:id/query         {"query": "...", "readToken"?: "rw1....", "consistency"?: "own-writes" | "snapshot"}
 POST /v1/graphs/:id/schema        {"readToken"?: "rw1....", "consistency"?: "own-writes" | "snapshot"}
 GET  /v1/graphs/:id/status
+PUT  /v1/graphs/:id               {"partitions"?: n, "shards"?: k}: makes the graph before its first write
 
-A graph id ending in -p<n> has n partitions, and -p<n>-s<k> also k index shards.
+Graphs here keep the layout they were made with: a point measures one layout.
 `;

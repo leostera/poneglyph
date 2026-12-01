@@ -9,10 +9,10 @@ import { compareKeys, epochOf } from "../../src/storage/keys.js";
 import { logPrefix, readLog } from "../../src/storage/log.js";
 import { status, transact, type TransactReceipt } from "../../src/storage/operations.js";
 import type { PartitionDO } from "../../src/storage/partition.js";
+import { freshGraph as makeGraph } from "./support/graphs.js";
 
 const testEnv = env as unknown as StorageEnv;
-let graphs = 0;
-const freshGraph = (partitions: number) => `l${Date.now().toString(36)}-${graphs++}-p${partitions}`;
+const freshGraph = (partitions: number) => makeGraph("l", partitions);
 
 const fact = (entity: string, value: string) => ({
   source: "test:source", entity, field: "test:status", value: { type: "text", value }, retraction: false,
@@ -46,7 +46,7 @@ async function archive(graph: string, p: number, epoch: number): Promise<void> {
 
 describe("the graph's log", () => {
   it("holds every acknowledged transaction once, in key order, after partitions archive and trim their rows", async () => {
-    const graph = freshGraph(2);
+    const graph = await freshGraph(2);
     const receipts: TransactReceipt[] = [];
     for (let i = 0; i < 24; i++) receipts.push(await transact(testEnv, graph, { facts: [fact(`app:task:${i}`, "open")] }));
     const last = Math.max(...receipts.map((r) => epochOf(r.key.ts)));
@@ -71,7 +71,7 @@ describe("the graph's log", () => {
   });
 
   it("archives each row once, however often the partition trims", async () => {
-    const graph = freshGraph(1);
+    const graph = await freshGraph(1);
     const first = await transact(testEnv, graph, { facts: [fact("app:task:1", "open")] });
     await waitForWatermark(graph, epochOf(first.key.ts));
     await archive(graph, 0, epochOf(first.key.ts));

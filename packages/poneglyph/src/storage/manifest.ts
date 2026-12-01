@@ -14,8 +14,6 @@ export type Manifest = Readonly<{
   shards: number;
   /** Every write in an epoch at or below this one is in the segments named here. */
   watermark: number;
-  /** Each index shard's own watermark; its segments may hold writes above the graph's. */
-  shardWatermarks: readonly number[];
   /** Segments by field bucket, oldest first. A bucket belongs to one shard. */
   buckets: Readonly<Record<string, readonly SegmentRef[]>>;
   updatedAt: number;
@@ -34,9 +32,8 @@ export async function readManifest(env: StorageEnv, graph: string, fresh: boolea
 
 function parseManifest(input: unknown): Manifest {
   if (!isRecord(input)) throw new Error("manifest is not an object");
-  const { graph, partitions, shards, watermark, shardWatermarks, buckets, updatedAt } = input;
-  if (typeof graph !== "string" || !isCount(partitions) || !isCount(shards) || !isCount(watermark) || !isCount(updatedAt)
-    || !Array.isArray(shardWatermarks) || !shardWatermarks.every(isCount) || !isRecord(buckets)) {
+  const { graph, partitions, shards, watermark, buckets, updatedAt } = input;
+  if (typeof graph !== "string" || !isCount(partitions) || !isCount(shards) || !isCount(watermark) || !isCount(updatedAt) || !isRecord(buckets)) {
     throw new Error("manifest has invalid fields");
   }
   const parsed: Record<string, SegmentRef[]> = {};
@@ -51,7 +48,7 @@ function parseManifest(input: unknown): Manifest {
       return { name, facts, bytes, headerBytes, minEpoch, maxEpoch };
     });
   }
-  return { graph, partitions, shards, watermark, shardWatermarks, buckets: parsed, updatedAt };
+  return { graph, partitions, shards, watermark, buckets: parsed, updatedAt };
 }
 
 function isCount(n: unknown): n is number {

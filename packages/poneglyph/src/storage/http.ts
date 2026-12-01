@@ -7,6 +7,8 @@
 //   POST /v1/graphs/:id/schema        { readToken?, consistency? }
 //        → { fields: [{ field, valueTags }], watermark, consistency, readToken }
 //   GET  /v1/graphs/:id/status        → the root, every index shard and every partition
+//   PUT  /v1/graphs/:id               { partitions?, shards? }
+//        → { graph, created, partitions, shards }: makes the graph before its first write
 //
 // Callers pass the readToken of their last answer to read their own writes.
 
@@ -14,9 +16,9 @@ import type { ParseError } from "../domain/result.js";
 import { isRecord } from "../domain/result.js";
 import { MAX_REQUEST_BYTES } from "./constants.js";
 import type { StorageEnv } from "./environment.js";
-import { GraphError, query, schema, status, transact } from "./operations.js";
+import { createGraph, GraphError, query, schema, status, transact } from "./operations.js";
 
-const ROUTE = /^\/v1\/graphs\/([^/]+)\/(transactions|query|schema|status)$/;
+const ROUTE = /^\/v1\/graphs\/([^/]+)(?:\/(transactions|query|schema|status))?$/;
 
 /** Answers a graph route, or undefined when `request` is for none. */
 export async function handleGraphRequest(request: Request, env: StorageEnv): Promise<Response | undefined> {
@@ -28,16 +30,18 @@ export async function handleGraphRequest(request: Request, env: StorageEnv): Pro
   } catch {
     return jsonResponse({ error: "graph id is not valid percent-encoding", retryable: false }, 400);
   }
-  const action = match[2]!;
+  const action = match[2] ?? "graph";
   if (action === "status") {
     if (request.method !== "GET") return jsonResponse({ error: "method not allowed", retryable: false }, 405, { allow: "GET" });
     return respond(() => status(env, graph));
   }
-  if (request.method !== "POST") return jsonResponse({ error: "method not allowed", retryable: false }, 405, { allow: "POST" });
+  const method = action === "graph" ? "PUT" : "POST";
+  if (request.method !== method) return jsonResponse({ error: "method not allowed", retryable: false }, 405, { allow: method });
   const body = await readJsonBody(request, MAX_REQUEST_BYTES);
   if (!body.ok) return jsonResponse({ error: body.error.message, retryable: false }, body.status);
   if (!isRecord(body.value)) return jsonResponse({ error: "request body must be a JSON object", retryable: false }, 400);
   const input = body.value;
+  if (action === "graph") return respond(() => createGraph(env, graph, input));
   if (action === "transactions") return respond(() => transact(env, graph, input));
   if (action === "query") return respond(() => query(env, graph, input));
   return respond(() => schema(env, graph, input));

@@ -112,6 +112,12 @@ async function load(): Promise<void> {
   const graph = option("graph");
   const concurrency = Number(option("concurrency", "32"));
   await checkCorpus();
+  // The layout the recorded runs used: 16 partitions and 16 index shards. A graph that exists keeps its own.
+  const made = await fetch(`${API_ORIGIN}/v1/graphs/${graph}`, {
+    method: "PUT", headers: { ...accessHeaders(), "content-type": "application/json" }, body: JSON.stringify({ partitions: 16, shards: 16 }),
+  });
+  if (!made.ok) throw new Error(`could not make ${graph}: ${made.status} ${await made.text()}`);
+  console.log(`graph ${graph}: ${JSON.stringify(await made.json())}`);
   const journalDir = join(import.meta.dirname, "../.artifacts/onepiece");
   mkdirSync(journalDir, { recursive: true });
   const journal = join(journalDir, `${graph}.ndjson`);

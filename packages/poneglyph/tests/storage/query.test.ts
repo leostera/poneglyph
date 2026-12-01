@@ -14,10 +14,10 @@ import { epochOf } from "../../src/storage/keys.js";
 import { aveEntriesOf, avePrefix, blockMayHold, blocksFor, eavPrefix, encodeSegment, entriesUnder, readEavFacts, type SegmentHeader, type SegmentRef } from "../../src/storage/segment.js";
 import { factValueToDatalogValues } from "../../src/datalog/value.js";
 import { fromWire } from "../../src/storage/facts.js";
+import { freshGraph as makeGraph } from "./support/graphs.js";
 
 const testEnv = env as unknown as StorageEnv;
-let graphs = 0;
-const freshGraph = (layout: string) => `q${Date.now().toString(36)}-${graphs++}-${layout}`;
+const freshGraph = (partitions: number, shards = 1) => makeGraph("q", partitions, shards);
 
 type Draft = { source: string; entity: string; field: string; value: FactValue; retraction: boolean };
 
@@ -89,7 +89,7 @@ describe("segments", () => {
 
 describe("queries on the index", () => {
   it("answer like the oracle across flushes, compaction, retractions, lists and numbers", { timeout: 90_000 }, async () => {
-    const graph = freshGraph("p4-s2");
+    const graph = await freshGraph(4, 2);
     const random = rng(7);
     const fields = ["app:task:status", "app:task:owner", "app:task:tags", "app:task:points", "app:task:blocked-by"];
     const entities = Array.from({ length: 30 }, (_, i) => `app:task:${i}`);
@@ -157,7 +157,7 @@ describe("queries on the index", () => {
   });
 
   it("add the caller's writes above the watermark, and agree with the oracle on them", { timeout: 60_000 }, async () => {
-    const graph = freshGraph("p4");
+    const graph = await freshGraph(4);
     const seed: Draft[] = Array.from({ length: 20 }, (_, i) => ({ source: "agent:0", entity: `app:task:${i}`, field: "app:task:status", value: { type: "text", value: "open" }, retraction: false }));
     const first = await write(graph, seed);
     await waitForWatermark(graph, epochOf(first.key.ts));
@@ -181,7 +181,7 @@ describe("queries on the index", () => {
   });
 
   it("read only the blocks a lookup needs", { timeout: 60_000 }, async () => {
-    const graph = freshGraph("p2");
+    const graph = await freshGraph(2);
     const facts: Draft[] = Array.from({ length: 1_000 }, (_, i) => ({
       source: "agent:0", entity: `app:task:${String(i).padStart(4, "0")}`, field: "app:task:status", value: { type: "text", value: i % 10 === 0 ? "open" : "done" }, retraction: false,
     }));
@@ -200,7 +200,7 @@ describe("queries on the index", () => {
   });
 
   it("refuse a query that reads more than the tuple budget", { timeout: 60_000 }, async () => {
-    const graph = freshGraph("p4");
+    const graph = await freshGraph(4);
     let last = 0;
     for (let round = 0; round < 51; round++) {
       const facts: Draft[] = Array.from({ length: 1_000 }, (_, i) => ({
