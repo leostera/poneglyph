@@ -40,6 +40,13 @@ token-claim-growth.spock     stale_era_at_skips_claim         12
 partition-trim-alarm.spock   fixed                            0
 partition-trim-alarm.spock   unawaited_set_alarm              13
 partition-trim-alarm.spock   forgets_indexed_on_restart       13
+projection-delivery.spock    fixed                            0
+projection-delivery.spock    list_from_seq_skips_chunk        13
+projection-delivery.spock    advance_cursor_before_persist    12
+projection-delivery.spock    untracked_wake_loss              13
+projection-backfill.spock    fixed                            0
+projection-backfill.spock    r2_writes_stale_snapshot         12
+projection-backfill.spock    live_cursor_after_backfill       13
 MODELS
 rm -f "$out"
 exit $failed

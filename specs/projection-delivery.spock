@@ -1,0 +1,357 @@
+// ProjectionDO incremental log delivery, chunk archival resumption, atomic cursor commit,
+// wake-RPC tracking, retries, dead-lettering, and replay (RFD0016).
+//
+// Two rows (seq 1 and seq 2) are committed in a partition at epochs 1 and 2. After the root
+// publishes a manifest up to watermark 2, the partition may archive rows [1..2] together into a
+// single R2 chunk keyed by `first = 1` and delete them from SQLite. Meanwhile, ProjectionDO wakes
+// from GraphRootDO, reads log rows up to the published watermark, enqueues pending batches,
+// delivers them to a sink (which may fail until maxAttempts and move to dead_letters, then be
+// replayed once healthy), and may stop/start or restart mid-flight.
+//
+// Three bugs are guarded against:
+//   1. `USE_CHUNK_CURSOR = false`: listing R2 chunks with `startAfter = last_seq` instead of
+//      `last_chunk_first` skips chunk [1..2] (keyed by first=1) once row 1 was read from SQLite
+//      before archival, silently losing row 2.
+//   2. `ATOMIC_ENQUEUE = false`: advancing `last_seq` before durably persisting `pending_batches`
+//      loses entities if the DO restarts before delivery succeeds.
+//   3. `TRACK_WAKE = false`: GraphRootDO fire-and-forgets wake() without tracking notified
+//      watermark, so a dropped wake on the final manifest before idle leaves row 2 undelivered.
+
+const USE_CHUNK_CURSOR: Bool;
+const ATOMIC_ENQUEUE: Bool;
+const TRACK_WAKE: Bool;
+const MAX_ATTEMPTS: Int;
+const FAULTS: Int;
+
+struct State {
+    // Partition state: rows 1 and 2 exist; `archived` means chunk [1..2] (key=1) is in R2 and deleted from SQLite.
+    published_wm: Int,
+    archived: Bool,
+    // Root wake tracking: highest watermark root confirmed waking ProjectionDO for.
+    root_notified_wm: Int,
+    root_retry_alarm: Bool,
+    // ProjectionDO durable state.
+    proj_alarm: Bool,
+    stopped: Bool,
+    last_seq: Int,
+    // Highest `first` of a chunk fully consumed (0 = none).
+    last_chunk_first: Int,
+    // Pending rows (in SQLite pending_batches), dead-lettered rows, delivered rows.
+    pending: Set<Int>,
+    attempts: Int,
+    dead_letters: Set<Int>,
+    delivered: Set<Int>,
+    // Transient in-memory batch when ATOMIC_ENQUEUE = false (lost on restart!).
+    volatile_batch: Set<Int>,
+    // Sink health: may fail transiently, then recover so dead letters can be replayed.
+    sink_failing: Bool,
+    faults: Int,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            published_wm: 1,
+            archived: false,
+            root_notified_wm: 0,
+            root_retry_alarm: true,
+            proj_alarm: false,
+            stopped: false,
+            last_seq: 0,
+            last_chunk_first: 0,
+            pending: {},
+            attempts: 0,
+            dead_letters: {},
+            delivered: {},
+            volatile_batch: {},
+            sink_failing: false,
+            faults: 0,
+        }
+    }
+
+    // Root publishes manifest watermark 2 (both rows 1 and 2 are now sealed and indexed).
+    action publish_wm2(self) -> State {
+        require self.published_wm == 1;
+        Self { ..self, published_wm: 2, root_retry_alarm: true }
+    }
+
+    // Partition archives rows [1..2] into chunk first=1 once watermark 2 is published.
+    action archive_chunk(self) -> State {
+        require self.published_wm == 2 && !self.archived;
+        Self { ..self, archived: true }
+    }
+
+    // Root successfully wakes ProjectionDO with current published_wm.
+    action root_wake_ok(self) -> State {
+        require self.root_retry_alarm && self.root_notified_wm < self.published_wm;
+        Self {
+            ..self,
+            root_notified_wm: self.published_wm,
+            root_retry_alarm: false,
+            proj_alarm: true,
+        }
+    }
+
+    // Root wake RPC fails transiently.
+    // With TRACK_WAKE = true, root keeps root_retry_alarm armed; with false, root forgets!
+    action root_wake_drop(self) -> State {
+        require self.root_retry_alarm && self.root_notified_wm < self.published_wm && self.faults < FAULTS;
+        Self {
+            ..self,
+            root_retry_alarm: TRACK_WAKE,
+            faults: self.faults + 1,
+        }
+    }
+
+    // ProjectionDO reads the next unconsumed row <= published_wm (one row per step to expose
+    // chunk archival interleaving between row 1 and row 2).
+    action scan_next_row(self) -> State {
+        require self.proj_alarm && !self.stopped && self.last_seq < self.published_wm;
+        let next_row = self.last_seq + 1;
+        // If rows [1..2] were archived into chunk first=1:
+        //   - USE_CHUNK_CURSOR = true: list with startAfter = last_chunk_first (0 < 1), so chunk [1..2] IS found!
+        //   - USE_CHUNK_CURSOR = false: list with startAfter = last_seq; if last_seq >= 1, chunk first=1 is SKIPPED!
+        let skipped = self.archived && !USE_CHUNK_CURSOR && self.last_seq >= 1;
+        if skipped {
+            // Bug path: chunk [1..2] was skipped by startAfter=last_seq, so scan sees nothing and stops!
+            Self { ..self, proj_alarm: false }
+        } else {
+            let chunk_done = if self.archived && next_row == 2 { 1 } else { self.last_chunk_first };
+            if ATOMIC_ENQUEUE {
+                Self {
+                    ..self,
+                    last_seq: next_row,
+                    last_chunk_first: chunk_done,
+                    pending: self.pending | {next_row},
+                    proj_alarm: true,
+                }
+            } else {
+                // Bug path: cursor advances in SQLite, batch held only in memory until delivery!
+                Self {
+                    ..self,
+                    last_seq: next_row,
+                    last_chunk_first: chunk_done,
+                    volatile_batch: self.volatile_batch | {next_row},
+                    proj_alarm: true,
+                }
+            }
+        }
+    }
+
+    // Sink starts failing (bounded fault).
+    action break_sink(self) -> State {
+        require !self.sink_failing && self.faults < FAULTS;
+        Self { ..self, sink_failing: true, faults: self.faults + 1 }
+    }
+
+    // Sink recovers.
+    action heal_sink(self) -> State {
+        require self.sink_failing;
+        Self { ..self, sink_failing: false }
+    }
+
+    // ProjectionDO delivers pending (or volatile) batch when sink is healthy.
+    action deliver_ok(self) -> State {
+        let batch = self.pending | self.volatile_batch;
+        require self.proj_alarm && !self.stopped && batch != {} && !self.sink_failing;
+        Self {
+            ..self,
+            pending: {},
+            volatile_batch: {},
+            attempts: 0,
+            delivered: self.delivered | batch,
+            proj_alarm: self.last_seq < self.published_wm,
+        }
+    }
+
+    // ProjectionDO delivery fails because sink throws; retries up to MAX_ATTEMPTS then dead-letters.
+    action deliver_fail(self) -> State {
+        let batch = self.pending | self.volatile_batch;
+        require self.proj_alarm && !self.stopped && batch != {} && self.sink_failing;
+        let next_attempts = self.attempts + 1;
+        if next_attempts >= MAX_ATTEMPTS {
+            Self {
+                ..self,
+                pending: {},
+                volatile_batch: {},
+                attempts: 0,
+                dead_letters: self.dead_letters | batch,
+                proj_alarm: self.last_seq < self.published_wm,
+            }
+        } else {
+            Self {
+                ..self,
+                attempts: next_attempts,
+                proj_alarm: true,
+            }
+        }
+    }
+
+    // Operator replays dead letters once sink is healthy.
+    action replay_dead_letters(self) -> State {
+        require !self.stopped && !self.sink_failing && self.dead_letters != {};
+        Self {
+            ..self,
+            pending: self.pending | self.dead_letters,
+            dead_letters: {},
+            attempts: 0,
+            proj_alarm: true,
+        }
+    }
+
+    // Operator stops and restarts projection (or DO evicts and reloads durable SQLite state).
+    action restart_do(self) -> State {
+        require self.faults < FAULTS;
+        // Volatile memory is lost; durable SQLite state (last_seq, pending, dead_letters, alarm) survives.
+        Self {
+            ..self,
+            volatile_batch: {},
+            faults: self.faults + 1,
+        }
+    }
+
+    action stop_and_start(self) -> State {
+        require !self.stopped && self.faults < FAULTS;
+        Self { ..self, stopped: true, faults: self.faults + 1 }
+    }
+
+    action resume_proj(self) -> State {
+        require self.stopped;
+        Self { ..self, stopped: false, proj_alarm: true }
+    }
+
+    // Alarm runs when there is no more work to scan or deliver: clears the alarm.
+    action alarm_idle(self) -> State {
+        require self.proj_alarm && !self.stopped && self.last_seq >= self.published_wm && self.pending == {} && self.volatile_batch == {};
+        Self { ..self, proj_alarm: false }
+    }
+
+    action done(self) -> State {
+        require self.published_wm == 2 && !self.root_retry_alarm && !self.proj_alarm && !self.stopped && self.dead_letters == {};
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.publish_wm2(),
+            self.archive_chunk(),
+            self.root_wake_ok(),
+            self.root_wake_drop(),
+            self.scan_next_row(),
+            self.break_sink(),
+            self.heal_sink(),
+            self.deliver_ok(),
+            self.deliver_fail(),
+            self.replay_dead_letters(),
+            self.restart_do(),
+            self.stop_and_start(),
+            self.resume_proj(),
+            self.alarm_idle(),
+            self.done(),
+        }
+    }
+
+    // Safety: every row past `last_seq` must be accounted for (pending, dead_letters, or delivered)
+    // — a DO restart must never drop an acknowledged row.
+    fn no_lost_rows(self) -> Bool {
+        all r in 1..self.last_seq + 1 {
+            (r in self.pending) || (r in self.dead_letters) || (r in self.delivered)
+        }
+    }
+
+    // Liveness: once both rows are published and sink recovers, both rows are eventually delivered.
+    fn eventually_all_delivered() -> Temporal {
+        leads_to(|s: State| s.published_wm == 2, |s: State| (1 in s.delivered) && (2 in s.delivered))
+    }
+}
+
+model fixed {
+    const USE_CHUNK_CURSOR = true;
+    const ATOMIC_ENQUEUE = true;
+    const TRACK_WAKE = true;
+    const MAX_ATTEMPTS = 2;
+    const FAULTS = 2;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_lost_rows];
+    properties = [State::eventually_all_delivered];
+    fairness = [
+        weakly_fair(State::publish_wm2),
+        weakly_fair(State::root_wake_ok),
+        weakly_fair(State::scan_next_row),
+        weakly_fair(State::heal_sink),
+        weakly_fair(State::deliver_ok),
+        weakly_fair(State::deliver_fail),
+        weakly_fair(State::replay_dead_letters),
+        weakly_fair(State::resume_proj),
+    ];
+}
+
+// Bug 1: listing R2 chunks with startAfter=last_seq skips chunk [1..2] after row 1 was read from SQLite.
+model list_from_seq_skips_chunk {
+    const USE_CHUNK_CURSOR = false;
+    const ATOMIC_ENQUEUE = true;
+    const TRACK_WAKE = true;
+    const MAX_ATTEMPTS = 2;
+    const FAULTS = 1;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_lost_rows];
+    properties = [State::eventually_all_delivered];
+    fairness = [
+        weakly_fair(State::publish_wm2),
+        weakly_fair(State::root_wake_ok),
+        weakly_fair(State::scan_next_row),
+        weakly_fair(State::heal_sink),
+        weakly_fair(State::deliver_ok),
+        weakly_fair(State::deliver_fail),
+        weakly_fair(State::replay_dead_letters),
+        weakly_fair(State::resume_proj),
+    ];
+}
+
+// Bug 2: advancing cursor before durably persisting pending batch loses rows on restart.
+model advance_cursor_before_persist {
+    const USE_CHUNK_CURSOR = true;
+    const ATOMIC_ENQUEUE = false;
+    const TRACK_WAKE = true;
+    const MAX_ATTEMPTS = 2;
+    const FAULTS = 1;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_lost_rows];
+    properties = [State::eventually_all_delivered];
+    fairness = [
+        weakly_fair(State::publish_wm2),
+        weakly_fair(State::root_wake_ok),
+        weakly_fair(State::scan_next_row),
+        weakly_fair(State::heal_sink),
+        weakly_fair(State::deliver_ok),
+        weakly_fair(State::deliver_fail),
+        weakly_fair(State::replay_dead_letters),
+        weakly_fair(State::resume_proj),
+    ];
+}
+
+// Bug 3: fire-and-forget wake() loses the final manifest notification when the graph goes idle.
+model untracked_wake_loss {
+    const USE_CHUNK_CURSOR = true;
+    const ATOMIC_ENQUEUE = true;
+    const TRACK_WAKE = false;
+    const MAX_ATTEMPTS = 2;
+    const FAULTS = 1;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_lost_rows];
+    properties = [State::eventually_all_delivered];
+    fairness = [
+        weakly_fair(State::publish_wm2),
+        weakly_fair(State::root_wake_ok),
+        weakly_fair(State::scan_next_row),
+        weakly_fair(State::heal_sink),
+        weakly_fair(State::deliver_ok),
+        weakly_fair(State::deliver_fail),
+        weakly_fair(State::replay_dead_letters),
+        weakly_fair(State::resume_proj),
+    ];
+}

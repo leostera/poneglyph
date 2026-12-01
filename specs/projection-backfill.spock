@@ -1,0 +1,208 @@
+// Overlapping backfill, live tailing, delayed retries, and built-in R2 snapshot freshness (RFD0016).
+//
+// Entity 1 exists at version 1 (watermark 1) when backfill starts. While backfill is in progress,
+// a live write updates entity 1 to version 2 and creates entity 2 at version 2 (watermark 2).
+// Backfill scans the index snapshot at backfill_wm (= 1), while live tailing reads from its cursor.
+// Batches may be delivered out of order (e.g., live batch delivers v2 before backfill delivers e1).
+//
+// Two bugs are guarded against:
+//   1. `R2_READS_LATEST = false`: the built-in R2 exporter reads entity facts at `batch.watermark`
+//      instead of `max(batch.watermark, latestManifest.watermark)`. When backfill (wm=1) runs after
+//      live (wm=2), it overwrites entity 1 in R2 from v2 back to v1!
+//   2. `ANCHOR_LIVE_AT_START = false`: anchoring the live cursor when backfill *finishes* instead
+//      of when backfill *starts* skips entity 2 written during backfill!
+
+const R2_READS_LATEST: Bool;
+const ANCHOR_LIVE_AT_START: Bool;
+
+struct State {
+    // Current graph watermark and latest version of entities 1 and 2 in the published index.
+    graph_wm: Int,
+    e1_latest: Int,
+    e2_latest: Int,
+    // Backfill state: 0 = idle, 1 = running (snapshot at wm=1), 2 = completed.
+    backfill_stage: Int,
+    // Pending backfill batch for entity 1 (at watermark 1).
+    bf_pending_e1: Bool,
+    // Live cursor: -1 = not anchored yet, 1 = anchored at start (wm=1), 2 = anchored at finish (wm=2).
+    live_cursor: Int,
+    // Pending live batches for entity 1 and entity 2 (at watermark 2).
+    live_pending_e1: Bool,
+    live_pending_e2: Bool,
+    // Versions currently written in the R2 export bucket (0 = not written yet).
+    r2_e1: Int,
+    r2_e2: Int,
+    // Highest version ever written to R2 for entity 1 (to detect stale overwrite regressions).
+    r2_e1_max: Int,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            graph_wm: 1,
+            e1_latest: 1,
+            e2_latest: 0,
+            backfill_stage: 0,
+            bf_pending_e1: false,
+            live_cursor: -1,
+            live_pending_e1: false,
+            live_pending_e2: false,
+            r2_e1: 0,
+            r2_e2: 0,
+            r2_e1_max: 0,
+        }
+    }
+
+    // Backfill starts at graph_wm = 1.
+    // If ANCHOR_LIVE_AT_START = true, live_cursor anchors at 1 now.
+    action start_backfill(self) -> State {
+        require self.backfill_stage == 0 && self.graph_wm == 1;
+        Self {
+            ..self,
+            backfill_stage: 1,
+            bf_pending_e1: true,
+            live_cursor: if ANCHOR_LIVE_AT_START { 1 } else { -1 },
+        }
+    }
+
+    // Live writes land during backfill and advance manifest to watermark 2: entity 1 -> v2, entity 2 -> v2.
+    action live_write_wm2(self) -> State {
+        require self.backfill_stage >= 1 && self.graph_wm == 1;
+        Self {
+            ..self,
+            graph_wm: 2,
+            e1_latest: 2,
+            e2_latest: 2,
+        }
+    }
+
+    // Live scanner consumes watermark 2 once live_cursor is anchored below 2.
+    action scan_live(self) -> State {
+        require self.live_cursor >= 0 && self.live_cursor < self.graph_wm;
+        Self {
+            ..self,
+            live_cursor: self.graph_wm,
+            live_pending_e1: true,
+            live_pending_e2: true,
+        }
+    }
+
+    // Deliver backfill batch for entity 1 (which carries batch.watermark = 1).
+    action deliver_backfill_e1(self) -> State {
+        require self.bf_pending_e1;
+        let written = if R2_READS_LATEST { self.e1_latest } else { 1 };
+        let next_max = if written > self.r2_e1_max { written } else { self.r2_e1_max };
+        let next_cursor = if !ANCHOR_LIVE_AT_START && self.live_cursor == -1 { self.graph_wm } else { self.live_cursor };
+        Self {
+            ..self,
+            bf_pending_e1: false,
+            backfill_stage: 2,
+            live_cursor: next_cursor,
+            r2_e1: written,
+            r2_e1_max: next_max,
+        }
+    }
+
+    // Deliver live batch for entity 1 (batch.watermark = 2).
+    action deliver_live_e1(self) -> State {
+        require self.live_pending_e1;
+        let written = self.e1_latest;
+        let next_max = if written > self.r2_e1_max { written } else { self.r2_e1_max };
+        Self {
+            ..self,
+            live_pending_e1: false,
+            r2_e1: written,
+            r2_e1_max: next_max,
+        }
+    }
+
+    // Deliver live batch for entity 2 (batch.watermark = 2).
+    action deliver_live_e2(self) -> State {
+        require self.live_pending_e2;
+        Self {
+            ..self,
+            live_pending_e2: false,
+            r2_e2: self.e2_latest,
+        }
+    }
+
+    action done(self) -> State {
+        require self.graph_wm == 2 && self.backfill_stage == 2 && !self.bf_pending_e1 && !self.live_pending_e1 && !self.live_pending_e2 && self.live_cursor == 2;
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.start_backfill(),
+            self.live_write_wm2(),
+            self.scan_live(),
+            self.deliver_backfill_e1(),
+            self.deliver_live_e1(),
+            self.deliver_live_e2(),
+            self.done(),
+        }
+    }
+
+    // Safety: R2 object for entity 1 must never regress to an older version.
+    fn r2_never_regresses(self) -> Bool {
+        self.r2_e1 >= self.r2_e1_max
+    }
+
+    // Liveness: once backfill starts and wm=2 publishes, both entities eventually reach v2 in R2.
+    fn both_entities_converge() -> Temporal {
+        leads_to(|s: State| s.backfill_stage >= 1 && s.graph_wm == 2, |s: State| s.r2_e1 == 2 && s.r2_e2 == 2)
+    }
+}
+
+model fixed {
+    const R2_READS_LATEST = true;
+    const ANCHOR_LIVE_AT_START = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::r2_never_regresses];
+    properties = [State::both_entities_converge];
+    fairness = [
+        weakly_fair(State::start_backfill),
+        weakly_fair(State::live_write_wm2),
+        weakly_fair(State::scan_live),
+        weakly_fair(State::deliver_backfill_e1),
+        weakly_fair(State::deliver_live_e1),
+        weakly_fair(State::deliver_live_e2),
+    ];
+}
+
+// Bug 1: R2 exporter reads facts at batch.watermark instead of latest manifest, clobbering v2 with v1.
+model r2_writes_stale_snapshot {
+    const R2_READS_LATEST = false;
+    const ANCHOR_LIVE_AT_START = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::r2_never_regresses];
+    properties = [State::both_entities_converge];
+    fairness = [
+        weakly_fair(State::start_backfill),
+        weakly_fair(State::live_write_wm2),
+        weakly_fair(State::scan_live),
+        weakly_fair(State::deliver_backfill_e1),
+        weakly_fair(State::deliver_live_e1),
+        weakly_fair(State::deliver_live_e2),
+    ];
+}
+
+// Bug 2: anchoring live cursor after backfill finishes drops entity 2 written mid-backfill.
+model live_cursor_after_backfill {
+    const R2_READS_LATEST = true;
+    const ANCHOR_LIVE_AT_START = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::r2_never_regresses];
+    properties = [State::both_entities_converge];
+    fairness = [
+        weakly_fair(State::start_backfill),
+        weakly_fair(State::live_write_wm2),
+        weakly_fair(State::scan_live),
+        weakly_fair(State::deliver_backfill_e1),
+        weakly_fair(State::deliver_live_e1),
+        weakly_fair(State::deliver_live_e2),
+    ];
+}
