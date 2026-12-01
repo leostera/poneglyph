@@ -1,0 +1,189 @@
+// The graph root's manifest alarm (RFD0008, "Index shards and R2"; packages/poneglyph/src/storage/
+// root.ts, GraphRootDO.report, schedule and alarm). Index shards report their watermark every
+// second; the root sets an alarm, and the alarm writes the manifest that publishes the lowest
+// watermark. The root keeps in memory whether an alarm is set, so that a report does not set one
+// again, and the question is whether every report is published.
+//
+// Alarms are workerd's. One runs at or after its time. Setting the alarm while it runs replaces it,
+// but setting it to the time that is running changes nothing, and when the handler returns workerd
+// deletes the alarm if its time is still that one. Storage may refuse a setAlarm.
+//
+// Time is kept relative to now: an alarm is due in k ticks (0 is now, -1 overdue), and the last
+// manifest was written `last_ago` ticks ago, counted up to GAP, the second between manifests.
+// One shard stands for all of them: the root's watermark is the lowest of their reports.
+// Shards report after every flush, so a report keeps coming while there is news; time moves,
+// a due alarm runs, and a running one ends: those are the model's fairness.
+
+// Ticks between manifests: R2 takes one write a second to a key.
+const GAP: Int;
+// The watermarks a shard reaches.
+const W: Int;
+// Refused setAlarms, and failed manifest writes, the model may inject.
+const FAULTS: Int;
+// While the alarm runs, a report only says it came, and the alarm sets the next one once its
+// manifest is written. Off, a report sets the alarm itself, as before the fix.
+const RUNNING_ALARM_SETS_NEXT: Bool;
+// A refused setAlarm is forgotten, so a later report sets it again. Off, as before da35768.
+const FORGETS_REFUSED_ALARMS: Bool;
+
+type Stored = | Unset | Running | At(Int)
+
+struct State {
+    // The alarm in storage: none, the one running, or one due in k ticks.
+    alarm: Stored,
+    // The handler is running; the alarm it runs was due at the current tick; a report came meanwhile.
+    running: Bool,
+    due_now: Bool,
+    meanwhile: Bool,
+    // What the root believes: an alarm is set.
+    scheduled: Bool,
+    last_ago: Int,
+    // The shard's watermark, its last report the root holds, and what the manifest published.
+    shard: Int,
+    reported: Int,
+    published: Int,
+    faults: Int,
+}
+
+fn max(a: Int, b: Int) -> Int {
+    if a > b { a } else { b }
+}
+
+impl State {
+    action init() -> State {
+        State {
+            alarm: Unset, running: false, due_now: false, meanwhile: false, scheduled: false,
+            last_ago: GAP, shard: 0, reported: 0, published: 0, faults: 0,
+        }
+    }
+
+    // setAlarm, k ticks from now: a no-op if that is the time running, which the handler's end deletes.
+    fn set_alarm(self, k: Int) -> State {
+        let same = self.running && self.due_now && k == 0;
+        Self { ..self, alarm: if same { Running } else { At(k) }, scheduled: true }
+    }
+
+    // GraphRootDO.schedule, refused by storage.
+    fn refused(self) -> State {
+        Self { ..self, scheduled: !FORGETS_REFUSED_ALARMS, faults: self.faults + 1 }
+    }
+
+    action tick(self) -> State {
+        let alarm = match self.alarm {
+            At(k) => At(max(k - 1, -1)),
+            other => other,
+        };
+        Self { ..self, alarm, due_now: false, last_ago: if self.last_ago < GAP { self.last_ago + 1 } else { GAP } }
+    }
+
+    action advance(self) -> State {
+        require self.shard < W;
+        Self { ..self, shard: self.shard + 1 }
+    }
+
+    // GraphRootDO.report: keeps the report, then sets the alarm unless one is set.
+    action report(self) -> State {
+        let s = Self { ..self, reported: self.shard };
+        if RUNNING_ALARM_SETS_NEXT && s.running {
+            Self { ..s, meanwhile: true }
+        } else if s.scheduled {
+            s
+        } else {
+            any {
+                s.set_alarm(max(0, GAP - s.last_ago)),
+                {
+                    require s.faults < FAULTS;
+                    s.refused()
+                },
+            }
+        }
+    }
+
+    // The alarm runs: it writes what has been reported so far.
+    action fire(self) -> State {
+        require !self.running;
+        require let At(k) = self.alarm;
+        require k <= 0;
+        Self { ..self, alarm: Running, running: true, due_now: k == 0, meanwhile: false, scheduled: false }
+    }
+
+    // The manifest is written, and the handler returns.
+    action written(self) -> State {
+        require self.running;
+        let s = Self { ..self, published: max(self.published, self.reported), last_ago: 0 };
+        let t = if RUNNING_ALARM_SETS_NEXT && s.meanwhile { s.set_alarm(GAP) } else { s };
+        t.finish()
+    }
+
+    // R2 refuses the manifest: the handler sets the alarm a second on, and returns.
+    action write_fails(self) -> State {
+        require self.running && self.faults < FAULTS;
+        let s = Self { ..self, faults: self.faults + 1 };
+        s.set_alarm(GAP).finish()
+    }
+
+    fn finish(self) -> State {
+        Self { ..self, running: false, due_now: false, meanwhile: false, alarm: if self.alarm == Running { Unset } else { self.alarm } }
+    }
+
+    action next(self) -> State {
+        any { self.tick(), self.advance(), self.report(), self.fire(), self.written(), self.write_fails() }
+    }
+
+    // The root counts an alarm as set only while one is.
+    fn belief_matches_storage(self) -> Bool {
+        !self.scheduled || self.running || self.alarm != Unset
+    }
+
+    fn published_is_reported(self) -> Bool {
+        self.published <= self.reported && self.reported <= self.shard
+    }
+
+    // Every report is published.
+    fn reports_are_published() -> Temporal {
+        all w in 1..=W {
+            leads_to(|s: State| s.reported >= w, |s: State| s.published >= w)
+        }
+    }
+}
+
+model fixed {
+    const GAP = 2;
+    const W = 2;
+    const FAULTS = 1;
+    const RUNNING_ALARM_SETS_NEXT = true;
+    const FORGETS_REFUSED_ALARMS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::belief_matches_storage, State::published_is_reported];
+    properties = [State::reports_are_published];
+    fairness = [weakly_fair(State::tick), weakly_fair(State::report), weakly_fair(State::fire), weakly_fair(State::written)];
+}
+
+// As before the fix: a report while the alarm runs, at the tick it was due, sets just that time.
+model reports_set_the_running_alarm {
+    const GAP = 2;
+    const W = 2;
+    const FAULTS = 0;
+    const RUNNING_ALARM_SETS_NEXT = false;
+    const FORGETS_REFUSED_ALARMS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::belief_matches_storage, State::published_is_reported];
+    properties = [State::reports_are_published];
+    fairness = [weakly_fair(State::tick), weakly_fair(State::report), weakly_fair(State::fire), weakly_fair(State::written)];
+}
+
+// As before da35768: a refused setAlarm still counts as set.
+model remembers_refused_alarms {
+    const GAP = 2;
+    const W = 2;
+    const FAULTS = 1;
+    const RUNNING_ALARM_SETS_NEXT = true;
+    const FORGETS_REFUSED_ALARMS = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::belief_matches_storage, State::published_is_reported];
+    properties = [State::reports_are_published];
+    fairness = [weakly_fair(State::tick), weakly_fair(State::report), weakly_fair(State::fire), weakly_fair(State::written)];
+}

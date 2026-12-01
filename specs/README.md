@@ -29,3 +29,16 @@ bunx tsmodel lock             # after changing a spec or the code its steps name
 `bun run specs:check` and fails when a search stops at a limit, since tsmodel reports such results
 as "~" and exits 0. With two clients (`--instances Client=2`) it does not fit in memory: no
 property breaks on any path of up to 21 events with one fault, or 26 without.
+
+## spock specs
+
+The `*.spock` files are [spock](https://github.com/leostera/spock) specs: state machines checked
+like TLA+ models, with their invariants and, under fairness, what must eventually happen. Each
+file has a model of the design and one model for each bug it guards against, which puts the bug
+back and must fail, so the check is known to be able to fail. `bun run specs:spock` checks every
+model against the exit code it must give (`check.sh`). It needs spock 0.4:
+`cargo install --locked spock-cli --version 0.4.0`.
+
+| Spec | What it covers |
+| --- | --- |
+| [`manifest-alarm.spock`](manifest-alarm.spock) | The graph root's manifest alarm: shards report every second, the root sets an alarm that writes the manifest, and every report is published. Alarms are workerd's: setting the running alarm's own time changes nothing, and the alarm is deleted when the handler returns if its time is still the one that ran. Models: `fixed`; `reports_set_the_running_alarm`, as before `b1f15cd`; `remembers_refused_alarms`, as before `da35768`. |
