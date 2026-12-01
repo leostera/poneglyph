@@ -214,11 +214,23 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
     this.counters.reports++;
     if (input.load !== undefined) this.considerGrowth(input.load);
     if (input.split === true) this.considerSplit(input.leaf);
-    if (!this.scheduled) {
-      this.scheduled = true;
-      await this.ctx.storage.setAlarm(Math.max(Date.now(), this.lastManifestAt + MANIFEST_GAP_MS));
-    }
+    if (!this.scheduled) await this.schedule(Math.max(Date.now(), this.lastManifestAt + MANIFEST_GAP_MS));
     return { watermark: this.published, layout: this.current! };
+  }
+
+  /**
+   * Sets the alarm that writes the next manifest. It counts as set from the call on, so reports
+   * meanwhile do not set it again, and is forgotten if storage refuses it: a report or an alarm
+   * retry sets it again, instead of every later report taking it as set.
+   */
+  private async schedule(at: number): Promise<void> {
+    this.scheduled = true;
+    try {
+      await this.ctx.storage.setAlarm(at);
+    } catch (error) {
+      this.scheduled = false;
+      throw error;
+    }
   }
 
   /** A Worker saw a partition refuse a call because it was overloaded. */
@@ -384,10 +396,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
       }
     } catch (error) {
       this.fail("manifest", error);
-      if (!this.scheduled) {
-        this.scheduled = true;
-        await this.ctx.storage.setAlarm(Date.now() + MANIFEST_GAP_MS);
-      }
+      if (!this.scheduled) await this.schedule(Date.now() + MANIFEST_GAP_MS);
       return;
     } finally {
       this.counters.lastAlarmMs = Date.now() - started;

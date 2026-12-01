@@ -7,6 +7,7 @@ import { GraphError, query, status, transact, type TransactReceipt } from "../..
 import type { StorageEnv } from "../../src/storage/environment.js";
 import { decodeToken, epochOf } from "../../src/storage/keys.js";
 import type { PartitionDO } from "../../src/storage/partition.js";
+import type { GraphRootDO } from "../../src/storage/root.js";
 import { primeManifest } from "../../src/storage/manifest.js";
 import { rootStub } from "../../src/storage/environment.js";
 import { partitionLayout } from "../../src/storage/layout.js";
@@ -196,6 +197,24 @@ describe("the index", () => {
     }
     expect(stale.length).toBeGreaterThan(10);
     expect(Math.max(...stale.slice(-5))).toBeLessThan(3_500);
+  });
+
+  it("keeps publishing manifests after storage refused to set the root's alarm", async () => {
+    // A refused setAlarm left the root sure an alarm was coming: it never set one again, so no
+    // manifest followed, while the shards' reports kept it in memory.
+    const graph = await freshGraph(1);
+    await runInDurableObject(rootStub(testEnv, graph), (_r: GraphRootDO, state) => {
+      const storage = state.storage as { setAlarm: DurableObjectStorage["setAlarm"] };
+      const setAlarm = storage.setAlarm.bind(state.storage);
+      let refused = false;
+      storage.setAlarm = (...args) => {
+        if (refused) return setAlarm(...args);
+        refused = true;
+        return Promise.reject(new Error("storage refused the alarm"));
+      };
+    });
+    const receipt = await write(graph, [fact("app:task:1", "open")]);
+    await waitForWatermark(graph, epochOf(receipt.key.ts));
   });
 
   it("keeps a partition's closed epochs closed across a restart", async () => {
