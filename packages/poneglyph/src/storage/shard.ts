@@ -58,6 +58,11 @@ export type FlushStat = Readonly<{
 
 export type ShardStatus = Readonly<{
   shard: number; depth: number; layoutVersion: number; watermark: number; graphWatermark: number; facts: number; segments: number;
+  /**
+   * What its live segments in R2 hold: their facts and bytes. `facts` above counts every fact it has
+   * flushed, and goes down only when it splits; these go down when a merge drops what it supersedes.
+   */
+  liveFacts: number; bytes: number;
   /** Merges done since this shard started, and how long the last one took. */
   compactions: Readonly<{ runs: number; segmentsIn: number; bytesIn: number; lastMs: number; maxMs: number }>;
   flushes: readonly FlushStat[]; errors: readonly string[];
@@ -389,7 +394,9 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
     const m = this.meta;
     return {
       shard: m?.prefix ?? -1, depth: m?.depth ?? 0, layoutVersion: m?.layout.version ?? 0, watermark: m?.watermark ?? 0, graphWatermark: this.graphWatermark, facts: m?.facts ?? 0,
-      segments: [...this.buckets.values()].reduce((n, refs) => n + refs.length, 0), compactions: { ...this.compactions },
+      segments: [...this.buckets.values()].reduce((n, refs) => n + refs.length, 0),
+      liveFacts: [...this.buckets.values()].reduce((n, refs) => n + refs.reduce((f, ref) => f + ref.facts, 0), 0),
+      bytes: [...this.buckets.values()].reduce((n, refs) => n + refs.reduce((b, ref) => b + ref.bytes, 0), 0), compactions: { ...this.compactions },
       flushes: brief ? [] : this.flushes.slice(-120), errors: this.errors,
     };
   }

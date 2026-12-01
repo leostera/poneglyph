@@ -50,9 +50,46 @@ export type Era = Readonly<{ version: number; from: number; count: number; since
 export type GraphDetail = GraphSummary & Readonly<{
   layout: Readonly<{ version: number; eras: readonly Era[]; shards: readonly Readonly<{ depth: number; prefix: number }>[] }> | null;
   growth: Readonly<{ installing: boolean; lastGrewAt: number; callsPerSecond: number | null }>;
-  shardStatus: readonly Readonly<{ shard: number; depth: number; watermark: number; lagMs: number | null; facts: number; segments: number; errors: number }>[];
-  partitionStatus: readonly Readonly<{ partition: number; rows: number; calls: number; layoutVersion: number; closed: number; commits: number }>[];
+  shardStatus: readonly ShardSummary[];
+  partitionStatus: readonly PartitionSummary[];
 }>;
+
+export type Latency = Readonly<{ p50: number; p95: number; p99: number; max: number }>;
+
+/** An index shard: what its live segments hold, as the graph counts its facts, and how its flushes and merges go. */
+export type ShardSummary = Readonly<{
+  shard: number; depth: number; watermark: number; lagMs: number | null; facts: number; segments: number; bytes: number; errors: number;
+  flushes: Readonly<{ count: number; lastAt: number | null; p50Ms: number | null; maxMs: number | null; behind: number }>;
+  compactions: Readonly<{ runs: number; lastMs: number; maxMs: number }>;
+}>;
+
+/** A partition: its log, its writes, and its own service time. Its counts start again when it does, at `startedAt`. */
+export type PartitionSummary = Readonly<{
+  partition: number; calls: number; layoutVersion: number; startedAt: number;
+  /** Rows (each one commit) in its own log, and the last row it has written to the graph's log in R2. */
+  rows: number; archived: number;
+  commits: number; txs: number; replays: number; conflicts: number; colo: string | null; lastWriteAt: number | null; service: Latency | null;
+}>;
+
+// The instance's traffic: requests, errors and latency over time, split by one dimension, and its
+// queries by shape. The instance does not record them yet; the local harness answers with sample
+// data (scripts/sample-traffic.ts), and says so with `sample`.
+export type Range = "15m" | "1h" | "6h" | "24h" | "7d";
+export type Dimension = "graph" | "client" | "operation" | "outcome";
+export type TrafficPoint = Readonly<{ at: number; requests: number; errors: number; p50: number | null; p99: number | null }>;
+export type TrafficGroup = Readonly<{
+  key: string; requests: number; errors: number; facts: number; p50: number | null; p95: number | null; p99: number | null; points: readonly TrafficPoint[];
+}>;
+export type Traffic = Readonly<{
+  sample?: boolean; from: number; to: number; stepMs: number; by: Dimension | null;
+  total: TrafficGroup; groups: readonly TrafficGroup[]; dimensions: Readonly<Record<Dimension, readonly string[]>>;
+}>;
+/** A query shape, its literals as ?, and how its calls went. */
+export type QueryStat = Readonly<{
+  id: string; graph: string; datalog: string; example: string; clients: readonly string[];
+  calls: number; errors: number; meanMs: number; p50: number | null; p99: number | null; totalMs: number; rows: number; tuples: number;
+}>;
+export type QueryStats = Readonly<{ sample?: boolean; from: number; to: number; queries: readonly QueryStat[] }>;
 
 import type { SchemaTerm } from "../../poneglyph/src/domain/vocabulary.ts";
 export type { SchemaTerm, TermKind } from "../../poneglyph/src/domain/vocabulary.ts";

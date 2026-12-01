@@ -216,9 +216,12 @@ describe("the console's hostname, behind Access", () => {
     const graphs = await (await onConsole("/api/graphs")).json() as { id: string; permissions: string[] }[];
     expect(graphs.map((g) => g.id)).toEqual(["secret", "tasks"]);
     expect(graphs[0]!.permissions).toEqual(["read"]);
-    const detail = await (await onConsole("/api/graphs/tasks")).json() as { partitions: number; partitionStatus: unknown[]; layout: { version: number } };
+    const detail = await (await onConsole("/api/graphs/tasks")).json() as { partitions: number; partitionStatus: unknown[]; shardStatus: unknown[]; layout: { version: number } };
     expect(detail.partitions).toBe(2);
     expect(detail.partitionStatus).toHaveLength(2);
+    // Observability's topology: each partition's log and counts, and what each shard holds and how it flushes.
+    for (const p of detail.partitionStatus) expect(p).toMatchObject({ rows: expect.any(Number), archived: expect.any(Number), startedAt: expect.any(Number), txs: expect.any(Number), replays: 0, conflicts: 0 });
+    for (const s of detail.shardStatus) expect(s).toMatchObject({ facts: expect.any(Number), bytes: expect.any(Number), segments: expect.any(Number), flushes: { count: expect.any(Number), behind: 0 }, compactions: { runs: expect.any(Number) } });
     const schema = await (await onConsole("/api/graphs/tasks/schema")).json() as { terms: { id: string; declared: boolean; builtIn: boolean; observed: string[] }[] };
     // Nothing declares these fields: the facts use them, and the schema says nothing of them.
     expect(schema.terms.filter((t) => !t.builtIn).map((t) => [t.id, t.declared, t.observed])).toEqual([["app:blocks", false, ["reference"]], ["app:title", false, ["text"]]]);

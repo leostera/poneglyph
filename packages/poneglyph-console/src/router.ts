@@ -12,11 +12,12 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-export function navigate(href: string, options: { replace?: boolean } = {}): void {
+/** Goes to `href` in place. `keepScroll` stays where the page is, for a change of what it shows, such as a filter. */
+export function navigate(href: string, options: { replace?: boolean; keepScroll?: boolean } = {}): void {
   if (href === location.pathname + location.search) return;
   history[options.replace ? "replaceState" : "pushState"](null, "", href);
   for (const listener of listeners) listener();
-  document.querySelector("main")?.scrollTo({ top: 0 });
+  if (!options.keepScroll) document.querySelector("main")?.scrollTo({ top: 0 });
 }
 
 export function useLocation(): URL {

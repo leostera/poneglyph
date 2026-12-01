@@ -3,7 +3,7 @@ import { GraphIcon, PlayIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, graphUrl, usedFields, usePost, useResource, useSchema, type GraphDetail, type QueryAnswer } from "../api.ts";
 import { compact, duration, since, whole } from "../format.ts";
-import { AsideSection, CopyButton, Crumbs, Divider, Figure, Figures, Page, PageHeader, SearchRow, TabBar, TableCard, WithAside } from "../layout.tsx";
+import { AsideSection, CopyButton, Crumbs, Divider, Figure, Figures, Page, PageHeader, SearchRow, SectionTitle, Stat, TabBar, TableCard, WithAside } from "../layout.tsx";
 import { graphPath, navigate } from "../router.ts";
 import { Code, CodeEditor, Datalog, LoadingRows, Problem, RFD, Value, predicate, variablesOf } from "../ui.tsx";
 import { ConnectDialog, Lag, None } from "./graphs.tsx";
@@ -409,27 +409,5 @@ function Settings({ graph, graphId }: { graph: GraphDetail | undefined; graphId:
         There is nothing to size. A graph adds partitions when its writes stay high or its partitions report overload, and an index shard splits when it falls behind. Partitions are never removed. <Link href={RFD("RFD0011-growing-graphs")}>RFD0011</Link> has the details.
       </p>
     </Page>
-  );
-}
-
-function Stat({ label, value, note }: { label: string; value: ReactNode | undefined; note?: string | undefined }) {
-  return (
-    <div className="flex flex-col gap-1 px-5 py-4">
-      <span className="text-sm text-kumo-subtle">{label}</span>
-      <span className="text-xl font-semibold tabular-nums text-kumo-default">{value ?? <SkeletonLine minWidth={40} maxWidth={60} />}</span>
-      {note && <span className="text-xs text-kumo-subtle">{note}</span>}
-    </div>
-  );
-}
-
-function SectionTitle({ title, note, action }: { title: string; note?: string; action?: ReactNode }) {
-  return (
-    <div className="flex items-end justify-between gap-4">
-      <div>
-        <h2 className="text-base font-semibold text-kumo-default">{title}</h2>
-        {note && <p className="mt-0.5 text-sm text-kumo-subtle">{note}</p>}
-      </div>
-      {action && <span className="text-sm">{action}</span>}
-    </div>
   );
 }

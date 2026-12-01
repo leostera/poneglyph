@@ -5,7 +5,9 @@
 import type { FactValue } from "../domain/fact-value.js";
 import { parseGraphId } from "../domain/graph-id.js";
 import { ANNOTATIONS, below, DEFINITIONS, KINDS, labelFields, SCHEMA, schemaTerms, typeFields, VALUE_TAGS, valueType, type SchemaStatement, type SchemaTerm } from "../domain/vocabulary.js";
+import { latencyOf, type Latency } from "../storage/histogram.js";
 import { epochEndMs } from "../storage/keys.js";
+import type { FlushStat } from "../storage/shard.js";
 import type { StorageEnv } from "../storage/environment.js";
 import { readManifest } from "../storage/manifest.js";
 import { createGraph, GraphError, query, schema, status, type CreatedGraph } from "../storage/operations.js";
@@ -38,8 +40,28 @@ export type GraphDetail = GraphSummary & Readonly<{
     shards: readonly Readonly<{ depth: number; prefix: number }>[];
   }> | null;
   growth: Readonly<{ installing: boolean; lastGrewAt: number; callsPerSecond: number | null }>;
-  shardStatus: readonly Readonly<{ shard: number; depth: number; watermark: number; lagMs: number | null; facts: number; segments: number; errors: number }>[];
-  partitionStatus: readonly Readonly<{ partition: number; rows: number; calls: number; layoutVersion: number; closed: number; commits: number }>[];
+  shardStatus: readonly ShardSummary[];
+  partitionStatus: readonly PartitionSummary[];
+}>;
+
+/** An index shard: what its live segments hold, as the graph counts its facts, and how its flushes and merges go. */
+export type ShardSummary = Readonly<{
+  shard: number; depth: number; watermark: number; lagMs: number | null; facts: number; segments: number; bytes: number; errors: number;
+  /** Its recent flushes, of up to the last 120: how long each took, end to end, and how many fell behind. */
+  flushes: Readonly<{ count: number; lastAt: number | null; p50Ms: number | null; maxMs: number | null; behind: number }>;
+  /** Merges since the shard started. */
+  compactions: Readonly<{ runs: number; lastMs: number; maxMs: number }>;
+}>;
+
+/**
+ * A partition: its log, its writes, and its own service time. A partition keeps its counts in
+ * memory, so they start again when it does, at `startedAt`; it stops after 10 idle minutes.
+ */
+export type PartitionSummary = Readonly<{
+  partition: number; calls: number; layoutVersion: number; startedAt: number;
+  /** Rows (each one commit) in its own log, and the last row it has written to the graph's log in R2. */
+  rows: number; archived: number;
+  commits: number; txs: number; replays: number; conflicts: number; colo: string | null; lastWriteAt: number | null; service: Latency | null;
 }>;
 
 export type EntityFacts = Readonly<{
@@ -105,6 +127,14 @@ async function summaryOf(env: AdminEnv, id: string, granted: readonly GraphPermi
 }
 
 /** One graph's layout, index and partitions, as its root, shards and partitions report them. */
+function flushSummary(flushes: readonly FlushStat[]): ShardSummary["flushes"] {
+  const times = flushes.map((f) => f.totalMs).sort((a, b) => a - b);
+  return {
+    count: flushes.length, lastAt: flushes.at(-1)?.at ?? null, p50Ms: times[Math.floor((times.length - 1) / 2)] ?? null, maxMs: times.at(-1) ?? null,
+    behind: flushes.filter((f) => f.behind).length,
+  };
+}
+
 export async function graphDetail(env: AdminEnv, clientId: string, graphId: string): Promise<GraphDetail> {
   const granted = await permissions(env, clientId, graphId);
   const [summary, s] = await Promise.all([summaryOf(env, graphId, granted), status(env, graphId)]);
@@ -124,9 +154,14 @@ export async function graphDetail(env: AdminEnv, clientId: string, graphId: stri
     layout: root.layout === null ? null : { version: root.layout.version, eras: root.layout.eras, shards: root.layout.shards },
     growth: { installing: root.growth.installing, lastGrewAt: root.growth.lastGrewAt, callsPerSecond: root.growth.callsPerSecond },
     shardStatus: s.shards.map((sh) => ({
-      shard: sh.shard, depth: sh.depth, watermark: sh.watermark, lagMs: behind(sh.watermark), facts: sh.facts, segments: sh.segments, errors: sh.errors.length,
+      shard: sh.shard, depth: sh.depth, watermark: sh.watermark, lagMs: behind(sh.watermark), facts: sh.liveFacts, segments: sh.segments, bytes: sh.bytes, errors: sh.errors.length,
+      flushes: flushSummary(sh.flushes), compactions: { runs: sh.compactions.runs, lastMs: sh.compactions.lastMs, maxMs: sh.compactions.maxMs },
     })),
-    partitionStatus: s.partitions.map((p) => ({ partition: p.partition, rows: p.rows, calls: p.calls, layoutVersion: p.layoutVersion, closed: p.closed, commits: p.commits })),
+    partitionStatus: s.partitions.map((p) => ({
+      partition: p.partition, calls: p.calls, layoutVersion: p.layoutVersion, startedAt: p.startedAt, rows: p.rows, archived: p.archived, commits: p.commits,
+      txs: p.txs, replays: p.replays, conflicts: p.conflicts, colo: p.colo, lastWriteAt: p.lastEpoch === 0 ? null : epochEndMs(p.lastEpoch),
+      service: p.service.buckets.length === 0 ? null : latencyOf(p.service),
+    })),
   };
 }
 

@@ -1,6 +1,6 @@
 import { Button, CommandPalette, DropdownMenu, LinkButton, Sidebar, SkeletonLine, Tooltip, TooltipProvider } from "@cloudflare/kumo";
 import {
-  ArrowSquareOutIcon, CaretUpDownIcon, CopyIcon, CubeIcon, GearIcon, GraphIcon, MagnifyingGlassIcon, QuestionIcon,
+  ArrowSquareOutIcon, CaretUpDownIcon, ChartLineIcon, CopyIcon, CubeIcon, GearIcon, GraphIcon, MagnifyingGlassIcon, QuestionIcon,
   RobotIcon, ShieldCheckIcon, TerminalWindowIcon,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -12,7 +12,7 @@ import { DOCS, Highlighting, isEntityId } from "./ui.tsx";
 // The console's frame, in the style of the Cloudflare dashboard: a sidebar of Poneglyph's own pages
 // and a top bar. It is the instance's own console, so nothing in it poses as part of Cloudflare's.
 
-export type Section = "graphs" | "query" | "grants" | "agents" | "settings";
+export type Section = "graphs" | "query" | "grants" | "agents" | "observability" | "settings";
 
 export function Shell({ section, graph, children }: { section?: Section; graph?: string; children: ReactNode }) {
   const [crumbs, setCrumbs] = useState<HTMLElement | null>(null);
@@ -100,6 +100,7 @@ function Navigation({ section, graph, onSearch }: { section?: Section; graph?: s
         <Sidebar.Group>
           <Sidebar.GroupLabel>Instance</Sidebar.GroupLabel>
           <Sidebar.Menu>
+            <Sidebar.MenuButton icon={ChartLineIcon} href="/observability" active={section === "observability"}>Observability</Sidebar.MenuButton>
             <Sidebar.MenuButton icon={GearIcon} href="/settings" active={section === "settings"}>Settings</Sidebar.MenuButton>
           </Sidebar.Menu>
         </Sidebar.Group>
@@ -170,6 +171,9 @@ function Palette({ open, onOpenChange, graph }: { open: boolean; onOpenChange: (
         { id: "p:query", title: "Query console", href: graph ? graphPath(graph, "query") : "/query", icon: <TerminalWindowIcon size={16} /> },
         { id: "p:grants", title: "Grants", href: "/grants", icon: <ShieldCheckIcon size={16} /> },
         { id: "p:agents", title: "Connect an agent (MCP)", href: "/agents", icon: <RobotIcon size={16} /> },
+        { id: "p:traffic", title: "Traffic", breadcrumbs: ["Observability"], href: "/observability", icon: <ChartLineIcon size={16} /> },
+        { id: "p:queries", title: "Slow queries", breadcrumbs: ["Observability"], href: "/observability/queries", icon: <ChartLineIcon size={16} /> },
+        { id: "p:topology", title: "Partitions and index shards", breadcrumbs: ["Observability"], href: "/observability/topology", icon: <ChartLineIcon size={16} /> },
         { id: "p:settings", title: "Instance settings", href: "/settings", icon: <GearIcon size={16} /> },
       ] },
     ];

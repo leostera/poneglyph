@@ -1,5 +1,5 @@
-import { LinkButton } from "@cloudflare/kumo";
-import { useEffect } from "react";
+import { LinkButton, SkeletonLine } from "@cloudflare/kumo";
+import { lazy, Suspense, useEffect } from "react";
 import { useGraphs } from "./api.ts";
 import { Divider, Page, PageHeader } from "./layout.tsx";
 import { AgentsPage } from "./pages/agents.tsx";
@@ -9,9 +9,13 @@ import { GrantsPage } from "./pages/grants.tsx";
 import { GraphPage, type GraphTab } from "./pages/graph.tsx";
 import { GraphsPage } from "./pages/graphs.tsx";
 import { NewGraphPage } from "./pages/new-graph.tsx";
+import type { ObservabilityTab } from "./pages/observability.tsx";
 import { SettingsPage } from "./pages/settings.tsx";
 import { graphPath, interceptLinks, navigate, useLocation } from "./router.ts";
 import { Shell, type Section } from "./shell.tsx";
+
+// Observability brings its charts, so it loads when it is opened, not with the console.
+const ObservabilityPage = lazy(() => import("./pages/observability.tsx").then((m) => ({ default: m.ObservabilityPage })));
 
 type Route =
   | { page: "graphs" }
@@ -23,6 +27,7 @@ type Route =
   | { page: "grants" }
   | { page: "agents" }
   | { page: "settings" }
+  | { page: "observability"; tab: ObservabilityTab }
   | { page: "missing" };
 
 function route(url: URL): Route {
@@ -38,6 +43,10 @@ function route(url: URL): Route {
     if (["overview", "schema", "entities", "query", "settings"].includes(t)) return { page: "graph", graph, tab: t };
   }
   if (parts.length === 1 && (first === "query" || first === "grants" || first === "agents" || first === "settings")) return { page: first };
+  if (first === "observability" && parts.length <= 2) {
+    const tab = graph ?? "traffic";
+    if (tab === "traffic" || tab === "queries" || tab === "topology") return { page: "observability", tab };
+  }
   return { page: "missing" };
 }
 
@@ -51,7 +60,8 @@ function sectionOf(current: Route): Section | undefined {
     case "query":
     case "grants":
     case "agents":
-    case "settings": return current.page;
+    case "settings":
+    case "observability": return current.page;
     case "missing": return undefined;
   }
 }
@@ -86,6 +96,11 @@ function Content({ current, url }: { current: Route; url: URL }) {
     case "grants": return <GrantsPage />;
     case "agents": return <AgentsPage />;
     case "settings": return <SettingsPage />;
+    case "observability": return (
+      <Suspense fallback={<Page><SkeletonLine className="h-40" /></Page>}>
+        <ObservabilityPage tab={current.tab} url={url} />
+      </Suspense>
+    );
     case "query": return <NoGraphToQuery />;
     case "missing": return (
       <Page>

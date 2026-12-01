@@ -12,7 +12,7 @@
 // writes one.
 import { createReadStream, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { build } from "esbuild";
@@ -20,6 +20,7 @@ import { Log, LogLevel, Miniflare } from "miniflare";
 import { createServer, type Plugin } from "vite";
 import { accessKeys, personClaims } from "../../poneglyph/tests/node/access-keys.ts";
 import { ONE_PIECE_SCHEMA } from "./onepiece-schema.ts";
+import { queryStats, RANGES, traffic, type Dimension, type Filters, type Range } from "./sample-traffic.ts";
 
 const HOSTNAME = "console.localhost";
 const TEAM = "local.cloudflareaccess.com";
@@ -51,7 +52,10 @@ const runtime = new Miniflare({ host: "127.0.0.1", port: 0, resourcePersistenceP
   {
     config: { name: "my-db", manifest: module(await readFile(resolve(state, "build/service.mjs"), "utf8")), compatibilityDate: "2026-10-13", compatibilityFlags: ["nodejs_compat"], env: {
       PARTITIONS: durable("PartitionDO"), SHARDS: durable("IndexShardDO"), ROOTS: durable("GraphRootDO"), INDEX: { type: "r2" },
-      GRAPH_GRANTS: { type: "json", value: { console: { "*": ["read", "write"] }, loader: { "*": ["read", "write"] } } },
+      // The two apps the sample traffic comes from, with grants as an app would have them.
+      GRAPH_GRANTS: { type: "json", value: {
+        console: { "*": ["read", "write"] }, loader: { "*": ["read", "write"] }, "shared-todo": { tasks: ["read", "write"] }, quickstart: { tasks: ["read", "write"] },
+      } },
       LOADER: { type: "worker-loader" },
       CONSOLE: { type: "json", value: { hostname: HOSTNAME, teamDomain: TEAM, aud: AUD, clientId: "console", name: "my-db", bucket: "my-db-index" } },
     }, exports: {
@@ -69,12 +73,17 @@ if (process.argv.includes("--load") || process.argv.includes("--schema")) {
   await write("tasks", tasks(), "task facts, with no schema,");
 }
 
-/** Passes the console's API calls to the instance, as Access passes them on: signed, from the console's own origin. */
+/**
+ * Passes the console's API calls to the instance, as Access passes them on: signed, from the
+ * console's own origin. The instance records no traffic yet, so the Observability pages' traffic
+ * and queries are sample data from here (scripts/sample-traffic.ts).
+ */
 const instance: Plugin = {
   name: "poneglyph-instance",
   configureServer(server) {
     server.middlewares.use((req, res, next) => {
       if (req.url === undefined || !(req.url.startsWith("/api/") || req.url === "/mcp")) return next();
+      if (req.url.startsWith("/api/observability/")) return sample(new URL(req.url, "http://console.localhost"), res);
       void (async () => {
         const headers = new Headers();
         for (const [name, value] of Object.entries(req.headers)) if (typeof value === "string" && name !== "host" && name !== "origin") headers.set(name, value);
@@ -102,6 +111,19 @@ const stop = async (): Promise<void> => {
 };
 process.on("SIGINT", () => void stop());
 process.on("SIGTERM", () => void stop());
+
+function sample(url: URL, res: ServerResponse): void {
+  const param = (name: string): string | undefined => url.searchParams.get(name) || undefined;
+  const range = (param("range") ?? "1h") as Range;
+  const by = param("by") ?? "graph";
+  const filters: Filters = Object.fromEntries((["graph", "client", "operation", "outcome"] as const).flatMap((k) => (param(k) === undefined ? [] : [[k, param(k)!]])));
+  const answer = !(range in RANGES) ? null
+    : url.pathname === "/api/observability/traffic" ? traffic(range, by === "none" ? null : (by as Dimension), filters)
+      : url.pathname === "/api/observability/queries" ? queryStats(range, filters) : null;
+  res.statusCode = answer === null ? 404 : 200;
+  res.setHeader("content-type", "application/json");
+  res.end(JSON.stringify(answer ?? { error: "no such sample" }));
+}
 
 function read(req: IncomingMessage): Promise<Buffer> {
   return new Promise((resolveBody, reject) => {

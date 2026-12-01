@@ -1,4 +1,4 @@
-import { Badge, Breadcrumbs, Button, InputGroup, LayerCard, Tabs, Toolbar, Tooltip, cn } from "@cloudflare/kumo";
+import { Badge, Breadcrumbs, Button, InputGroup, LayerCard, SkeletonLine, Tabs, Toolbar, Tooltip, cn } from "@cloudflare/kumo";
 import { ArrowsClockwiseIcon, CheckIcon, CopyIcon, InfoIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -286,6 +286,30 @@ export function TabBar({ tabs, value, action }: { tabs: readonly TabLink[]; valu
         }))}
       />
       {action && <div className="shrink-0">{action}</div>}
+    </div>
+  );
+}
+
+/** One figure of a summary strip: what it counts, its value, and a note under it. */
+export function Stat({ label, value, note }: { label: string; value: ReactNode | undefined; note?: string | undefined }) {
+  return (
+    <div className="flex flex-col gap-1 px-5 py-4">
+      <span className="text-sm text-kumo-subtle">{label}</span>
+      <span className="text-xl font-semibold tabular-nums text-kumo-default">{value ?? <SkeletonLine minWidth={40} maxWidth={60} />}</span>
+      {note && <span className="text-xs text-kumo-subtle">{note}</span>}
+    </div>
+  );
+}
+
+/** A section's title, a note on what it shows, and an action on the right. */
+export function SectionTitle({ title, note, action }: { title: string; note?: string; action?: ReactNode }) {
+  return (
+    <div className="flex items-end justify-between gap-4">
+      <div>
+        <h2 className="text-base font-semibold text-kumo-default">{title}</h2>
+        {note && <p className="mt-0.5 text-sm text-kumo-subtle">{note}</p>}
+      </div>
+      {action && <span className="text-sm">{action}</span>}
     </div>
   );
 }
