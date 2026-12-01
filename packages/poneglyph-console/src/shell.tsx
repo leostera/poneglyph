@@ -1,6 +1,6 @@
-import { Button, CommandPalette, DropdownMenu, LinkButton, Sidebar, SkeletonLine, Tooltip, TooltipProvider } from "@cloudflare/kumo";
+import { Button, CommandPalette, LinkButton, Sidebar, SkeletonLine, Tooltip, TooltipProvider } from "@cloudflare/kumo";
 import {
-  ArrowSquareOutIcon, CaretUpDownIcon, ChartLineIcon, CopyIcon, CubeIcon, GearIcon, GraphIcon, MagnifyingGlassIcon, QuestionIcon,
+  ChartLineIcon, CubeIcon, GearIcon, GraphIcon, MagnifyingGlassIcon, QuestionIcon,
   RobotIcon, ShieldCheckIcon, TerminalWindowIcon,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -56,14 +56,14 @@ function Navigation({ section, graph, onSearch }: { section?: Section; graph?: s
   return (
     <Sidebar className="[--sidebar-active-bg:var(--color-kumo-recessed)] [--sidebar-bg:var(--color-kumo-canvas)]">
       <Sidebar.Header>
-        <div className="flex w-full items-center gap-1">
-          <a href="/graphs" aria-label="Poneglyph" className="flex shrink-0 items-center px-0.5">
-            <img src="/poneglyph.svg" alt="" className="size-8 scale-[1.75]" />
-          </a>
-          <div className="min-w-0 grow group-data-[state=collapsed]/sidebar:hidden">
-            <InstanceMenu />
-          </div>
-        </div>
+        <a href="/graphs" className="flex w-full min-w-0 items-center gap-1">
+          <span className="flex shrink-0 items-center px-0.5">
+            <img src="/poneglyph.svg" alt="Poneglyph" className="size-8 scale-[1.75]" />
+          </span>
+          <span className="min-w-0 grow px-2.5 py-1.5 group-data-[state=collapsed]/sidebar:hidden">
+            <InstanceName />
+          </span>
+        </a>
       </Sidebar.Header>
       <Sidebar.Content>
         <div className="shrink-0 px-0.5 pt-px pb-1">
@@ -112,33 +112,14 @@ function Navigation({ section, graph, onSearch }: { section?: Section; graph?: s
   );
 }
 
-/** Which instance this console belongs to, and what to do with it. */
-function InstanceMenu() {
+/** The one instance this console belongs to: a console never switches instances. */
+function InstanceName() {
   const { data: instance } = useInstance();
   return (
-    <DropdownMenu>
-      <DropdownMenu.Trigger
-        render={
-          <button type="button" aria-label="Instance menu" className="flex w-full min-w-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-kumo-tint">
-            <span className="flex min-w-0 grow flex-col overflow-hidden">
-              <span className="truncate text-xs leading-tight text-kumo-subtle">Poneglyph {instance?.version}</span>
-              {instance ? <span className="truncate text-sm leading-snug font-medium text-kumo-default">{instance.name}</span> : <SkeletonLine minWidth={50} maxWidth={70} />}
-            </span>
-            <CaretUpDownIcon size={14} className="shrink-0 text-kumo-subtle" />
-          </button>
-        }
-      />
-      <DropdownMenu.Content align="start">
-        <DropdownMenu.Item icon={GearIcon} onClick={() => navigate("/settings")}>Instance settings</DropdownMenu.Item>
-        <DropdownMenu.Item icon={CopyIcon} onClick={() => void navigator.clipboard.writeText(`PONEGLYPH: bindings.worker({ worker: "${instance?.name ?? "my-db"}", props: { clientId: "my-app" } })`)}>
-          Copy the binding for an app
-        </DropdownMenu.Item>
-        <DropdownMenu.Separator />
-        <DropdownMenu.Item icon={ArrowSquareOutIcon} onClick={() => window.open(`https://dash.cloudflare.com/?to=/:account/workers/services/view/${instance?.name ?? ""}/production`, "_blank", "noopener")}>
-          Open its Worker in the Cloudflare dashboard
-        </DropdownMenu.Item>
-      </DropdownMenu.Content>
-    </DropdownMenu>
+    <span className="flex min-w-0 flex-col overflow-hidden">
+      <span className="truncate text-xs leading-tight text-kumo-subtle">Poneglyph {instance?.version}</span>
+      {instance ? <span className="truncate text-sm leading-snug font-medium text-kumo-default">{instance.name}</span> : <SkeletonLine minWidth={50} maxWidth={70} />}
+    </span>
   );
 }
 

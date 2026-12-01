@@ -1,4 +1,5 @@
 import { LayerCard } from "@cloudflare/kumo";
+import { ArrowSquareOutIcon } from "@phosphor-icons/react";
 import { useInstance } from "../api.ts";
 import { Divider, Figure, Figures, Page, PageHeader } from "../layout.tsx";
 import { DOCS, Problem } from "../ui.tsx";
@@ -18,7 +19,14 @@ export function SettingsPage() {
       <div className="grid max-w-[860px] gap-5">
         <LayerCard className="px-5 py-3">
           <Figures title="Deployment">
-            <Figure label="Worker">{mono(instance?.name)}</Figure>
+            <Figure label="Worker">
+              {instance ? (
+                <a href={`https://dash.cloudflare.com/?to=/:account/workers/services/view/${instance.name}/production`} target="_blank" rel="noopener" className="inline-flex items-center gap-1 font-mono text-sm font-normal hover:underline">
+                  {instance.name}
+                  <ArrowSquareOutIcon size={14} className="text-kumo-subtle" aria-label="Opens in the Cloudflare dashboard" />
+                </a>
+              ) : mono(undefined)}
+            </Figure>
             <Figure label="Poneglyph">{instance?.version ?? "…"}</Figure>
             <Figure label="Index bucket" hint="Never rename it: the index lives here.">{mono(instance?.bucket)}</Figure>
             <Figure label="Location hint" hint="Where new Durable Objects are placed.">{instance ? instance.locationHint ?? "none" : "…"}</Figure>
