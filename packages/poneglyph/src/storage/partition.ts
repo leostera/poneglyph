@@ -202,12 +202,14 @@ export class PartitionDO extends DurableObject<StorageEnv> {
     this.closed = closed;
   }
 
-  /** Index shards keep themselves scheduled; partitions only have the root start them, at most once a minute each. */
-  private ensureIndexer(graph: string): Promise<unknown> {
+  /** Index shards keep themselves scheduled; partitions ask the root to start them and learn its published watermark. */
+  private ensureIndexer(graph: string): Promise<void> {
     const now = Date.now();
     if (now - this.lastIndexerStart < START_INDEXER_EVERY_MS) return Promise.resolve();
     this.lastIndexerStart = now;
-    return rootStub(this.env, graph).ensureIndexing({ graph }).catch((error: unknown) => {
+    return rootStub(this.env, graph).ensureIndexing({ graph }).then((answer) => {
+      if (answer && typeof answer.watermark === "number") this.indexed = Math.max(this.indexed, answer.watermark);
+    }).catch((error: unknown) => {
       this.lastIndexerStart = 0;
       console.error(JSON.stringify({ event: "partition.indexing_start_failed", partition: this.partition, error: String(error) }));
     });
@@ -228,10 +230,15 @@ export class PartitionDO extends DurableObject<StorageEnv> {
     return n;
   }
 
-  private scheduleCheck(): void {
+  private async scheduleCheck(): Promise<void> {
     if (this.checkScheduled) return;
     this.checkScheduled = true;
-    this.ctx.storage.setAlarm(Date.now() + settings(this.env).indexCheckMs).catch(() => (this.checkScheduled = false));
+    try {
+      await this.ctx.storage.setAlarm(Date.now() + settings(this.env).indexCheckMs);
+    } catch (error) {
+      this.checkScheduled = false;
+      throw error;
+    }
   }
 
   /** The index check: starts the shards if the index has not reached every row held, trims, and stays set while rows are held. */
@@ -248,7 +255,7 @@ export class PartitionDO extends DurableObject<StorageEnv> {
       // The rows stay until a later trim archives them; the check must stay set to try again.
       console.error(JSON.stringify({ event: "partition.trim_failed", partition: this.partition, error: String(error) }));
     }
-    if (this.rows.length > 0) this.scheduleCheck();
+    if (this.rows.length > 0) await this.scheduleCheck();
   }
 
   private setState(name: string, value: number): void {
@@ -260,7 +267,7 @@ export class PartitionDO extends DurableObject<StorageEnv> {
     this.rememberGraph(input.graph);
     this.learn(input.layout);
     void this.ensureIndexer(input.graph);
-    this.scheduleCheck();
+    void this.scheduleCheck().catch(() => undefined);
     if (!this.coloAsked) {
       this.coloAsked = true;
       void fetch("https://cloudflare.com/cdn-cgi/trace").then((r) => r.text()).then((t) => (this.colo = /^colo=(\w+)$/m.exec(t)?.[1] ?? null)).catch(() => undefined);
@@ -511,6 +518,7 @@ export class PartitionDO extends DurableObject<StorageEnv> {
 
   async watermark(input: Readonly<{ watermark: number }>): Promise<void> {
     this.indexed = Math.max(this.indexed, input.watermark);
+    if (this.rows.length > 0) void this.scheduleCheck().catch(() => undefined);
     const now = Date.now();
     if (now - this.lastTrim >= TRIM_EVERY_MS) {
       this.lastTrim = now;

@@ -37,6 +37,9 @@ partition-commit.spock       fixed                            0
 partition-commit.spock       partial_group_commit             12
 token-claim-growth.spock     fixed                            0
 token-claim-growth.spock     stale_era_at_skips_claim         12
+partition-trim-alarm.spock   fixed                            0
+partition-trim-alarm.spock   unawaited_set_alarm              13
+partition-trim-alarm.spock   forgets_indexed_on_restart       13
 MODELS
 rm -f "$out"
 exit $failed

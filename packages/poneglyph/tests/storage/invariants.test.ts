@@ -6,7 +6,7 @@
 //   5. PartitionDO.flush commits multi-row batches atomically in SQLite and memory.
 //   6. Segment AVE lookup stays sorted and finds text values containing NUL (\u0000).
 
-import { env, runInDurableObject } from "cloudflare:test";
+import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { parseFactDrafts } from "../../src/domain/fact.js";
 import { stringValue } from "../../src/datalog/value.js";
@@ -244,5 +244,42 @@ describe("storage invariants", () => {
     expect(lookup("a\u0000f")).toHaveLength(1);
     expect(lookup("a\u0001b")).toHaveLength(1);
     expect(lookup("a")).toHaveLength(1);
+  });
+
+  it("rejects PartitionDO.alarm when rescheduling its own check alarm is refused", async () => {
+    const graph = await freshGraph(1, 1);
+    await transact(testEnv, graph, { facts: [fact("app:task:1", "open")] });
+    const stub = partitionStub(testEnv, graph, 0);
+    await runInDurableObject(stub, async (p: PartitionDO, state) => {
+      const origSetAlarm = state.storage.setAlarm.bind(state.storage);
+      let refused = 0;
+      state.storage.setAlarm = (() => {
+        refused++;
+        return Promise.reject(new Error("setAlarm refused (test)"));
+      }) as typeof state.storage.setAlarm;
+      try {
+        await expect(p.alarm(), "PartitionDO.alarm resolved despite refused setAlarm").rejects.toThrow("setAlarm refused");
+        expect(refused).toBe(1);
+      } finally {
+        state.storage.setAlarm = origSetAlarm;
+      }
+    });
+  });
+
+  it("archives and trims an indexed row after a partition restarts even when the root already notified it", async () => {
+    const graph = await freshGraph(1, 1);
+    const first = await transact(testEnv, graph, { facts: [fact("app:task:1", "open")] });
+    await waitForWatermark(graph, epochOf(first.key.ts));
+    const stub = partitionStub(testEnv, graph, 0);
+    // Evict PartitionDO: in-memory `indexed` resets to 0 while root has already published & notified.
+    await evictDurableObject(stub);
+    await runInDurableObject(stub, async (p: PartitionDO) => {
+      const part = p as unknown as { rows: { createdAt: number }[]; sql: SqlStorage };
+      // Age the row past the token window so trim is eligible once `indexed` is known.
+      part.rows[0]!.createdAt -= 10 * 60_000;
+      part.sql.exec("UPDATE log SET created_at = created_at - 600000");
+      await p.alarm();
+      expect((await p.stats()).rows, "evicted partition never learned root's watermark and left expired row untrimmed").toBe(0);
+    });
   });
 });

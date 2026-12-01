@@ -1,0 +1,155 @@
+// PartitionDO alarm liveness and archival/trimming across restarts and refused setAlarm
+// (packages/poneglyph/src/storage/partition.ts, PartitionDO.alarm, watermark, scheduleCheck;
+// root.ts, GraphRootDO.ensureIndexing, notifyPartitions).
+//
+// A partition stores a row in epoch 1. The index shard indexes epoch 1 and the root publishes
+// watermark 1, notifying the partition (`indexed = 1`, root `notified = 1`). Before the token
+// window expires, the partition may be evicted/restarted (losing in-memory `indexed`), or a
+// setAlarm call inside alarm() may be refused by storage. Once the token window expires, the
+// partition must eventually archive and trim the row (rows == 0).
+//
+// Two bugs break this liveness property:
+//   1. `AWAIT_ALARM_SET = false` (old code): alarm() calls fire-and-forget scheduleCheck() instead
+//      of awaiting setAlarm(). If storage refuses setAlarm(), alarm() still resolves as succeeded,
+//      workerd never retries it, and no future alarm ever fires to trim the row.
+//   2. `ENSURE_RETURNS_WATERMARK = false` (old code): `indexed` is memory-only. If the partition
+//      restarts before the token window passes while root already has `notified == published`,
+//      ensureIndexing() returns nothing, root.notifyPartitions() skips notifying, `indexed` stays 0
+//      forever, and the row is never trimmed.
+
+const AWAIT_ALARM_SET: Bool;
+const ENSURE_RETURNS_WATERMARK: Bool;
+const FAULTS: Int;
+
+struct State {
+    // Whether the partition still holds its epoch-1 row in SQLite.
+    has_row: Bool,
+    // Whether the token window for the row has passed.
+    window_passed: Bool,
+    // Root published watermark (1 once indexed) and whether root already notified partitions.
+    root_published: Int,
+    root_notified: Int,
+    // Partition in-memory `indexed` watermark.
+    part_indexed: Int,
+    // Whether the partition currently has a scheduled alarm in workerd.
+    alarm_set: Bool,
+    faults: Int,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            has_row: true,
+            window_passed: false,
+            root_published: 1,
+            root_notified: 1,
+            part_indexed: 1,
+            alarm_set: true,
+            faults: 0,
+        }
+    }
+
+    // Token window expires.
+    action expire_window(self) -> State {
+        require !self.window_passed;
+        Self { ..self, window_passed: true }
+    }
+
+    // Partition is evicted/restarted: loses in-memory `part_indexed`, keeps SQLite row and alarm.
+    action restart(self) -> State {
+        require self.has_row && self.faults < FAULTS;
+        Self { ..self, part_indexed: 0, faults: self.faults + 1 }
+    }
+
+    // Partition alarm runs and succeeds (including setAlarm if rows remain).
+    action alarm_ok(self) -> State {
+        require self.alarm_set;
+        if !self.has_row {
+            Self { ..self, alarm_set: false }
+        } else {
+            let next_indexed = if ENSURE_RETURNS_WATERMARK && 1 > self.part_indexed && self.root_published > self.part_indexed {
+                self.root_published
+            } else {
+                self.part_indexed
+            };
+            let trimmed = self.window_passed && next_indexed >= 1;
+            Self {
+                ..self,
+                part_indexed: next_indexed,
+                has_row: !trimmed,
+                alarm_set: !trimmed,
+            }
+        }
+    }
+
+    // Partition alarm runs while rows remain, and setAlarm() at the end is refused by storage.
+    // With AWAIT_ALARM_SET = true, alarm() throws so workerd keeps the alarm scheduled for retry.
+    // With AWAIT_ALARM_SET = false (old code), alarm() still resolves so workerd clears the alarm!
+    action alarm_refused_set_alarm(self) -> State {
+        require self.alarm_set && self.has_row && !self.window_passed && self.faults < FAULTS;
+        let next_indexed = if ENSURE_RETURNS_WATERMARK && 1 > self.part_indexed && self.root_published > self.part_indexed {
+            self.root_published
+        } else {
+            self.part_indexed
+        };
+        Self {
+            ..self,
+            part_indexed: next_indexed,
+            alarm_set: AWAIT_ALARM_SET,
+            faults: self.faults + 1,
+        }
+    }
+
+    // Terminal stutter once trimmed (or stuck with no alarm).
+    action done(self) -> State {
+        require !self.has_row || !self.alarm_set;
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.expire_window(),
+            self.restart(),
+            self.alarm_ok(),
+            self.alarm_refused_set_alarm(),
+            self.done(),
+        }
+    }
+
+    // Every indexed row whose token window has passed is eventually archived and trimmed.
+    fn eventually_trimmed() -> Temporal {
+        leads_to(|s: State| s.has_row && s.window_passed, |s: State| !s.has_row)
+    }
+}
+
+model fixed {
+    const AWAIT_ALARM_SET = true;
+    const ENSURE_RETURNS_WATERMARK = true;
+    const FAULTS = 2;
+    init = State::init;
+    next = State::next;
+    properties = [State::eventually_trimmed];
+    fairness = [weakly_fair(State::expire_window), weakly_fair(State::alarm_ok)];
+}
+
+// Bug 1: alarm() does not await setAlarm(), so a refused setAlarm() drops the alarm permanently.
+model unawaited_set_alarm {
+    const AWAIT_ALARM_SET = false;
+    const ENSURE_RETURNS_WATERMARK = true;
+    const FAULTS = 1;
+    init = State::init;
+    next = State::next;
+    properties = [State::eventually_trimmed];
+    fairness = [weakly_fair(State::expire_window), weakly_fair(State::alarm_ok)];
+}
+
+// Bug 2: evicted partition loses in-memory `indexed`, and ensureIndexing() returns no watermark.
+model forgets_indexed_on_restart {
+    const AWAIT_ALARM_SET = true;
+    const ENSURE_RETURNS_WATERMARK = false;
+    const FAULTS = 1;
+    init = State::init;
+    next = State::next;
+    properties = [State::eventually_trimmed];
+    fairness = [weakly_fair(State::expire_window), weakly_fair(State::alarm_ok)];
+}

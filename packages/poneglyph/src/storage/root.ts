@@ -268,13 +268,15 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
     if (this.overloads.length >= GROW_ON_OVERLOADS) this.considerGrowth(null);
   }
 
-  /** Starts the index shards, at most every few seconds: partitions ask while they hold rows the index has not reached. */
-  async ensureIndexing(input: Readonly<{ graph: string }>): Promise<void> {
+  /** Starts the index shards, at most every few seconds, and answers the published watermark so restarted partitions can trim. */
+  async ensureIndexing(input: Readonly<{ graph: string }>): Promise<Readonly<{ watermark: number }>> {
     this.remember(input.graph);
     const now = Date.now();
-    if (this.current === null || now - this.lastStartAt < START_SHARDS_EVERY_MS) return;
-    this.lastStartAt = now;
-    await this.startShards(this.current);
+    if (this.current !== null && now - this.lastStartAt >= START_SHARDS_EVERY_MS) {
+      this.lastStartAt = now;
+      await this.startShards(this.current);
+    }
+    return { watermark: this.published };
   }
 
   private async startShards(layout: Layout): Promise<void> {
