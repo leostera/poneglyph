@@ -23,7 +23,7 @@ export const API_TYPES = `declare const poneglyph: {
   graph(id: string): {
     /**
      * A Datalog query: atoms field(Entity, Value) joined by shared variables, as in
-     * 'app:name'(Task, Name), 'app:status'(Task, "open"). Quote fields in single quotes;
+     * app:name(Task, Name), app:status(Task, "open"). A field with a / or # goes in single quotes;
      * strings are JSON strings; numbers are integers (42) or decimals (4.2); variables start
      * with a capital letter. Strings match text, references and dates alike. Comparisons: =, <,
      * <=, >, >=, startsWith, endsWith, contains; = and the rest compare integers and decimals

@@ -104,15 +104,15 @@ type Fingerprint = Readonly<{ graph: string; client: string; datalog: string; ex
 
 // Queries as an instance would record them: literals replaced by ?, with one example to run.
 const FINGERPRINTS: readonly Fingerprint[] = [
-  { graph: "tasks", client: "shared-todo", datalog: "'todo:task-list'(Task, List), 'schema:name'(Task, Title)", example: "'todo:task-list'(Task, List), 'schema:name'(Task, Title)", share: 0.72, rows: 38, tuples: 76, p50: 19, p99: 98 },
-  { graph: "tasks", client: "shared-todo", datalog: "'todo:task-list'(?, List)", example: "'todo:task-list'(\"todo:task:rotate-key\", List)", share: 0.28, rows: 1, tuples: 1, p50: 9, p99: 41 },
-  { graph: "tasks", client: "quickstart", datalog: "'app:service:blocked-by'(Service, Task), 'app:task:status'(Task, ?)", example: "'app:service:blocked-by'(Service, Task), 'app:task:status'(Task, \"open\")", share: 1, rows: 3, tuples: 9, p50: 22, p99: 121 },
-  { graph: "tasks", client: "console", datalog: "'todo:task:estimate_hours'(T, H), H > ?", example: "'todo:task:estimate_hours'(T, H), H > 1", share: 1, rows: 3, tuples: 4, p50: 15, p99: 80 },
-  { graph: "onepiece", client: "console", datalog: "'onepiece:member_of'(C, ?), 'onepiece:name'(C, Name)", example: "'onepiece:member_of'(C, \"onepiece:crew:7802a7e4-aeb6-58c5-8999-f08deccc5902\"), 'onepiece:name'(C, Name)", share: 0.34, rows: 13, tuples: 26, p50: 44, p99: 270 },
-  { graph: "onepiece", client: "console", datalog: "'onepiece:alias'(X, A), startsWith(A, ?)", example: "'onepiece:alias'(X, A), startsWith(A, \"Straw\")", share: 0.22, rows: 21, tuples: 7_045, p50: 160, p99: 640 },
+  { graph: "tasks", client: "shared-todo", datalog: "todo:task-list(Task, List), schema:name(Task, Title)", example: "todo:task-list(Task, List), schema:name(Task, Title)", share: 0.72, rows: 38, tuples: 76, p50: 19, p99: 98 },
+  { graph: "tasks", client: "shared-todo", datalog: "todo:task-list(?, List)", example: "todo:task-list(\"todo:task:rotate-key\", List)", share: 0.28, rows: 1, tuples: 1, p50: 9, p99: 41 },
+  { graph: "tasks", client: "quickstart", datalog: "app:service:blocked-by(Service, Task), app:task:status(Task, ?)", example: "app:service:blocked-by(Service, Task), app:task:status(Task, \"open\")", share: 1, rows: 3, tuples: 9, p50: 22, p99: 121 },
+  { graph: "tasks", client: "console", datalog: "todo:task:estimate_hours(T, H), H > ?", example: "todo:task:estimate_hours(T, H), H > 1", share: 1, rows: 3, tuples: 4, p50: 15, p99: 80 },
+  { graph: "onepiece", client: "console", datalog: "onepiece:member_of(C, ?), onepiece:name(C, Name)", example: "onepiece:member_of(C, \"onepiece:crew:7802a7e4-aeb6-58c5-8999-f08deccc5902\"), onepiece:name(C, Name)", share: 0.34, rows: 13, tuples: 26, p50: 44, p99: 270 },
+  { graph: "onepiece", client: "console", datalog: "onepiece:alias(X, A), startsWith(A, ?)", example: "onepiece:alias(X, A), startsWith(A, \"Straw\")", share: 0.22, rows: 21, tuples: 7_045, p50: 160, p99: 640 },
   { graph: "onepiece", client: "console", datalog: "wiki:page:category(P, ?), wiki:page:title(P, T)", example: "wiki:page:category(P, \"Category:Companies\"), wiki:page:title(P, T)", share: 0.18, rows: 64, tuples: 128, p50: 61, p99: 310 },
-  { graph: "onepiece", client: "console", datalog: "'onepiece:kind'(E, ?)", example: "'onepiece:kind'(E, \"onepiece:kind:crew\")", share: 0.14, rows: 140, tuples: 140, p50: 38, p99: 190 },
-  { graph: "onepiece", client: "console", datalog: "'onepiece:name'(?, Name)", example: "'onepiece:name'(\"onepiece:character:ae495d65-994c-5c26-b920-79cca4f267a2\", Name)", share: 0.12, rows: 1, tuples: 1, p50: 21, p99: 95 },
+  { graph: "onepiece", client: "console", datalog: "onepiece:kind(E, ?)", example: "onepiece:kind(E, \"onepiece:kind:crew\")", share: 0.14, rows: 140, tuples: 140, p50: 38, p99: 190 },
+  { graph: "onepiece", client: "console", datalog: "onepiece:name(?, Name)", example: "onepiece:name(\"onepiece:character:ae495d65-994c-5c26-b920-79cca4f267a2\", Name)", share: 0.12, rows: 1, tuples: 1, p50: 21, p99: 95 },
 ];
 
 export function queryStats(range: Range, filters: Filters, now = Date.now()): QueryStats {

@@ -56,6 +56,15 @@ describe("bounded positive Datalog subset", () => {
     expect(query.constraints[0]?.name).toBe("contains");
   });
 
+  it("reads a field bare or in single quotes as the same relation, and needs the quotes for other characters", () => {
+    const bare = unwrap(parseDatalogQuery("todo:task-list(Task, List), app:task.estimate_hours(Task, Hours)"));
+    const quoted = unwrap(parseDatalogQuery("'todo:task-list'(Task, List), 'app:task.estimate_hours'(Task, Hours)"));
+    expect(bare.facts.map((fact) => fact.predicate)).toEqual(["todo:task-list", "app:task.estimate_hours"]);
+    expect(bare.facts).toEqual(quoted.facts);
+    expect(parseDatalogQuery("https://schema.org/name(Thing, Name)").ok).toBe(false);
+    expect(unwrap(parseDatalogQuery("'https://schema.org/name'(Thing, Name)")).facts[0]?.predicate).toBe("https://schema.org/name");
+  });
+
   it("executes a multi-hop One Piece crew/name query and pushes bound entity keys down", async () => {
     const source = new InMemoryFactSource(onePieceFacts);
     const query = unwrap(parseDatalogQuery(

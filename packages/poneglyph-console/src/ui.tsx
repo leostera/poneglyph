@@ -119,7 +119,8 @@ export function Datalog({ source, className }: { source: string; className?: str
 
 /** The variables of a query, in the order they first appear: an answer's columns. */
 export function variablesOf(query: string): string[] {
-  const outsideStrings = query.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, " ");
+  // Strings, quoted fields and anything called, so a field such as wiki:page:Category is not read as a variable.
+  const outsideStrings = query.replace(/"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z][A-Za-z0-9:_?+.-]*(?=\s*\()/g, " ");
   return [...new Set(outsideStrings.match(/\b[A-Z][A-Za-z0-9_]*\b/g) ?? [])];
 }
 
@@ -128,8 +129,12 @@ export function isEntityId(value: string): boolean {
   return value.length <= 512 && /^[a-z][a-z0-9+.-]*:[^\s]+$/i.test(value) && !/^https?:/i.test(value);
 }
 
-/** A field as a Datalog predicate, or null for one a query cannot name. */
-export const predicate = (field: string): string | null => (field.includes("'") ? null : `'${field}'`);
+/**
+ * A field as a query names it: as it is when the parser reads it bare (a letter, then letters,
+ * digits and : _ ? + . -; datalog/parser.ts), in single quotes otherwise, such as a field with a /,
+ * or null for one with a quote. A bare one starts in lower case, so it never reads as a variable.
+ */
+export const predicate = (field: string): string | null => (/^[a-z][A-Za-z0-9:_?+.-]*$/.test(field) ? field : field.includes("'") ? null : `'${field}'`);
 
 /** An entity, linking to its page, by its id. */
 export function EntityLink({ graph, id, children }: { graph: string; id: string; children?: ReactNode }) {

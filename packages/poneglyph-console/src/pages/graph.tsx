@@ -348,9 +348,9 @@ function Query({ graphId, url }: { graphId: string; url: URL }) {
   return (
     <Page>
       <LayerCard className="p-0">
-        <CodeEditor ref={editor} label="Datalog query" value={text} onChange={setText} onRun={execute} placeholder="'app:title'(Task, Title)" colour={(source) => <Datalog source={source} />} />
+        <CodeEditor ref={editor} label="Datalog query" value={text} onChange={setText} onRun={execute} placeholder="app:title(Task, Title)" colour={(source) => <Datalog source={source} />} />
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-kumo-line px-3 py-2">
-          <span className="text-sm text-kumo-subtle">Fields are predicates, in single quotes; capitalised words are variables; strings are in double quotes; numbers are 42 or 4.2.</span>
+          <span className="text-sm text-kumo-subtle">Fields are predicates, in single quotes only if they have a character such as / or #; capitalised words are variables; strings are in double quotes; numbers are 42 or 4.2.</span>
           <div className="flex items-center gap-2">
             <Select aria-label="Consistency" value={consistency} onValueChange={(v) => setConsistency(v as "own-writes" | "snapshot")} items={{ "own-writes": "Own writes", snapshot: "Snapshot" }} />
             <Button variant="primary" icon={PlayIcon} onClick={execute} loading={run?.running ?? false} title="Run (⌘↵)">Run <span className="text-xs opacity-75">⌘↵</span></Button>
