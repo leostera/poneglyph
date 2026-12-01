@@ -82,7 +82,7 @@ function Navigation({ section, graph, onSearch }: { section?: Section; graph?: s
         <Sidebar.Group>
           <Sidebar.Menu>
             <Sidebar.MenuButton icon={GraphIcon} href="/graphs" active={section === "graphs"}>Graphs</Sidebar.MenuButton>
-            <Sidebar.MenuButton icon={TerminalWindowIcon} href={graph ? graphPath(graph, "query") : "/query"} active={section === "query"}>
+            <Sidebar.MenuButton icon={TerminalWindowIcon} href="/query" active={section === "query"}>
               Query
             </Sidebar.MenuButton>
           </Sidebar.Menu>
@@ -149,7 +149,7 @@ function Palette({ open, onOpenChange, graph }: { open: boolean; onOpenChange: (
       { id: "pages", label: "Pages", items: [
         { id: "p:graphs", title: "Graphs", href: "/graphs", icon: <GraphIcon size={16} /> },
         { id: "p:new", title: "Create a graph", href: "/graphs/new", icon: <GraphIcon size={16} /> },
-        { id: "p:query", title: "Query console", href: graph ? graphPath(graph, "query") : "/query", icon: <TerminalWindowIcon size={16} /> },
+        { id: "p:query", title: "Query playground", href: "/query", icon: <TerminalWindowIcon size={16} /> },
         { id: "p:grants", title: "Grants", href: "/grants", icon: <ShieldCheckIcon size={16} /> },
         { id: "p:agents", title: "Connect an agent (MCP)", href: "/agents", icon: <RobotIcon size={16} /> },
         { id: "p:traffic", title: "Traffic", breadcrumbs: ["Observability"], href: "/observability", icon: <ChartLineIcon size={16} /> },
