@@ -3,6 +3,7 @@
 // holds the whole vocabulary for describing schemas; it is Poneglyph's own, and each term's comment
 // names the RDFS or OWL term it means. A schema describes the graph and never refuses a write.
 
+import type { FactValue } from "./fact-value.js";
 import type { ObservedField, ObservedValueTag } from "./schema-observation.js";
 
 /** The schema:* vocabulary: the classes of schema terms, and the fields that describe them. */
@@ -46,7 +47,7 @@ export const SCHEMA = {
   symmetric: "schema:field:symmetric",
 } as const;
 
-export const VALUE_TAGS: readonly ObservedValueTag[] = ["text", "number", "boolean", "date", "date_time", "bytes", "reference", "list", "map", "null"];
+export const VALUE_TAGS: readonly ObservedValueTag[] = ["text", "number", "decimal", "boolean", "date", "date_time", "bytes", "reference", "list", "map", "null"];
 
 /** The value type of one kind of fact value, such as `schema:value:date`. */
 export const valueType = (tag: ObservedValueTag): string => `schema:value:${tag}`;
@@ -81,8 +82,12 @@ export type SchemaTerm = Readonly<{
   observed: readonly ObservedValueTag[];
 }>;
 
-/** One schema fact as a query reads it: about `entity`, in `field`, with its value as text. */
-export type SchemaStatement = Readonly<{ entity: string; field: string; value: string }>;
+/**
+ * One schema fact: about `entity`, in `field`, with its value. Ids, such as a domain's class, are
+ * references, or text holding one, as queries match them; flags are the boolean true; labels and
+ * docs are text. A statement whose value is of another type says nothing.
+ */
+export type SchemaStatement = Readonly<{ entity: string; field: string; value: FactValue }>;
 
 /** The schema fields read on terms the graph types as classes, fields or value types. */
 export const ANNOTATIONS = [SCHEMA.label, SCHEMA.doc, SCHEMA.deprecated] as const;
@@ -92,6 +97,8 @@ export const DEFINITIONS = [
   SCHEMA.functional, SCHEMA.inverseFunctional, SCHEMA.transitive, SCHEMA.symmetric,
 ] as const;
 export const KINDS: Readonly<Record<string, TermKind>> = { [SCHEMA.class]: "class", [SCHEMA.field]: "field", [SCHEMA.value]: "value" };
+/** The definitions whose values are ids. */
+const DEFINES: ReadonlySet<string> = new Set([SCHEMA.subclassOf, SCHEMA.domain, SCHEMA.range, SCHEMA.subfieldOf, SCHEMA.inverseOf]);
 
 type Draft = {
   -readonly [K in keyof SchemaTerm]: SchemaTerm[K] extends readonly (infer T)[] ? T[] : SchemaTerm[K];
@@ -129,10 +136,11 @@ const BUILT_IN: readonly BuiltIn[] = [
   { id: SCHEMA.symmetric, kind: "field", label: "Symmetric", rdf: "owl:SymmetricProperty", doc: "True when A to B means B to A, as for an ally.", domain: [SCHEMA.field], range: [valueType("boolean")], functional: true },
 
   { id: valueType("text"), kind: "value", label: "Text", rdf: "xsd:string", doc: "Unicode text. Queries compare it character by character.", example: `{ "type": "text", "value": "Monkey D. Luffy" }` },
-  { id: valueType("number"), kind: "value", label: "Number", rdf: "xsd:long", doc: "A signed 64-bit integer, written as a decimal string so no digit is lost. Queries compare it as a number.", example: `{ "type": "number", "value": "3000000000" }` },
-  { id: valueType("boolean"), kind: "value", label: "Boolean", rdf: "xsd:boolean", doc: "True or false. Queries see it as the text true or false.", example: `{ "type": "boolean", "value": true }` },
-  { id: valueType("date"), kind: "value", label: "Date", rdf: "xsd:date", doc: "A calendar date, YYYY-MM-DD. Queries see its text, which sorts in date order.", example: `{ "type": "date", "value": "1997-07-22" }` },
-  { id: valueType("date_time"), kind: "value", label: "Date and time", rdf: "xsd:dateTime", doc: "An instant, in RFC 3339 with its offset. Queries see its text.", example: `{ "type": "date_time", "value": "1997-07-22T09:00:00+09:00" }` },
+  { id: valueType("number"), kind: "value", label: "Number", rdf: "xsd:integer", doc: "An integer of any size, written as its digits so none is lost. Queries compare it as a number; code gets a bigint.", example: `{ "type": "number", "value": "3000000000" }` },
+  { id: valueType("decimal"), kind: "value", label: "Decimal", rdf: "xsd:decimal", doc: "A decimal of any precision, written out: 1.50 is kept as 1.5. Queries compare it as a number, with integers too; code gets its digits as a string.", example: `{ "type": "decimal", "value": "1.5" }` },
+  { id: valueType("boolean"), kind: "value", label: "Boolean", rdf: "xsd:boolean", doc: "True or false. Queries match it as the text true or false; code gets a boolean.", example: `{ "type": "boolean", "value": true }` },
+  { id: valueType("date"), kind: "value", label: "Date", rdf: "xsd:date", doc: "A calendar date, YYYY-MM-DD. Queries see its text, which sorts in date order; code gets a Date at its midnight in UTC.", example: `{ "type": "date", "value": "1997-07-22" }` },
+  { id: valueType("date_time"), kind: "value", label: "Date and time", rdf: "xsd:dateTime", doc: "An instant, kept in UTC to the millisecond, whose text sorts in time order. Write it as a Date or in RFC 3339 with any offset; code gets a Date.", example: `{ "type": "date_time", "value": "1997-07-22T00:00:00.000Z" }` },
   { id: valueType("bytes"), kind: "value", label: "Bytes", rdf: "xsd:base64Binary", doc: "Raw bytes, each from 0 to 255. Queries see them as JSON.", example: `{ "type": "bytes", "value": [80, 79, 78, 69] }` },
   { id: valueType("reference"), kind: "value", label: "Reference", rdf: "rdfs:Resource", doc: "The id of an entity. A field whose range is a class holds references to its instances; this value type allows any entity.", example: `{ "type": "reference", "value": "onepiece:kind:character" }` },
   { id: valueType("list"), kind: "value", label: "List", rdf: "rdf:List", doc: "Values in order. A query matches each of them.", example: `{ "type": "list", "value": [{ "type": "text", "value": "Straw Hat" }] }` },
@@ -170,24 +178,30 @@ export function schemaTerms(statements: readonly SchemaStatement[], observed: re
   };
   for (const s of [...statements].sort(byStatement)) {
     if (isBuiltIn(s.entity)) continue;
+    const id = s.value.type === "reference" || s.value.type === "text" ? s.value.value : null;
+    const text = s.value.type === "text" ? s.value.value : null;
+    const yes = s.value.type === "boolean" && s.value.value;
+    const usable = s.field === SCHEMA.label || s.field === SCHEMA.doc ? text !== null
+      : s.field === SCHEMA.type || DEFINES.has(s.field) ? id !== null
+      : s.value.type === "boolean";
+    if (!usable) continue;
     const term = at(s.entity);
     term.declared = true;
-    const yes = s.value === "true";
     switch (s.field) {
-      case SCHEMA.type: term.stated ??= KINDS[s.value] ?? null; break;
-      case SCHEMA.label: term.label ??= s.value; break;
-      case SCHEMA.doc: term.doc ??= s.value; break;
+      case SCHEMA.type: term.stated ??= KINDS[id!] ?? null; break;
+      case SCHEMA.label: term.label ??= text; break;
+      case SCHEMA.doc: term.doc ??= text; break;
       case SCHEMA.deprecated: term.deprecated ||= yes; break;
-      case SCHEMA.subclassOf: term.inferred ??= "class"; add(term.subclassOf, s.value); infer(s.value, "class"); break;
-      case SCHEMA.domain: term.inferred ??= "field"; add(term.domain, s.value); infer(s.value, "class"); break;
-      case SCHEMA.range: term.inferred ??= "field"; add(term.range, s.value); infer(s.value, VALUE_TYPES.has(s.value) ? "value" : "class"); break;
-      case SCHEMA.subfieldOf: term.inferred ??= "field"; add(term.subfieldOf, s.value); infer(s.value, "field"); break;
+      case SCHEMA.subclassOf: term.inferred ??= "class"; add(term.subclassOf, id!); infer(id!, "class"); break;
+      case SCHEMA.domain: term.inferred ??= "field"; add(term.domain, id!); infer(id!, "class"); break;
+      case SCHEMA.range: term.inferred ??= "field"; add(term.range, id!); infer(id!, VALUE_TYPES.has(id!) ? "value" : "class"); break;
+      case SCHEMA.subfieldOf: term.inferred ??= "field"; add(term.subfieldOf, id!); infer(id!, "field"); break;
       case SCHEMA.inverseOf: {
         term.inferred ??= "field";
-        add(term.inverseOf, s.value);
+        add(term.inverseOf, id!);
         // owl:inverseOf is symmetric: each field is the other's inverse.
-        if (!isBuiltIn(s.value)) add(at(s.value).inverseOf, s.entity);
-        infer(s.value, "field");
+        if (!isBuiltIn(id!)) add(at(id!).inverseOf, s.entity);
+        infer(id!, "field");
         break;
       }
       case SCHEMA.functional: term.inferred ??= "field"; term.functional ||= yes; break;
@@ -213,7 +227,7 @@ function byTerm(a: SchemaTerm, b: SchemaTerm): number {
 }
 
 function byStatement(a: SchemaStatement, b: SchemaStatement): number {
-  return cmp(a.entity, b.entity) || cmp(a.field, b.field) || cmp(a.value, b.value);
+  return cmp(a.entity, b.entity) || cmp(a.field, b.field) || cmp(JSON.stringify(a.value), JSON.stringify(b.value));
 }
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);

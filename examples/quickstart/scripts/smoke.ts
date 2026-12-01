@@ -13,11 +13,8 @@ export type SmokeReport = Readonly<{ app: string; txId: string; replayed: boolea
 type Release = { txId: string; replayed: boolean; readToken: string; watermark: number; rows: unknown[] };
 type Blocked = { watermark: number; rows: unknown[] };
 
-const EXPECTED = [{
-  Service: { type: "string", value: "app:service:auth-api" },
-  Task: { type: "string", value: "app:task:rotate-key" },
-  Owner: { type: "string", value: "app:person:ari" },
-}];
+// A row holds each value as JavaScript does: these references are their ids.
+const EXPECTED = [{ Service: "app:service:auth-api", Task: "app:task:rotate-key", Owner: "app:person:ari" }];
 
 export async function smoke(options: SmokeOptions): Promise<SmokeReport> {
   const call = async <T>(path: string, method = "GET"): Promise<T> => {

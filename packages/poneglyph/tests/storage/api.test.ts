@@ -1,5 +1,6 @@
 // The prototype end to end in workerd: real partitions, the indexer's alarm, and R2.
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { textOf } from "../support/values.js";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { GraphError, query, status, transact, type TransactReceipt } from "../../src/storage/operations.js";
@@ -25,7 +26,7 @@ async function write(graph: string, facts: unknown[], extra: Record<string, unkn
 
 async function statusOf(graph: string, entity: string, extra: Record<string, unknown> = {}) {
   const answer = await query(testEnv, graph, { query: `'test:status'("${entity}", V)`, ...extra });
-  return { values: answer.rows.map((r) => r["V"]?.value).sort(), answer };
+  return { values: answer.rows.map((r) => textOf(r["V"])).sort(), answer };
 }
 
 async function waitForWatermark(graph: string, epoch: number, timeoutMs = 15_000) {

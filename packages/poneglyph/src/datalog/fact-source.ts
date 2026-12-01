@@ -1,5 +1,5 @@
 import type { Uri } from "../domain/identifiers.js";
-import type { DatalogValue } from "./value.js";
+import type { BoundValue, DatalogValue } from "./value.js";
 
 export type FactLookup = Readonly<{
   field: Uri;
@@ -7,9 +7,10 @@ export type FactLookup = Readonly<{
   value?: DatalogValue;
 }>;
 
+/** One active fact, or one item of a list fact: its entity, as a reference, and its value, typed. */
 export type FactTuple = Readonly<{
-  entity: DatalogValue;
-  value: DatalogValue;
+  entity: BoundValue;
+  value: BoundValue;
 }>;
 
 export type FactValueSetLookup = Readonly<{

@@ -26,7 +26,7 @@ export type GraphSchemaObservation = Readonly<{
 export const MAX_SCHEMA_FIELDS = 10_000;
 
 const VALUE_TAGS: ReadonlySet<string> = new Set([
-  "null", "text", "number", "boolean", "bytes", "reference", "date", "date_time", "list", "map",
+  "null", "text", "number", "decimal", "boolean", "bytes", "reference", "date", "date_time", "list", "map",
 ]);
 
 export function parseGraphSchemaObservation(input: unknown): ParseResult<GraphSchemaObservation> {

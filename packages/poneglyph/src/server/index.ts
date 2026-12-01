@@ -11,6 +11,7 @@ import {
   createDatabase, PoneglyphInputError, PoneglyphNetworkError, PoneglyphProtocolError, PoneglyphRequestError,
   type FactInput, type GraphClient, type QueryOptions, type QueryResult, type TransactionOptions, type TransactionReceipt,
 } from "../client.js";
+import { toValue, type FactValue, type Value } from "../domain/fact-value.js";
 import type { GraphId } from "../domain/graph-id.js";
 import type { GraphSchemaObservation } from "../domain/schema-observation.js";
 import type { StorageEnv } from "../storage/environment.js";
@@ -201,11 +202,12 @@ export class CodemodeApi extends WorkerEntrypoint<ServiceEnv> {
   }
   query(graphId: unknown, datalog: unknown, options?: unknown) {
     const { consistency, limit } = (typeof options === "object" && options !== null ? options : {}) as { consistency?: unknown; limit?: unknown };
-    return forAgents(() => {
+    return forAgents(async () => {
       if (typeof graphId !== "string" || typeof datalog !== "string") throw new GraphError(400, "query(datalog) takes a Datalog string");
       if (consistency !== undefined && consistency !== "own-writes" && consistency !== "snapshot") throw new GraphError(400, "consistency is own-writes or snapshot");
       if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 10_000)) throw new GraphError(400, "limit is a whole number from 1 to 10,000");
-      return runQuery(this.env, this.#client(), graphId, datalog, { ...(consistency === undefined ? {} : { consistency }), ...(limit === undefined ? {} : { limit }) });
+      const answer = await runQuery(this.env, this.#client(), graphId, datalog, { ...(consistency === undefined ? {} : { consistency }), ...(limit === undefined ? {} : { limit }) });
+      return { ...answer, rows: answer.rows.map(values) };
     });
   }
   schema(graphId: unknown) {
@@ -215,12 +217,17 @@ export class CodemodeApi extends WorkerEntrypoint<ServiceEnv> {
     return forAgents(() => graphDetail(this.env, this.#client(), String(graphId)));
   }
   entity(graphId: unknown, entity: unknown) {
-    return forAgents(() => {
+    return forAgents(async () => {
       if (typeof entity !== "string") throw new GraphError(400, "entity(id) takes an entity id");
-      return describeEntity(this.env, this.#client(), String(graphId), entity);
+      const described = await describeEntity(this.env, this.#client(), String(graphId), entity);
+      return { ...described, facts: described.facts.map((fact) => ({ field: fact.field, value: toValue(fact.value) })) };
     });
   }
 }
+
+/** A row as agents' code reads it: each value as JavaScript holds it. */
+const values = (row: Readonly<Record<string, FactValue>>): Record<string, Value> =>
+  Object.fromEntries(Object.entries(row).map(([variable, value]) => [variable, toValue(value)]));
 
 /** Errors an agent's code can read: what was refused and why, and nothing of storage's internals. */
 async function forAgents<T>(run: () => Promise<T>): Promise<T> {

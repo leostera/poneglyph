@@ -1,6 +1,6 @@
 import { Badge, Breadcrumbs, LayerCard, Link, SkeletonLine, Table } from "@cloudflare/kumo";
 import { GraphIcon } from "@phosphor-icons/react";
-import { graphUrl, useResource, useSchema, type EntityFacts, type Value as DatalogValue } from "../api.ts";
+import { graphUrl, idOf, textOf, useResource, useSchema, type EntityFacts, type Value as FactValue } from "../api.ts";
 import { typeFields } from "../../../poneglyph/src/domain/vocabulary.ts";
 import { whole } from "../format.ts";
 import { AsideSection, CopyButton, Crumbs, Figure, Figures, Page, WithAside } from "../layout.tsx";
@@ -16,13 +16,13 @@ export function EntityPage({ graphId, entityId }: { graphId: string; entityId: s
   const names = entity.data?.names ?? {};
   const byField = group(facts);
   const named = nameField(byField.map(([field]) => field));
-  const name = named === undefined ? undefined : byField.find(([field]) => field === named)?.[1][0]?.value;
+  const name = named === undefined ? undefined : textOf(byField.find(([field]) => field === named)?.[1][0]?.value);
   const schema = useSchema(graphId);
   const index = indexOf(schema.data?.terms ?? []);
   // Its classes, by the graph's type fields; without any, a field that reads as a kind.
   const types = new Set(typeFields(schema.data?.terms ?? []));
-  const declared = facts.filter((f) => types.has(f.field)).map((f) => f.value.value);
-  const guessed = byField.find(([field]) => /(^|[:/._-])(kind|type)$/i.test(field))?.[1][0]?.value.value;
+  const declared = facts.filter((f) => types.has(f.field)).flatMap((f) => idOf(f.value) ?? []);
+  const guessed = idOf(byField.find(([field]) => /(^|[:/._-])(kind|type)$/i.test(field))?.[1][0]?.value);
   const classes = declared.length > 0 ? [...new Set(declared)] : guessed === undefined ? [] : [guessed];
   const firstField = byField[0]?.[0];
   const ask = firstField && predicate(firstField) ? `${predicate(firstField)}(${JSON.stringify(entityId)}, Value)` : undefined;
@@ -37,7 +37,7 @@ export function EntityPage({ graphId, entityId }: { graphId: string; entityId: s
           <Breadcrumbs.Separator />
           <Breadcrumbs.Link href={graphPath(graphId, "entities")}>Entities</Breadcrumbs.Link>
           <Breadcrumbs.Separator />
-          <Breadcrumbs.Current>{name?.value ?? entityId}</Breadcrumbs.Current>
+          <Breadcrumbs.Current>{name ?? entityId}</Breadcrumbs.Current>
         </Breadcrumbs>
         <CopyButton text={entityId} label="Copy entity id" />
       </Crumbs>
@@ -62,7 +62,7 @@ export function EntityPage({ graphId, entityId }: { graphId: string; entityId: s
           <header className="grid min-w-0 gap-2">
             <div className="flex flex-wrap items-center gap-2">
               {entity.data === undefined && !entity.error ? <SkeletonLine minWidth={30} maxWidth={45} /> : (
-                <h1 className="text-[20px] leading-7 font-semibold text-kumo-default">{name?.value ?? entityId}</h1>
+                <h1 className="text-[20px] leading-7 font-semibold text-kumo-default">{name ?? entityId}</h1>
               )}
               {classes.map((c) => (
                 <a key={c} href={termPath(graphId, c)} title={c} className="no-underline"><Badge variant="secondary">{index.get(c)?.label ?? c.replace(/^.*[:/]/, "")}</Badge></a>
@@ -150,12 +150,12 @@ function FieldName({ graph, field, index }: { graph: string; field: string; inde
   );
 }
 
-type FieldFacts = readonly Readonly<{ field: string; value: DatalogValue }>[];
+type FieldFacts = readonly Readonly<{ field: string; value: FactValue }>[];
 
 /** Facts by field: names and kinds first, then the rest in order. */
-function group(facts: FieldFacts): [string, Readonly<{ field: string; value: DatalogValue }>[]][] {
+function group(facts: FieldFacts): [string, Readonly<{ field: string; value: FactValue }>[]][] {
   const rank = (field: string): number => (/(^|[:/._-])(name|title)$/i.test(field) ? 0 : /(^|[:/._-])(kind|type)$/i.test(field) ? 1 : 2);
-  const map = new Map<string, Readonly<{ field: string; value: DatalogValue }>[]>();
+  const map = new Map<string, Readonly<{ field: string; value: FactValue }>[]>();
   for (const f of facts) map.set(f.field, [...(map.get(f.field) ?? []), f]);
   return [...map].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
 }

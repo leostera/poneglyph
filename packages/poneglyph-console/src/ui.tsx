@@ -2,7 +2,7 @@ import { Banner, Button, InputArea, Link, SkeletonLine, Table, cn } from "@cloud
 import { CodeHighlighted, ShikiProvider, useShikiHighlighter } from "@cloudflare/kumo/code";
 import { ArrowClockwiseIcon, CaretDownIcon, CaretUpDownIcon, CaretUpIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import type { ReactNode, Ref } from "react";
-import type { Value as DatalogValue } from "./api.ts";
+import type { Value as FactValue } from "./api.ts";
 import { graphPath } from "./router.ts";
 
 export const DOCS = "https://github.com/leostera/poneglyph/tree/main/packages/poneglyph#readme";
@@ -140,14 +140,33 @@ export function EntityLink({ graph, id, children }: { graph: string; id: string;
   );
 }
 
-export function Value({ graph, value, names }: { graph: string; value: DatalogValue; names?: Readonly<Record<string, string>> }) {
-  if (value.type === "integer") return <span className="tabular-nums">{value.value}</span>;
-  if (isEntityId(value.value)) return <EntityLink graph={graph} id={value.value}>{names?.[value.value]}</EntityLink>;
-  return <span className="break-words">{value.value}</span>;
+const BYTES_SHOWN = 16;
+const hex = (bytes: readonly number[]): string =>
+  `0x${bytes.slice(0, BYTES_SHOWN).map((b) => b.toString(16).padStart(2, "0")).join("")}${bytes.length > BYTES_SHOWN ? "…" : ""}`;
+
+/** A value as its type reads: a reference links to its entity, numbers line up, the rest as written. */
+export function Value({ graph, value, names }: { graph: string; value: FactValue; names?: Readonly<Record<string, string>> }): ReactNode {
+  switch (value.type) {
+    case "reference": return <EntityLink graph={graph} id={value.value}>{names?.[value.value]}</EntityLink>;
+    case "number": case "decimal": return <span className="tabular-nums">{value.value}</span>;
+    case "date": case "date_time": return <time className="tabular-nums" dateTime={value.value}>{value.value}</time>;
+    case "boolean": return <span className="font-mono text-sm">{String(value.value)}</span>;
+    case "null": return <span className="font-mono text-sm text-kumo-subtle">null</span>;
+    case "bytes": return <span className="font-mono text-sm" title={`${value.value.length} bytes`}>{hex(value.value)}</span>;
+    case "list": return (
+      <span>[{value.value.map((item, i) => <span key={i}>{i > 0 && ", "}<Value graph={graph} value={item} {...(names === undefined ? {} : { names })} /></span>)}]</span>
+    );
+    case "map": return (
+      <span>{"{"}{Object.entries(value.value).map(([key, item], i) => (
+        <span key={key}>{i > 0 && ", "}<span className="text-kumo-subtle">{key}:</span> <Value graph={graph} value={item} {...(names === undefined ? {} : { names })} /></span>
+      ))}{"}"}</span>
+    );
+    case "text": return <span className="break-words">{value.value}</span>;
+  }
 }
 
 export const TAG_BADGE = {
-  text: "neutral", number: "blue", reference: "purple", boolean: "teal", date: "orange", date_time: "orange", bytes: "neutral", list: "green", map: "green", null: "neutral",
+  text: "neutral", number: "blue", decimal: "blue", reference: "purple", boolean: "teal", date: "orange", date_time: "orange", bytes: "neutral", list: "green", map: "green", null: "neutral",
 } as const;
 
 /** What went wrong, from the instance, with a way to try again. */

@@ -292,7 +292,8 @@ export class LoadDriverDO extends DurableObject<BenchEnv> {
         return;
       }
       r.record(Date.now() - readStarted);
-      if (!read.value.rows.some((row) => row.V?.value === first.value.value)) s.rywMisses++;
+      // The writes are text, and a row holds the fact's value as stored.
+      if (!read.value.rows.some((row) => row.V?.type === "text" && first.value.type === "text" && row.V.value === first.value.value)) s.rywMisses++;
     };
 
     const query = async (dueAt: number, s: SecondStats, q: Histogram, measured: boolean): Promise<void> => {

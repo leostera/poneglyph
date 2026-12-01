@@ -6,7 +6,7 @@
 // of them and keeps each tuple whose last write in key order asserts it.
 
 import type { FactLookup, FactSource, FactTuple } from "../datalog/fact-source.js";
-import { factValueToDatalogValues, sameDatalogValue, stringValue } from "../datalog/value.js";
+import { boundValue, factValueToDatalogValues, matchedItem, referenceValue, sameDatalogValue } from "../datalog/value.js";
 import { MAX_QUERY_TUPLES } from "./constants.js";
 import { BUCKETS, bucketOf, compareFacts, lastWrites, tupleKey, type IndexedFact } from "./facts.js";
 import { epochOf, lastTsOf } from "./keys.js";
@@ -97,7 +97,7 @@ export class SegmentFactSource implements FactSource {
   private *fromEav(writes: readonly IndexedFact[], lookup: FactLookup): Iterable<FactTuple> {
     for (const f of lastWrites(writes)) {
       if (f.retraction) continue;
-      const entity = stringValue(f.entity);
+      const entity = referenceValue(f.entity);
       for (const value of factValueToDatalogValues(f.value)) {
         if (lookup.value === undefined || sameDatalogValue(value, lookup.value)) yield { entity, value };
       }
@@ -112,8 +112,9 @@ export class SegmentFactSource implements FactSource {
     }
     for (const e of last.values()) {
       if (e.fact.retraction) continue;
-      const entity = stringValue(e.fact.entity);
-      for (let i = 0; i < e.count; i++) yield { entity, value: e.dv };
+      const entity = referenceValue(e.fact.entity);
+      const value = boundValue(matchedItem(e.fact.value, e.dv));
+      for (let i = 0; i < e.count; i++) yield { entity, value };
     }
   }
 }

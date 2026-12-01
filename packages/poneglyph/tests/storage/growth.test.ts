@@ -3,6 +3,7 @@
 // knows a newer layout moves a write on, and an index shard splits in two. Each test names the
 // rule of specs/growing-partitions.ts it exercises in the code.
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { textOf } from "../support/values.js";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { partitionStub, rootStub, shardStub, type StorageEnv } from "../../src/storage/environment.js";
@@ -169,7 +170,7 @@ describe("splitting an index shard", () => {
     expect(s.shards.reduce((n, sh) => n + sh.facts, 0)).toBe(32);
     for (const field of fields) {
       const answer = await query(testEnv, graph, { query: `'${field}'(E, V)` });
-      expect(answer.rows.map((r) => r["V"]?.value).sort()).toEqual(["a", "b"]);
+      expect(answer.rows.map((r) => textOf(r["V"])).sort()).toEqual(["a", "b"]);
     }
   });
 });

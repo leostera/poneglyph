@@ -260,10 +260,31 @@ describe("bounded positive Datalog subset", () => {
     const rows = await collect(evaluateDatalog(query, source));
     expect(rows).toHaveLength(1);
     expect(stringValue(rows[0]!, "Person")).toBe("wiki:person:luffy");
-    expect(rows[0]?.get("Age")).toEqual({ type: "integer", value: "19" });
+    expect(rows[0]?.get("Age")).toEqual({ type: "integer", value: "19", fact: { type: "number", value: "19" } });
+    expect(rows[0]?.get("Parent")?.fact).toEqual({ type: "reference", value: "wiki:person:dragon" });
 
     const repeated = unwrap(parseDatalogQuery('wiki:person:parent(Person, Person)'));
     expect(await collect(evaluateDatalog(repeated, source))).toHaveLength(0);
+  });
+
+  it("compares integers of any size and decimals as numbers, and matches each by its own kind", async () => {
+    const big = "1" + "0".repeat(40);
+    const source = new InMemoryFactSource([
+      fact("shop:item:a", "shop:item:price", { type: "decimal", value: "2" }),
+      fact("shop:item:b", "shop:item:price", { type: "decimal", value: "10.5" }),
+      fact("shop:item:c", "shop:item:price", { type: "number", value: "2" }),
+      fact("shop:item:d", "shop:item:price", { type: "number", value: big }),
+    ]);
+    const items = async (datalog: string) =>
+      (await collect(evaluateDatalog(unwrap(parseDatalogQuery(datalog)), source))).map((row) => stringValue(row, "Item")).sort();
+    // A literal matches values of its own kind: 2.0 is the decimal two, and 2 the integer.
+    expect(await items("shop:item:price(Item, 2.0)")).toEqual(["shop:item:a"]);
+    expect(await items("shop:item:price(Item, 2)")).toEqual(["shop:item:c"]);
+    // Comparisons, = among them, take integers and decimals by value.
+    expect(await items("shop:item:price(Item, P), P = 2")).toEqual(["shop:item:a", "shop:item:c"]);
+    expect(await items("shop:item:price(Item, P), P > 2.25")).toEqual(["shop:item:b", "shop:item:d"]);
+    expect(await items(`shop:item:price(Item, P), P >= ${big}`)).toEqual(["shop:item:d"]);
+    expect(await items("shop:item:price(Item, P), P < 1.05e1")).toEqual(["shop:item:a", "shop:item:c"]);
   });
 
   it("rejects unsafe, unsupported, and unbounded query forms during parsing", () => {

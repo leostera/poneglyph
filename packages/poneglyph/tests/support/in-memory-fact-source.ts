@@ -1,6 +1,6 @@
 import type { FactDraft } from "../../src/domain/fact.js";
 import type { Uri } from "../../src/domain/identifiers.js";
-import { factValueToDatalogValues, sameDatalogValue, stringValue } from "../../src/datalog/value.js";
+import { factValueToDatalogValues, referenceValue, sameDatalogValue, type DatalogValue } from "../../src/datalog/value.js";
 import type { FactLookup, FactSource, FactTuple } from "../../src/datalog/fact-source.js";
 
 export class InMemoryFactSource implements FactSource {
@@ -10,13 +10,19 @@ export class InMemoryFactSource implements FactSource {
   constructor(facts: readonly FactDraft[]) {
     const tuples = facts.flatMap((fact) => factValueToDatalogValues(fact.value).map((value) => ({
       field: fact.field,
-      tuple: Object.freeze({ entity: stringValue(fact.entity), value }),
+      tuple: Object.freeze({ entity: referenceValue(fact.entity), value }),
     })));
     this.tuples = Object.freeze(tuples);
   }
 
   async *scan(lookup: FactLookup, signal?: AbortSignal): AsyncGenerator<FactTuple> {
-    this.lookups.push(Object.freeze({ ...lookup }));
+    // What the lookup matches by: a bound variable's value also carries its fact value.
+    const match = (v: DatalogValue | undefined) => (v === undefined ? {} : { type: v.type, value: v.value });
+    this.lookups.push(Object.freeze({
+      field: lookup.field,
+      ...(lookup.entity === undefined ? {} : { entity: match(lookup.entity) as DatalogValue }),
+      ...(lookup.value === undefined ? {} : { value: match(lookup.value) as DatalogValue }),
+    }));
     for (const row of this.tuples) {
       if (signal?.aborted) {
         throw signal.reason instanceof Error ? signal.reason : new DOMException("Scan aborted", "AbortError");

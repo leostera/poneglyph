@@ -5,7 +5,7 @@ import { api, graphUrl, usedFields, usePost, useResource, useSchema, type GraphD
 import { compact, duration, since, whole } from "../format.ts";
 import { AsideSection, CopyButton, Crumbs, Divider, Figure, Figures, Page, PageHeader, SearchRow, TabBar, TableCard, WithAside } from "../layout.tsx";
 import { graphPath, navigate } from "../router.ts";
-import { Code, CodeEditor, Datalog, EntityLink, LoadingRows, Problem, RFD, Value, predicate, variablesOf } from "../ui.tsx";
+import { Code, CodeEditor, Datalog, LoadingRows, Problem, RFD, Value, predicate, variablesOf } from "../ui.tsx";
 import { ConnectDialog, Lag, None } from "./graphs.tsx";
 import { SchemaTab } from "./schema.tsx";
 
@@ -290,7 +290,7 @@ function Entities({ graphId, url }: { graphId: string; url: URL }) {
               {(answer.data === undefined || answer.loading) && !answer.error && answer.data === undefined && <LoadingRows columns={2} rows={8} />}
               {answer.data?.rows.map((row, i) => (
                 <Table.Row key={i}>
-                  <Table.Cell className="max-w-[420px] truncate"><EntityLink graph={graphId} id={row["Entity"]!.value} /></Table.Cell>
+                  <Table.Cell className="max-w-[420px] truncate"><Value graph={graphId} value={row["Entity"]!} /></Table.Cell>
                   <Table.Cell className="max-w-[520px] truncate"><Value graph={graphId} value={row["Value"]!} /></Table.Cell>
                 </Table.Row>
               ))}
@@ -350,7 +350,7 @@ function Query({ graphId, url }: { graphId: string; url: URL }) {
       <LayerCard className="p-0">
         <CodeEditor ref={editor} label="Datalog query" value={text} onChange={setText} onRun={execute} placeholder="'app:title'(Task, Title)" colour={(source) => <Datalog source={source} />} />
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-kumo-line px-3 py-2">
-          <span className="text-sm text-kumo-subtle">Fields are predicates, in single quotes; capitalised words are variables; strings are in double quotes.</span>
+          <span className="text-sm text-kumo-subtle">Fields are predicates, in single quotes; capitalised words are variables; strings are in double quotes; numbers are 42 or 4.2.</span>
           <div className="flex items-center gap-2">
             <Select aria-label="Consistency" value={consistency} onValueChange={(v) => setConsistency(v as "own-writes" | "snapshot")} items={{ "own-writes": "Own writes", snapshot: "Snapshot" }} />
             <Button variant="primary" icon={PlayIcon} onClick={execute} loading={run?.running ?? false} title="Run (⌘↵)">Run <span className="text-xs opacity-75">⌘↵</span></Button>

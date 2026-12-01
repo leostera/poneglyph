@@ -2,9 +2,9 @@
 // schema, queries and entities. Every call acts as one client id, and the grants decide what it
 // sees, as they do for apps. Only making a graph writes, and it needs the write grant.
 
-import type { DatalogValue } from "../datalog/value.js";
+import type { FactValue } from "../domain/fact-value.js";
 import { parseGraphId } from "../domain/graph-id.js";
-import { ANNOTATIONS, below, DEFINITIONS, KINDS, labelFields, SCHEMA, schemaTerms, typeFields, type SchemaStatement, type SchemaTerm } from "../domain/vocabulary.js";
+import { ANNOTATIONS, below, DEFINITIONS, KINDS, labelFields, SCHEMA, schemaTerms, typeFields, VALUE_TAGS, valueType, type SchemaStatement, type SchemaTerm } from "../domain/vocabulary.js";
 import { epochEndMs } from "../storage/keys.js";
 import type { StorageEnv } from "../storage/environment.js";
 import { readManifest } from "../storage/manifest.js";
@@ -45,7 +45,7 @@ export type GraphDetail = GraphSummary & Readonly<{
 export type EntityFacts = Readonly<{
   id: string;
   watermark: number;
-  facts: readonly Readonly<{ field: string; value: DatalogValue }>[];
+  facts: readonly Readonly<{ field: string; value: FactValue }>[];
   referencedBy: readonly Readonly<{ field: string; entity: string }>[];
   /** Some field held more than MAX_PER_FIELD facts, and only the first are here. */
   truncated: boolean;
@@ -166,8 +166,11 @@ const SAMPLE = 25;
 async function readSchema(env: AdminEnv, graphId: string): Promise<GraphSchema> {
   const rows = async (datalog: string) => (await query(env, graphId, { query: datalog }, { limit: MAX_TERMS })).rows;
   const typed = (kind: string) => `'${SCHEMA.type}'(T, ${JSON.stringify(kind)})`;
-  const read = async (datalog: string, field: string, value?: string): Promise<SchemaStatement[]> =>
-    (await rows(datalog)).map((row) => ({ entity: row["T"]!.value, field, value: value ?? row["V"]!.value }));
+  const read = async (datalog: string, field: string, kind?: string): Promise<SchemaStatement[]> =>
+    (await rows(datalog)).flatMap((row) => {
+      const entity = idOf(row["T"]);
+      return entity === null ? [] : [{ entity, field, value: kind === undefined ? row["V"]! : { type: "reference", value: kind } }];
+    });
   // Labels and docs are read on typed terms only: instances may carry labels too, by the million.
   const kinds = Object.keys(KINDS);
   const [observed, statements] = await Promise.all([
@@ -181,16 +184,19 @@ async function readSchema(env: AdminEnv, graphId: string): Promise<GraphSchema> 
   return { watermark: observed.watermark, terms: schemaTerms(statements.flat(), observed.fields) };
 }
 
-/** How a field's facts fit its domain or its range, by the classes their entities name in type fields. */
+/**
+ * How a field's facts fit its domain or its range: their entities' classes, by the type fields; and
+ * their values' classes, for a range of classes, or their value types, for a range of value types.
+ */
 export type Fit = Readonly<{
   /** Facts checked: the first MAX_CHECKED of the field's. */
   checked: number;
   truncated: boolean;
   fits: number;
-  /** Facts whose entity names no class. */
+  /** Facts whose end names no class: an entity, or a value referencing one, when classes would decide. */
   untyped: number;
-  /** Facts outside the domain or range, by the class their entity names instead. */
-  outside: readonly Readonly<{ class: string; facts: number; sample: readonly string[] }>[];
+  /** Facts outside the domain or range, by the class their end names instead, or by their value's type. */
+  outside: readonly Readonly<{ class: string; facts: number; sample: readonly Readonly<{ entity: string; value: FactValue }>[] }>[];
 }>;
 
 export type TermUsage = Readonly<{
@@ -201,14 +207,14 @@ export type TermUsage = Readonly<{
   /** A class's instances that name it rather than a class below it; a field's active facts. */
   direct: number;
   truncated: boolean;
-  sample: readonly Readonly<{ entity: string; value: DatalogValue | null }>[];
+  sample: readonly Readonly<{ entity: string; value: FactValue | null }>[];
   names: Readonly<Record<string, string>>;
   domainFit: Fit | null;
   rangeFit: Fit | null;
   /** For a functional field: the entities, among the facts checked, with more than one value. */
   repeated: Readonly<{ count: number; sample: readonly string[] }> | null;
   /** For an inverse functional field: the values, among the facts checked, that more than one entity holds. */
-  shared: Readonly<{ count: number; sample: readonly string[] }> | null;
+  shared: Readonly<{ count: number; sample: readonly FactValue[] }> | null;
 }>;
 
 /** What a class or field holds: a class's instances, a field's facts, and how they fit its domain and range. */
@@ -223,7 +229,10 @@ export async function describeTerm(env: AdminEnv, clientId: string, graphId: str
   const names: Record<string, string> = {};
   const name = async (pattern: string, variable: string): Promise<void> => {
     await Promise.all(labels.map(async (label) => {
-      for (const row of (await read(`${pattern}, '${label}'(${variable}, N)`)).rows) names[row[variable]!.value] ??= row["N"]!.value;
+      for (const row of (await read(`${pattern}, '${label}'(${variable}, N)`)).rows) {
+        const at = idOf(row[variable]), text = row["N"]?.type === "text" ? row["N"].value : null;
+        if (at !== null && text !== null) names[at] ??= text;
+      }
     }));
   };
   const none = { id: termId, watermark, count: 0, direct: 0, truncated: false, sample: [], names, domainFit: null, rangeFit: null, repeated: null, shared: null };
@@ -233,7 +242,7 @@ export async function describeTerm(env: AdminEnv, clientId: string, graphId: str
     // An instance of a subclass is an instance of the class too.
     const patterns = types.flatMap((f) => below(terms, termId, (t) => t.subclassOf).map((c) => ({ c, pattern: `'${f}'(E, ${JSON.stringify(c)})` })));
     const answers = await Promise.all(patterns.map(async ({ c, pattern }) => ({ c, answer: await read(pattern) })));
-    const of = (list: typeof answers) => new Set(list.flatMap(({ answer }) => answer.rows.map((row) => row["E"]!.value)));
+    const of = (list: typeof answers) => new Set(list.flatMap(({ answer }) => answer.rows.flatMap((row) => idOf(row["E"]) ?? [])));
     const entities = [...of(answers)];
     await Promise.all(patterns.map(({ pattern }) => name(pattern, "E")));
     const sample = entities.sort((a, b) => (names[a] ?? `~${a}`).localeCompare(names[b] ?? `~${b}`)).slice(0, SAMPLE);
@@ -247,46 +256,74 @@ export async function describeTerm(env: AdminEnv, clientId: string, graphId: str
   const facts = await read(pattern);
   const refs = term.observed.includes("reference");
   await Promise.all([name(pattern, "E"), refs ? name(pattern, "V") : null]);
-  const fit = async (end: "E" | "V", classes: readonly string[]): Promise<Fit | null> => {
-    if (classes.length === 0 || types.length === 0 || classes.includes(SCHEMA.entity) || classes.some((c) => terms.find((t) => t.id === c)?.kind === "value")) return null;
-    const allowed = new Set(classes.flatMap((c) => below(terms, c, (t) => t.subclassOf)));
+  const kindOf = (id: string) => terms.find((t) => t.id === id)?.kind;
+  const fit = async (end: "E" | "V", allowed: readonly string[]): Promise<Fit | null> => {
+    // A graph's own value types name no tag a value could have, so nothing can be checked against them.
+    if (allowed.length === 0 || allowed.some((id) => kindOf(id) === "value" && !VALUE_TYPE_IDS.has(id))) return null;
+    const tags = new Set(allowed.filter((id) => VALUE_TYPE_IDS.has(id)));
+    const classes = allowed.filter((id) => !VALUE_TYPE_IDS.has(id));
+    const anyEntity = classes.includes(SCHEMA.entity);
+    const within = new Set(classes.flatMap((c) => below(terms, c, (t) => t.subclassOf)));
     const classesOf = new Map<string, string[]>();
     let truncated = facts.truncated === true;
-    for (const answer of await Promise.all(types.map((f) => read(`${pattern}, '${f}'(${end}, K)`)))) {
-      truncated ||= answer.truncated === true;
-      for (const row of answer.rows) classesOf.set(row[end]!.value, [...(classesOf.get(row[end]!.value) ?? []), row["K"]!.value]);
-    }
-    let fits = 0, untyped = 0;
-    const outside = new Map<string, { facts: number; sample: Set<string> }>();
-    for (const row of facts.rows) {
-      const at = row[end]!.value;
-      const kinds = classesOf.get(at);
-      if (kinds === undefined) untyped++;
-      else if (kinds.some((k) => allowed.has(k))) fits++;
-      else {
-        const entry = outside.get(kinds[0]!) ?? { facts: 0, sample: new Set<string>() };
-        entry.facts++;
-        if (entry.sample.size < 5) entry.sample.add(at);
-        outside.set(kinds[0]!, entry);
+    if (classes.length > 0 && !anyEntity) {
+      for (const answer of await Promise.all(types.map((f) => read(`${pattern}, '${f}'(${end}, K)`)))) {
+        truncated ||= answer.truncated === true;
+        for (const row of answer.rows) {
+          const at = idOf(row[end]), kind = idOf(row["K"]);
+          if (at !== null && kind !== null) classesOf.set(at, [...(classesOf.get(at) ?? []), kind]);
+        }
       }
     }
-    return { checked: facts.rows.length, truncated, fits, untyped, outside: [...outside].sort(([, a], [, b]) => b.facts - a.facts).map(([c, e]) => ({ class: c, facts: e.facts, sample: [...e.sample] })) };
+    let fits = 0, untyped = 0;
+    const outside = new Map<string, { facts: number; sample: { entity: string; value: FactValue }[] }>();
+    const misfit = (by: string, entity: string, value: FactValue): void => {
+      const entry = outside.get(by) ?? { facts: 0, sample: [] };
+      entry.facts++;
+      if (entry.sample.length < 5) entry.sample.push({ entity, value });
+      outside.set(by, entry);
+    };
+    for (const row of facts.rows) {
+      const entity = idOf(row["E"]) ?? "", at = row[end]!;
+      if (tags.has(valueType(at.type))) fits++;
+      else if (at.type !== "reference" || classes.length === 0) misfit(valueType(at.type), entity, row["V"]!);
+      else if (anyEntity) fits++;
+      else {
+        const kinds = classesOf.get(at.value);
+        if (kinds === undefined) untyped++;
+        else if (kinds.some((k) => within.has(k))) fits++;
+        else misfit(kinds[0]!, entity, row["V"]!);
+      }
+    }
+    return { checked: facts.rows.length, truncated, fits, untyped, outside: [...outside].sort(([, a], [, b]) => b.facts - a.facts).map(([c, e]) => ({ class: c, facts: e.facts, sample: e.sample })) };
   };
-  const [domainFit, rangeFit] = await Promise.all([fit("E", term.domain), refs ? fit("V", term.range) : null]);
-  const many = (key: "E" | "V") => {
-    const seen = new Map<string, number>();
-    for (const row of facts.rows) seen.set(row[key]!.value, (seen.get(row[key]!.value) ?? 0) + 1);
-    const over = [...seen].filter(([, n]) => n > 1).map(([at]) => at);
-    return { count: over.length, sample: over.slice(0, 5) };
+  const [domainFit, rangeFit] = await Promise.all([fit("E", term.domain), fit("V", term.range)]);
+  /** The values at one end that more than one fact holds. */
+  const many = (key: "E" | "V"): FactValue[] => {
+    const seen = new Map<string, { value: FactValue; n: number }>();
+    for (const row of facts.rows) {
+      const value = row[key]!, k = JSON.stringify(value), entry = seen.get(k);
+      if (entry === undefined) seen.set(k, { value, n: 1 });
+      else entry.n++;
+    }
+    return [...seen.values()].filter((e) => e.n > 1).map((e) => e.value);
   };
+  const repeated = term.functional ? many("E").flatMap((v) => idOf(v) ?? []) : null;
+  const shared = term.inverseFunctional ? many("V") : null;
   return {
     ...none, count: facts.rows.length, direct: facts.rows.length, truncated: facts.truncated === true,
-    sample: facts.rows.slice(0, SAMPLE).map((row) => ({ entity: row["E"]!.value, value: row["V"]! })),
+    sample: facts.rows.slice(0, SAMPLE).map((row) => ({ entity: idOf(row["E"]) ?? "", value: row["V"]! })),
     domainFit, rangeFit,
-    repeated: term.functional ? many("E") : null,
-    shared: term.inverseFunctional ? many("V") : null,
+    repeated: repeated === null ? null : { count: repeated.length, sample: repeated.slice(0, 5) },
+    shared: shared === null ? null : { count: shared.length, sample: shared.slice(0, 5) },
   };
 }
+
+/** An id a value holds: a reference's, or text holding one, as queries match them. */
+const idOf = (value: FactValue | undefined): string | null =>
+  value !== undefined && (value.type === "reference" || value.type === "text") ? value.value : null;
+
+const VALUE_TYPE_IDS: ReadonlySet<string> = new Set(VALUE_TAGS.map(valueType));
 
 const isUsed = (terms: readonly SchemaTerm[], field: string): boolean => (terms.find((t) => t.id === field)?.observed.length ?? 0) > 0;
 
@@ -335,16 +372,19 @@ export async function describeEntity(env: AdminEnv, clientId: string, graphId: s
       nameP === null ? null : read(`${p}(Entity, ${id}), ${nameP}(Entity, Name)`),
     ]);
     truncated ||= answer.truncated === true;
-    for (const row of withNames?.rows ?? []) names[row["Entity"]!.value] ??= row["Name"]!.value;
-    return answer.rows.map((row) => ({ field, entity: row["Entity"]!.value }));
+    for (const row of withNames?.rows ?? []) {
+      const at = idOf(row["Entity"]), name = row["Name"]?.type === "text" ? row["Name"].value : null;
+      if (at !== null && name !== null) names[at] ??= name;
+    }
+    return answer.rows.flatMap((row) => idOf(row["Entity"]) ?? []).map((entity) => ({ field, entity }));
   }));
   const facts = own.flat();
   if (nameP !== null) {
-    const targets = [...new Set(facts.filter((f) => references.has(f.field) && f.value.type === "string").map((f) => f.value.value))].slice(0, MAX_NAMED);
+    const targets = [...new Set(facts.flatMap((f) => (f.value.type === "reference" ? [f.value.value] : [])))].slice(0, MAX_NAMED);
     await Promise.all(targets.map(async (target) => {
       const answer = await query(env, graphId, { query: `${nameP}(${JSON.stringify(target)}, Name)` }, { limit: 1 });
-      const name = answer.rows[0]?.["Name"]?.value;
-      if (name !== undefined) names[target] = name;
+      const name = answer.rows[0]?.["Name"];
+      if (name?.type === "text") names[target] = name.value;
     }));
   }
   return { id: entity, watermark: observed.watermark, facts, referencedBy: incoming.flat(), truncated, names };

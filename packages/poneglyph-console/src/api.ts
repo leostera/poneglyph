@@ -4,8 +4,23 @@ import { useEffect, useSyncExternalStore } from "react";
 // a page shows what it last read at once, and reads again in the background when that is old.
 
 export type Permission = "read" | "write";
-export type Value = Readonly<{ type: "string" | "integer"; value: string }>;
+/**
+ * A fact's value, tagged with its type (RFD0014): numbers and decimals as their digits, dates and
+ * instants in ISO form, bytes as their values. A query's row holds the values its atoms matched.
+ */
+export type Value =
+  | Readonly<{ type: "null" }>
+  | Readonly<{ type: "text" | "reference" | "number" | "decimal" | "date" | "date_time"; value: string }>
+  | Readonly<{ type: "boolean"; value: boolean }>
+  | Readonly<{ type: "bytes"; value: readonly number[] }>
+  | Readonly<{ type: "list"; value: readonly Value[] }>
+  | Readonly<{ type: "map"; value: Readonly<Record<string, Value>> }>;
 export type Row = Readonly<Record<string, Value>>;
+
+/** The characters of a value written as a string, such as a name. */
+export const textOf = (value: Value | undefined): string | undefined => (value !== undefined && "value" in value && typeof value.value === "string" ? value.value : undefined);
+/** The entity a value names: a reference's, or text's, as the instance reads classes. */
+export const idOf = (value: Value | undefined): string | undefined => (value?.type === "reference" || value?.type === "text" ? value.value : undefined);
 
 export type Instance = Readonly<{
   name: string;
@@ -51,10 +66,12 @@ export type Fit = Readonly<{
   truncated: boolean;
   fits: number;
   untyped: number;
-  outside: readonly Readonly<{ class: string; facts: number; sample: readonly string[] }>[];
+  /** Facts outside, by the class their end names instead, or by their value's type; a few of each. */
+  outside: readonly Readonly<{ class: string; facts: number; sample: readonly Readonly<{ entity: string; value: Value }>[] }>[];
 }>;
 
-export type Repeats = Readonly<{ count: number; sample: readonly string[] }>;
+/** How many entities, or values, break a field's arity, and a few of them. */
+export type Repeats<T> = Readonly<{ count: number; sample: readonly T[] }>;
 
 /** A class's instances, or a field's facts and how they fit its declarations. */
 export type TermUsage = Readonly<{
@@ -67,8 +84,10 @@ export type TermUsage = Readonly<{
   names: Readonly<Record<string, string>>;
   domainFit: Fit | null;
   rangeFit: Fit | null;
-  repeated: Repeats | null;
-  shared: Repeats | null;
+  /** For a functional field: entities with more than one value. */
+  repeated: Repeats<string> | null;
+  /** For an inverse functional field: values more than one entity holds. */
+  shared: Repeats<Value> | null;
 }>;
 
 export type QueryAnswer = Readonly<{

@@ -4,10 +4,12 @@
 //
 //   bun --use-system-ca bench/onepiece.ts load   --graph onepiece-wiki-p16-s16 [--concurrency 32]
 //   bun --use-system-ca bench/onepiece.ts verify --graph onepiece-wiki-p16-s16 [--pool onepiece-v1] [--concurrency 16]
+//   bun bench/onepiece.ts digests [--pool onepiece-v1]
 //
 // `verify` builds the candidate queries, runs each once over HTTPS from this machine, compares the
 // whole bag of rows with the expected one, saves the outcome of every query to bench/results, and
-// uploads the pool of queries that were answered right to the bench Worker.
+// uploads the pool of queries that were answered right to the bench Worker. `digests` computes a
+// saved pool's expected answers again from the corpus alone, and sends nothing.
 //
 // Inputs are the pinned corpus of packages/write-path-bench (`prepare:corpus`, `prepare:enrichment`),
 // checked against their pinned digests before anything is sent or evaluated. Base facts take the
@@ -206,18 +208,18 @@ async function load(): Promise<void> {
 // ---------------------------------------------------------------------------------------------
 // the independent evaluation: every active tuple in memory, and a nested-loop evaluator over it
 
-type Tuple = Readonly<{ entity: string; value: DatalogValue }>;
+// A tuple keeps its fact's value, which a row returns, and what a query matches it by.
+type Tuple = Readonly<{ entity: string; value: DatalogValue; fact: Fact["value"] }>;
 type Relation = { all: Tuple[]; byEntity: Map<string, Tuple[]>; byValue: Map<string, Tuple[]> };
+/** A variable's value: what it matches by, and the fact value of the first atom that bound it. */
+type Bound = DatalogValue & { fact: Fact["value"] };
 
 const valueKey = (v: DatalogValue) => `${v.type}:${v.value}`;
 
-/** A fact value as the query language sees it: text and references are strings, integral numbers integers. */
+/** A fact value as the query language matches it: text and references by their characters, numbers as integers. */
 function datalogValueOf(value: Fact["value"]): DatalogValue {
-  if (value.type === "number" && typeof value.value === "string" && /^-?(0|[1-9][0-9]*)$/.test(value.value)) {
-    const n = BigInt(value.value);
-    if (n >= -(1n << 63n) && n < 1n << 63n) return { type: "integer", value: n.toString() };
-  }
-  if ((value.type === "text" || value.type === "reference" || value.type === "number") && typeof value.value === "string") return { type: "string", value: value.value };
+  if (value.type === "number" && typeof value.value === "string" && /^-?(0|[1-9][0-9]*)$/.test(value.value) && value.value !== "-0") return { type: "integer", value: value.value };
+  if ((value.type === "text" || value.type === "reference") && typeof value.value === "string") return { type: "string", value: value.value };
   throw new Error(`the corpus holds a ${value.type} value, which this evaluation does not model`);
 }
 
@@ -248,7 +250,7 @@ async function evaluation(): Promise<Map<string, Relation>> {
     seen.add(id);
     let r = relations.get(fact.field);
     if (r === undefined) relations.set(fact.field, (r = { all: [], byEntity: new Map(), byValue: new Map() }));
-    const tuple = { entity: fact.entity, value: datalogValueOf(fact.value) };
+    const tuple = { entity: fact.entity, value: datalogValueOf(fact.value), fact: fact.value };
     r.all.push(tuple);
     const e = r.byEntity.get(tuple.entity);
     if (e) e.push(tuple);
@@ -262,23 +264,32 @@ async function evaluation(): Promise<Map<string, Relation>> {
   return relations;
 }
 
-function resolveTerm(term: Term, binding: ReadonlyMap<string, DatalogValue>): DatalogValue | undefined {
+function resolveTerm(term: Term, binding: ReadonlyMap<string, Bound>): DatalogValue | undefined {
   if (term.kind === "constant") return term.value;
   if (term.kind === "variable") return binding.get(term.name);
   return undefined;
 }
+/** An atom matches a value of its own kind only: 2 is not 2.0. */
 const same = (a: DatalogValue, b: DatalogValue) => a.type === b.type && a.value === b.value;
+const numeric = (v: DatalogValue) => v.type === "integer" || v.type === "decimal";
+/** A number as unscaled digits over a power of ten, by BigInt arithmetic: no string tricks shared with the instance. */
+function rational(v: DatalogValue): { unscaled: bigint; scale: number } {
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(v.value);
+  if (!match) throw new Error(`not a written-out number: ${v.value}`);
+  return { unscaled: BigInt(`${match[1]}${match[2]}${match[3] ?? ""}`), scale: (match[3] ?? "").length };
+}
 function compare(a: DatalogValue, b: DatalogValue): number | undefined {
-  if (a.type !== b.type) return undefined;
-  if (a.type === "integer") {
-    const x = BigInt(a.value), y = BigInt(b.value);
-    return x < y ? -1 : x > y ? 1 : 0;
+  if (numeric(a) && numeric(b)) {
+    const x = rational(a), y = rational(b);
+    const l = x.unscaled * 10n ** BigInt(y.scale), r = y.unscaled * 10n ** BigInt(x.scale);
+    return l < r ? -1 : l > r ? 1 : 0;
   }
+  if (a.type !== b.type) return undefined;
   const x = Array.from(a.value, (c) => c.codePointAt(0)!), y = Array.from(b.value, (c) => c.codePointAt(0)!);
   for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i]! < y[i]! ? -1 : 1;
   return x.length - y.length < 0 ? -1 : x.length > y.length ? 1 : 0;
 }
-function unify(term: Term, value: DatalogValue, binding: Map<string, DatalogValue>): boolean {
+function unify(term: Term, value: Bound, binding: Map<string, Bound>): boolean {
   if (term.kind === "wildcard") return true;
   if (term.kind === "constant") return same(term.value, value);
   const prior = binding.get(term.name);
@@ -286,11 +297,11 @@ function unify(term: Term, value: DatalogValue, binding: Map<string, DatalogValu
   binding.set(term.name, value);
   return true;
 }
-function holds(c: BuiltinClause, binding: ReadonlyMap<string, DatalogValue>): boolean {
+function holds(c: BuiltinClause, binding: ReadonlyMap<string, Bound>): boolean {
   const l = resolveTerm(c.left, binding), r = resolveTerm(c.right, binding);
   if (l === undefined || r === undefined) return false;
   switch (c.name) {
-    case "=": case "eq": return same(l, r);
+    case "=": case "eq": return numeric(l) && numeric(r) ? compare(l, r) === 0 : same(l, r);
     case "contains": return l.type === "string" && r.type === "string" && l.value.includes(r.value);
     case "startsWith": return l.type === "string" && r.type === "string" && l.value.startsWith(r.value);
     case "endsWith": return l.type === "string" && r.type === "string" && l.value.endsWith(r.value);
@@ -305,10 +316,10 @@ function holds(c: BuiltinClause, binding: ReadonlyMap<string, DatalogValue>): bo
   }
 }
 function evaluate(query: DatalogQuery, relations: ReadonlyMap<string, Relation>): Row[] {
-  let bindings = [new Map<string, DatalogValue>()];
+  let bindings = [new Map<string, Bound>()];
   for (const clause of query.facts) {
     const r = relations.get(clause.predicate) ?? { all: [], byEntity: new Map(), byValue: new Map() };
-    const next: Map<string, DatalogValue>[] = [];
+    const next: Map<string, Bound>[] = [];
     for (const binding of bindings) {
       const entity = resolveTerm(clause.entity, binding), value = resolveTerm(clause.value, binding);
       let candidates = r.all;
@@ -319,13 +330,14 @@ function evaluate(query: DatalogQuery, relations: ReadonlyMap<string, Relation>)
       }
       for (const t of candidates) {
         const b = new Map(binding);
-        if (unify(clause.entity, { type: "string", value: t.entity }, b) && unify(clause.value, t.value, b)) next.push(b);
+        if (unify(clause.entity, { type: "string", value: t.entity, fact: { type: "reference", value: t.entity } }, b) && unify(clause.value, { ...t.value, fact: t.fact }, b)) next.push(b);
       }
     }
     bindings = next;
     if (bindings.length > 200_000) throw new Error("the evaluation would hold more than 200,000 bindings");
   }
-  return bindings.filter((b) => query.constraints.every((c) => holds(c, b))).map((b) => Object.fromEntries(b) as Row);
+  // A row holds each variable's fact value: an entity as a reference, a value as its fact holds it.
+  return bindings.filter((b) => query.constraints.every((c) => holds(c, b))).map((b) => Object.fromEntries([...b].map(([name, v]) => [name, v.fact])) as Row);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -344,7 +356,7 @@ function rng(seed: number): () => number {
   };
 }
 
-const lit = (v: DatalogValue) => (v.type === "integer" ? v.value : JSON.stringify(v.value));
+const lit = (v: DatalogValue) => (v.type === "string" ? JSON.stringify(v.value) : v.value);
 const str = (s: string) => JSON.stringify(s);
 
 function candidates(relations: ReadonlyMap<string, Relation>): Candidate[] {
@@ -531,7 +543,32 @@ async function plan(): Promise<void> {
   console.log(`${all.length} candidates`);
 }
 
+/**
+ * A saved pool's expected answers again, from the corpus alone: for when the rows' encoding changes.
+ * It sends nothing; the next verify against an instance checks them and uploads the pool.
+ */
+async function digests(): Promise<void> {
+  const poolName = option("pool", "onepiece-v1");
+  const path = join(import.meta.dirname, "onepiece", `${poolName}.json`);
+  const pool = JSON.parse(readFileSync(path, "utf8")) as QueryPool;
+  await checkCorpus();
+  if (pool.corpus !== CORPUS_ID) throw new Error(`${poolName} is of corpus ${pool.corpus}, not ${CORPUS_ID}`);
+  const byId = new Map(candidates(await evaluation()).map((c) => [c.id, c]));
+  let changed = 0;
+  const queries = pool.queries.map((q): PoolQuery => {
+    const c = byId.get(q.id);
+    if (c === undefined || c.query !== q.query) throw new Error(`${q.id} is not the query the candidates make: the pool is of other code`);
+    if (c.expected.length !== q.rows) throw new Error(`${q.id}: ${c.expected.length} rows, the pool says ${q.rows}`);
+    const digest = rowsDigest(c.expected);
+    if (digest !== q.digest) changed++;
+    return { ...q, digest };
+  });
+  save(path, { ...pool, queries });
+  console.log(`${poolName}: ${queries.length} queries, the same rows; ${changed} digests changed. Upload it with verify.`);
+}
+
 if (command === "load") await load();
 else if (command === "verify") await verify();
 else if (command === "plan") await plan();
-else throw new Error("usage: bench/onepiece.ts load|verify|plan --graph <id>");
+else if (command === "digests") await digests();
+else throw new Error("usage: bench/onepiece.ts load|verify|plan|digests --graph <id>");

@@ -149,13 +149,24 @@ function tasks(): unknown[] {
     { source, entity: lists.todo, field: "todo:list:title", value: { type: "text", value: "To do" } },
     { source, entity: lists.done, field: "todo:list:title", value: { type: "text", value: "Done" } },
   ];
-  const items = [["rotate-key", "Rotate the signing key", "todo"], ["write-rfd", "Write the schema RFD", "todo"], ["ship-console", "Ship the console", "done"], ["publish", "Publish 0.2 to npm", "todo"]] as const;
-  for (const [id, title, list] of items) {
+  // With a value of each type: hours as decimals, priorities as numbers, a due date, when it was done.
+  const items = [
+    ["rotate-key", "Rotate the signing key", "todo", "1.5", 1, "2026-12-04", null],
+    ["write-rfd", "Write the schema RFD", "todo", "4", 2, "2026-12-08", null],
+    ["ship-console", "Ship the console", "done", "12.25", 1, "2026-11-30", "2026-11-30T21:14:03+01:00"],
+    ["publish", "Publish 0.2 to npm", "todo", "0.5", 3, "2026-12-02", null],
+  ] as const;
+  for (const [id, title, list, hours, priority, due, doneAt] of items) {
     const task = `todo:task:${id}`;
     facts.push(
       { source, entity: task, field: "todo:task:title", value: { type: "text", value: title } },
       { source, entity: task, field: "todo:task-list", value: ref(lists[list]) },
       { source, entity: lists[list], field: "todo:contains", value: ref(task) },
+      { source, entity: task, field: "todo:task:estimate_hours", value: { type: "decimal", value: hours } },
+      { source, entity: task, field: "todo:task:priority", value: { type: "number", value: priority } },
+      { source, entity: task, field: "todo:task:due", value: { type: "date", value: due } },
+      { source, entity: task, field: "todo:task:urgent", value: { type: "boolean", value: priority === 1 } },
+      ...(doneAt === null ? [] : [{ source, entity: task, field: "todo:task:done_at", value: { type: "date_time", value: doneAt } }]),
     );
   }
   return facts;

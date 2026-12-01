@@ -41,7 +41,7 @@ export type BlockRef = Readonly<{ lo: string; hi: string; offset: number; length
 /** A Bloom filter: `bits` bits, `hashes` probes a key, no false negatives. */
 export type Filter = Readonly<{ bits: number; hashes: number; data: Uint8Array }>;
 export type ValueTag = FactValue["type"];
-export const VALUE_TAGS: readonly ValueTag[] = ["null", "text", "number", "boolean", "bytes", "reference", "date", "date_time", "list", "map"];
+export const VALUE_TAGS: readonly ValueTag[] = ["null", "text", "number", "decimal", "boolean", "bytes", "reference", "date", "date_time", "list", "map"];
 /** Tuples of one field and value tag whose last write in a segment asserts them, and those whose last write retracts them. */
 export type TagCounts = Readonly<{ asserted: number; retracted: number }>;
 export type SegmentSchema = Readonly<Record<string, Readonly<Partial<Record<ValueTag, TagCounts>>>>>;
@@ -59,8 +59,11 @@ export type SegmentRef = Readonly<{ name: string; facts: number; bytes: number; 
 export type AveEntry = Readonly<{ dv: DatalogValue; count: number; fact: IndexedFact }>;
 export type Section = "eav" | "ave";
 
+/** How an AVE entry says what its value matches as. Format 3 had 0 and 1; decimals added 2, so older segments read as they were. */
+const DV_KINDS: readonly DatalogValue["type"][] = ["string", "integer", "decimal"];
+
 export function dvKey(v: DatalogValue): string {
-  return `${v.type === "integer" ? "i" : "s"}:${v.value}`;
+  return `${v.type === "integer" ? "i" : v.type === "decimal" ? "d" : "s"}:${v.value}`;
 }
 
 export function eavPrefix(field: string, entity?: string): string {
@@ -147,8 +150,8 @@ function eavLead(entry: unknown): string {
 }
 
 function aveLead(entry: unknown): string {
-  const [integer, value, , w] = entry as [number, string, number, unknown[]];
-  return `${w[6] as string}${SEP}${integer === 1 ? "i" : "s"}:${value}${SEP}`;
+  const [kind, value, , w] = entry as [number, string, number, unknown[]];
+  return `${w[6] as string}${SEP}${dvKey({ type: DV_KINDS[kind] ?? "string", value })}${SEP}`;
 }
 
 function hashPair(key: string): [number, number] {
@@ -233,7 +236,7 @@ export function encodeSegment(facts: readonly IndexedFact[], watermark: number):
     return out;
   };
   const eavBlocks = blocks(eav, (row) => toWire(row.f));
-  const aveBlocks = blocks(ave, (row) => [row.e.dv.type === "integer" ? 1 : 0, row.e.dv.value, row.e.count, toWire(row.e.fact)]);
+  const aveBlocks = blocks(ave, (row) => [DV_KINDS.indexOf(row.e.dv.type), row.e.dv.value, row.e.count, toWire(row.e.fact)]);
   let minEpoch = Infinity, maxEpoch = -Infinity;
   for (const f of facts) {
     const e = epochOf(f.ts);
@@ -382,7 +385,7 @@ function parseHeader(input: unknown): SegmentHeader {
   return { ...h, filters: { eav: filter(h.filters?.eav), ave: filter(h.filters?.ave) } };
 }
 
-/** The entries of one block, as stored: WireFact for EAV, [integer?, value, count, WireFact] for AVE. */
+/** The entries of one block, as stored: WireFact for EAV, [value kind (DV_KINDS), value, count, WireFact] for AVE. */
 export async function readBlock(store: SegmentStore, ref: SegmentRef, section: Section, block: BlockRef, metrics: ReadMetrics): Promise<readonly unknown[]> {
   const key = `${ref.name}#${section}#${block.offset}`;
   const cached = blockCache.get(key);
@@ -404,8 +407,10 @@ export function eavFact(entry: unknown): IndexedFact {
 
 export function aveEntry(entry: unknown): AveEntry {
   if (!Array.isArray(entry) || entry.length !== 4) throw new Error("segment AVE entry is not a 4-element array");
-  const [integer, value, count, wire] = entry as [number, string, number, unknown];
-  return { dv: { type: integer === 1 ? "integer" : "string", value }, count, fact: fromWire(wire) };
+  const [kind, value, count, wire] = entry as [number, string, number, unknown];
+  const type = DV_KINDS[kind];
+  if (type === undefined) throw new Error(`segment AVE entry has an unknown value kind ${kind}`);
+  return { dv: { type, value }, count, fact: fromWire(wire) };
 }
 
 /** Every fact in a segment, for compaction: its header, then its EAV blocks in one ranged GET, not the AVE half. */

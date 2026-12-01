@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 import { above, below, labelFields, SCHEMA, schemaTerms, typeFields, valueType, type SchemaStatement, type SchemaTerm } from "../../src/domain/vocabulary.js";
 
-const say = (entity: string, field: string, value: string): SchemaStatement => ({ entity, field, value });
+/** A schema fact as storage gives it: flags as booleans, labels and docs as text, ids as references. */
+const say = (entity: string, field: string, value: string | boolean): SchemaStatement => ({
+  entity, field,
+  value: typeof value === "boolean" ? { type: "boolean", value } : field === SCHEMA.label || field === SCHEMA.doc ? { type: "text", value } : { type: "reference", value },
+});
 const termOf = (terms: readonly SchemaTerm[], id: string): SchemaTerm => {
   const term = terms.find((t) => t.id === id);
   assert.ok(term, `no term ${id}`);
@@ -19,8 +23,8 @@ test("a declared class and field read as their schema facts state them", () => {
     say("lib:book:title", SCHEMA.label, "Title"),
     say("lib:book:title", SCHEMA.domain, "lib:kind:book"),
     say("lib:book:title", SCHEMA.range, valueType("text")),
-    say("lib:book:title", SCHEMA.functional, "true"),
-    say("lib:book:title", SCHEMA.inverseFunctional, "false"),
+    say("lib:book:title", SCHEMA.functional, true),
+    say("lib:book:title", SCHEMA.inverseFunctional, false),
     say("lib:book:title", SCHEMA.subfieldOf, SCHEMA.label),
   ], [{ field: "lib:book:title", valueTags: ["text"] }]);
   assert.deepEqual(termOf(terms, "lib:kind:book"), {

@@ -59,6 +59,24 @@ export default {
 
 `getGraph` checks the app's grant and returns a handle with `transact`, `query` and `getSchema`; a read-only grant's handle refuses `transact`. Two complete apps do this: the [quickstart](../../examples/quickstart/) and a shared [TODO list](../../examples/shared-todo/) with live updates. For one independent read, `env.PONEGLYPH.query({ graphId, query, readToken? })` returns the answer without a handle, in its own execution context and request budgets.
 
+## Values
+
+A fact's value is tagged with its type. Write it as JavaScript holds it, and a query returns it the same way ([RFD0014](../../docs/rfds/RFD0014-typed-values.md)):
+
+| Type | A write gives | A query returns |
+| --- | --- | --- |
+| `text`, `reference` | a string | a string |
+| `number` | an integer of any size: a bigint, a safe integer, or its digits | a bigint |
+| `decimal` | a decimal of any precision: a finite number, or a string such as `"19.90"` or `"1.5e-3"` | its digits, written out, as a string: `"19.9"` |
+| `boolean` | `true` or `false` | a boolean |
+| `date` | a `Date`, or `"YYYY-MM-DD"` | a `Date` at its midnight in UTC |
+| `date_time` | a `Date`, or RFC 3339 with an offset | a `Date`; it is stored in UTC, to the millisecond |
+| `bytes` | a `Uint8Array`, or byte values | a `Uint8Array` |
+| `list`, `map` | an array, or an object, of tagged values | an array, or an object, of values |
+| `null` | `{ type: "null" }` | `null` |
+
+Each variable of a row holds the value of the fact that first binds it, and an entity is its id. An atom matches a value of its own kind: `"open"` matches text and references, `42` an integer, `4.2` a decimal. `=`, `<` and the other comparisons compare integers and decimals by value. `JSON.stringify` cannot hold a bigint, so turn numbers into strings or numbers before you send rows on as JSON.
+
 ## Local development
 
 `bun run dev` in the instance's project runs it on its own. An app's own `cf dev` session should run the instance too, so that the binding's props reach it: a call from another dev session arrives without them, and is denied. In the app's `vite.config.ts`:

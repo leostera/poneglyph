@@ -18,7 +18,6 @@ import { encodeReadToken, newReadToken, parseConsistency, type Consistency, type
 import { MAX_SCHEMA_FIELDS, type ObservedField } from "../domain/schema-observation.js";
 import { parseDatalogQuery } from "../datalog/parser.js";
 import { evaluateDatalog, QueryResultLimitExceeded } from "../datalog/evaluator.js";
-import type { DatalogValue } from "../datalog/value.js";
 import {
   MAX_CLOCK_AHEAD_EPOCHS, MAX_QUERY_RESPONSE_BYTES, MAX_QUERY_RESULTS, MAX_READ_RESTARTS, MAX_TRANSACTION_BYTES,
   MAX_TRANSACTION_FACTS, QUERY_TIMEOUT_MS, SNAPSHOT_WAIT_MS,
@@ -160,8 +159,10 @@ export type QueryBody = ReadBody & Readonly<{ query?: unknown }>;
  * its segment caches after the query, which a load generator needs to tell isolates apart.
  */
 export type ServedQueryMetrics = QueryMetrics & Readonly<{ isolate: string; cache: ReturnType<typeof segmentCacheStats> }>;
+/** A query's row: each variable's value, as the fact value the first atom binding it matched; entities are references. */
+export type QueryRow = Readonly<Record<string, FactValue>>;
 export type QueryAnswer = Readonly<{
-  rows: readonly Readonly<Record<string, DatalogValue>>[];
+  rows: readonly QueryRow[];
   watermark: number;
   consistency: Consistency;
   readToken: ReadToken;
@@ -253,7 +254,7 @@ export async function query(env: StorageEnv, graphInput: string, body: QueryBody
   const source = new SegmentFactSource(segmentStore(env), view.manifest?.buckets ?? {}, view.watermark, tail, sourceMetrics);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new DOMException("query time budget exceeded", "TimeoutError")), QUERY_TIMEOUT_MS);
-  const rows: Record<string, DatalogValue>[] = [];
+  const rows: QueryRow[] = [];
   const limit = options.limit === undefined ? undefined : Math.min(Math.max(1, Math.floor(options.limit)), MAX_QUERY_RESULTS);
   let truncated = false;
   try {
@@ -262,7 +263,7 @@ export async function query(env: StorageEnv, graphInput: string, body: QueryBody
         truncated = true;
         break;
       }
-      rows.push(Object.fromEntries(binding));
+      rows.push(Object.fromEntries([...binding].map(([variable, value]) => [variable, value.fact])));
     }
   } catch (error) {
     if (error instanceof QueryResultLimitExceeded || error instanceof TupleBudgetExceeded) throw new GraphError(413, error.message);

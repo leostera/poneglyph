@@ -289,10 +289,12 @@ function FieldDetail({ graph, term, terms, index, usage }: Props) {
 function Fits({ graph, term, index, usage }: Props) {
   const rows: ReactNode[] = [];
   const names = usage?.names ?? {};
-  if (usage?.domainFit) rows.push(<FitRow key="domain" graph={graph} label="Domain" fit={usage.domainFit} classes={term.domain} index={index} names={names} verb={["is about", "are about"]} />);
-  if (usage?.rangeFit) rows.push(<FitRow key="range" graph={graph} label="Range" fit={usage.rangeFit} classes={term.range} index={index} names={names} verb={["points at", "point at"]} />);
-  if (usage?.repeated) rows.push(<RepeatRow key="functional" graph={graph} label="Functional" names={names} repeats={usage.repeated} ok="Every entity has one value at most." bad={(n) => `${whole(n)} ${n === 1 ? "entity has" : "entities have"} more than one value`} />);
-  if (usage?.shared) rows.push(<RepeatRow key="inverse" graph={graph} label="Inverse functional" repeats={usage.shared} ok="No two entities share a value." bad={(n) => `${whole(n)} ${n === 1 ? "value is" : "values are"} held by more than one entity`} values />);
+  // A range of value types is about what the facts hold; a range of classes, about what they point at.
+  const holds = term.range.length > 0 && term.range.every((id) => index.get(id)?.kind === "value");
+  if (usage?.domainFit) rows.push(<FitRow key="domain" graph={graph} label="Domain" fit={usage.domainFit} classes={term.domain} index={index} names={names} verb={["is about", "are about"]} show="entity" />);
+  if (usage?.rangeFit) rows.push(<FitRow key="range" graph={graph} label="Range" fit={usage.rangeFit} classes={term.range} index={index} names={names} verb={holds ? ["holds", "hold"] : ["points at", "point at"]} show="value" />);
+  if (usage?.repeated) rows.push(<RepeatRow key="functional" graph={graph} label="Functional" repeats={usage.repeated} ok="Every entity has one value at most." bad={(n) => `${whole(n)} ${n === 1 ? "entity has" : "entities have"} more than one value`} show={(e) => <EntityLink graph={graph} id={e}>{names[e]}</EntityLink>} />);
+  if (usage?.shared) rows.push(<RepeatRow key="inverse" graph={graph} label="Inverse functional" repeats={usage.shared} ok="No two entities share a value." bad={(n) => `${whole(n)} ${n === 1 ? "value is" : "values are"} held by more than one entity`} show={(v) => <Value graph={graph} value={v} names={names} />} />);
   if (usage === undefined || rows.length === 0) return null;
   const checked = usage.domainFit?.checked ?? usage.rangeFit?.checked ?? usage.count;
   return (
@@ -315,18 +317,22 @@ function Verdict({ ok, children }: { ok: boolean; children: ReactNode }) {
   );
 }
 
-function FitRow({ graph, label, fit, classes, index, names, verb }: {
-  graph: string; label: string; fit: Fit; classes: readonly string[]; index: TermIndex; names: Readonly<Record<string, string>>; verb: readonly [string, string];
+/** How facts fit a domain or a range. `show` is the end a misfit is shown by: its entity, or its value. */
+function FitRow({ graph, label, fit, classes, index, names, verb, show }: {
+  graph: string; label: string; fit: Fit; classes: readonly string[]; index: TermIndex; names: Readonly<Record<string, string>>; verb: readonly [string, string]; show: "entity" | "value";
 }) {
   const named = classes.map((c, i) => <span key={c}>{i > 0 && " or "}<TermLink graph={graph} id={c} index={index} /></span>);
   const says = (n: number): string => (n === 1 ? verb[0] : verb[1]);
+  const below = classes.some((c) => index.get(c)?.kind === "class") ? ", or a class below it" : "";
   return (
     <Row graph={graph} label={label}>
       <div className="flex flex-col gap-1.5">
-        <Verdict ok={fit.fits === fit.checked}>{whole(fit.fits)} of {whole(fit.checked)} facts {says(fit.fits)} a {named}, or a class below it.</Verdict>
+        <Verdict ok={fit.fits === fit.checked}>{whole(fit.fits)} of {whole(fit.checked)} facts {says(fit.fits)} a {named}{below}.</Verdict>
         {fit.outside.map((o) => (
           <span key={o.class} className="pl-6 text-sm">
-            {whole(o.facts)} {says(o.facts)} a <TermLink graph={graph} id={o.class} index={index} /> instead, such as {o.sample.map((e, i) => <span key={e}>{i > 0 && ", "}<EntityLink graph={graph} id={e}>{names[e]}</EntityLink></span>)}.
+            {whole(o.facts)} {says(o.facts)} a <TermLink graph={graph} id={o.class} index={index} /> instead, such as {o.sample.map((s, i) => (
+              <span key={i}>{i > 0 && ", "}{show === "entity" ? <EntityLink graph={graph} id={s.entity}>{names[s.entity]}</EntityLink> : <Value graph={graph} value={s.value} names={names} />}</span>
+            ))}.
           </span>
         ))}
         {fit.untyped > 0 && <span className="pl-6 text-sm">{whole(fit.untyped)} {says(fit.untyped)} {fit.untyped === 1 ? "an entity that names" : "entities that name"} no class.</span>}
@@ -335,13 +341,13 @@ function FitRow({ graph, label, fit, classes, index, names, verb }: {
   );
 }
 
-function RepeatRow({ graph, label, repeats, ok, bad, values = false, names }: {
-  graph: string; label: string; repeats: Repeats; ok: string; bad: (n: number) => string; values?: boolean; names?: Readonly<Record<string, string>>;
+function RepeatRow<T>({ graph, label, repeats, ok, bad, show }: {
+  graph: string; label: string; repeats: Repeats<T>; ok: string; bad: (n: number) => string; show: (item: T) => ReactNode;
 }) {
   return (
     <Row graph={graph} label={label}>
       <Verdict ok={repeats.count === 0}>
-        {repeats.count === 0 ? ok : <>{bad(repeats.count)}, such as {repeats.sample.map((e, i) => <span key={e}>{i > 0 && ", "}{values ? <span className="font-mono text-sm">{e}</span> : <EntityLink graph={graph} id={e}>{names?.[e]}</EntityLink>}</span>)}.</>}
+        {repeats.count === 0 ? ok : <>{bad(repeats.count)}, such as {repeats.sample.map((item, i) => <span key={i}>{i > 0 && ", "}{show(item)}</span>)}.</>}
       </Verdict>
     </Row>
   );

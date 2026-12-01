@@ -43,7 +43,7 @@ async function oracle(writes: readonly IndexedFact[], source: string) {
   const parsed = parseDatalogQuery(source);
   if (!parsed.ok) throw new Error(parsed.error.message);
   const rows: Record<string, unknown>[] = [];
-  for await (const b of evaluateDatalog(parsed.value, new ActiveFacts(resolveActive(writes)))) rows.push(Object.fromEntries(b));
+  for await (const b of evaluateDatalog(parsed.value, new ActiveFacts(resolveActive(writes)))) rows.push(Object.fromEntries([...b].map(([k, v]) => [k, v.fact])));
   return rows;
 }
 
@@ -91,7 +91,7 @@ describe("queries on the index", () => {
   it("answer like the oracle across flushes, compaction, retractions, lists and numbers", { timeout: 90_000 }, async () => {
     const graph = await freshGraph(4, 2);
     const random = rng(7);
-    const fields = ["app:task:status", "app:task:owner", "app:task:tags", "app:task:points", "app:task:blocked-by"];
+    const fields = ["app:task:status", "app:task:owner", "app:task:tags", "app:task:points", "app:task:blocked-by", "app:task:cost"];
     const entities = Array.from({ length: 30 }, (_, i) => `app:task:${i}`);
     const statuses = ["open", "done", "blocked"];
     const valueFor = (field: string): FactValue => {
@@ -100,6 +100,14 @@ describe("queries on the index", () => {
         case "app:task:owner": return { type: "reference", value: `app:person:${Math.floor(random() * 4)}` };
         case "app:task:tags": return { type: "list", value: [{ type: "text", value: `t${Math.floor(random() * 3)}` }, { type: "text", value: `t${Math.floor(random() * 3)}` }] };
         case "app:task:points": return { type: "number", value: String(Math.floor(random() * 5)) };
+        // Decimals of a few digits, integers among them, so the decimal 2 and the integer 2 both occur.
+        // Integers, decimals, and text with the same characters as either: each matches as its own kind.
+        case "app:task:cost": {
+          const pick = random();
+          if (pick < 0.3) return { type: "number", value: String(Math.floor(random() * 3)) };
+          if (pick < 0.4) return { type: "text", value: String(Math.floor(random() * 6) / 2) };
+          return { type: "decimal", value: String(Math.floor(random() * 12) / 4) };
+        }
         default: return { type: "reference", value: entities[Math.floor(random() * entities.length)]! };
       }
     };
@@ -149,6 +157,12 @@ describe("queries on the index", () => {
       `'app:task:status'(T, "done"), 'app:task:owner'(T, P)`,
       `'app:task:owner'(T, P), 'app:task:tags'(T, "t0"), 'app:task:points'(T, N)`,
       `'app:task:status'("app:task:999", S)`,
+      `'app:task:cost'(T, 2.5)`,
+      `'app:task:cost'(T, "2.5")`,
+      `'app:task:cost'(T, "2")`,
+      `'app:task:cost'(T, 2)`,
+      `'app:task:cost'(T, C), C = 2`,
+      `'app:task:cost'(T, C), C > 1.25, C < 2.75`,
     ];
     for (const q of queries) {
       const answer = await query(testEnv, graph, { query: q });
@@ -189,7 +203,7 @@ describe("queries on the index", () => {
     await waitForWatermark(graph, epochOf(receipt.key.ts));
     await new Promise((resolve) => setTimeout(resolve, 600));
     const point = await query(testEnv, graph, { query: `'app:task:status'("app:task:0501", S)` });
-    expect(point.rows).toEqual([{ S: { type: "string", value: "done" } }]);
+    expect(point.rows).toEqual([{ S: { type: "text", value: "done" } }]);
     expect(point.metrics.source!.tuplesRead).toBeLessThanOrEqual(2 * 256); // one block, two if the entity straddles them
     const byValue = await query(testEnv, graph, { query: `'app:task:status'(T, "open")` });
     expect(byValue.rows).toHaveLength(100);

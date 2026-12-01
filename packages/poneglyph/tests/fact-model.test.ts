@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseFactDrafts } from "../src/domain/fact.js";
-import { parseFactValue } from "../src/domain/fact-value.js";
+import { parseFactValue, toValue, type FactValue } from "../src/domain/fact-value.js";
+import { compareNumbers } from "../src/domain/numbers.js";
 import { parseTransactionId, parseUri } from "../src/domain/identifiers.js";
 
 function value<T>(result: { ok: true; value: T } | { ok: false; error: { message: string } }): T {
@@ -51,17 +52,70 @@ describe("strict fact and identifier parsing", () => {
     expect(invalid.error.path).toBe("value.value[0].value[1]");
   });
 
-  it("keeps number values inside the Rust signed 64-bit domain", () => {
-    expect(parseFactValue({ type: "number", value: "9223372036854775807" }).ok).toBe(true);
-    expect(parseFactValue({ type: "number", value: "-9223372036854775808" }).ok).toBe(true);
-    expect(parseFactValue({ type: "number", value: "9223372036854775808" }).ok).toBe(false);
-    expect(parseFactValue({ type: "number", value: "01" }).ok).toBe(false);
+  it("keeps integers of any size, as their digits, from a bigint, a safe integer or a string", () => {
+    const big = "9".repeat(400);
+    expect(value(parseFactValue({ type: "number", value: big }))).toEqual({ type: "number", value: big });
+    expect(value(parseFactValue({ type: "number", value: -(2n ** 100n) }))).toEqual({ type: "number", value: "-1267650600228229401496703205376" });
+    expect(value(parseFactValue({ type: "number", value: -0 }))).toEqual({ type: "number", value: "0" });
+    for (const bad of ["01", "-0", "+1", "1.0", "1e3", 2 ** 53, 1.5, Number.NaN, null]) {
+      expect(parseFactValue({ type: "number", value: bad }).ok, String(bad)).toBe(false);
+    }
   });
 
-  it("validates actual calendar dates and RFC 3339 timestamps", () => {
+  it("keeps decimals of any precision in one written-out form, so equal decimals are one value", () => {
+    const decimal = (input: unknown) => (value(parseFactValue({ type: "decimal", value: input })) as { value: string }).value;
+    expect(["1.50", "15e-1", "1.5", 1.5, "0.15E1"].map(decimal)).toEqual(["1.5", "1.5", "1.5", "1.5", "1.5"]);
+    expect(["0", "-0.000", "0e10", -0].map(decimal)).toEqual(["0", "0", "0", "0"]);
+    expect(decimal("-120")).toBe("-120");
+    expect(decimal(1e21)).toBe("1000000000000000000000");
+    expect(decimal(5e-7)).toBe("0.0000005");
+    expect(decimal("0.1000000000000000000000000000001")).toBe("0.1000000000000000000000000000001");
+    for (const bad of ["1.", ".5", "01.5", "1e", "NaN", Infinity, "1e1000001", "1e-1000000", true]) {
+      expect(parseFactValue({ type: "decimal", value: bad }).ok, String(bad)).toBe(false);
+    }
+  });
+
+  it("orders integers and decimals by value, whatever their size", () => {
+    const sorted = ["-10", "-1.5", "-1.25", "0", "0.5", "0.51", "0.6", "2", "10", "10.01", "9".repeat(30)];
+    for (let i = 0; i < sorted.length; i++) {
+      for (let j = 0; j < sorted.length; j++) expect(Math.sign(compareNumbers(sorted[i]!, sorted[j]!)), `${sorted[i]} vs ${sorted[j]}`).toBe(Math.sign(i - j));
+    }
+  });
+
+  it("validates calendar dates, and keeps instants in UTC to the millisecond, from a Date or RFC 3339", () => {
     expect(parseFactValue({ type: "date", value: "2024-02-29" }).ok).toBe(true);
     expect(parseFactValue({ type: "date", value: "2023-02-29" }).ok).toBe(false);
-    expect(parseFactValue({ type: "date_time", value: "2026-07-03T10:12:00+00:00" }).ok).toBe(true);
+    expect(value(parseFactValue({ type: "date", value: new Date("1997-07-22T23:30:00-02:00") }))).toEqual({ type: "date", value: "1997-07-23" });
+    const instant = (input: unknown) => value(parseFactValue({ type: "date_time", value: input }));
+    expect(instant("2026-07-03T10:12:00+00:00")).toEqual({ type: "date_time", value: "2026-07-03T10:12:00.000Z" });
+    expect(instant("1997-07-22T09:00:00+09:00")).toEqual({ type: "date_time", value: "1997-07-22T00:00:00.000Z" });
+    expect(instant("1997-07-22T00:00:00.1239Z")).toEqual({ type: "date_time", value: "1997-07-22T00:00:00.123Z" });
+    expect(instant(new Date(Date.UTC(1997, 6, 22)))).toEqual({ type: "date_time", value: "1997-07-22T00:00:00.000Z" });
+    for (const bad of ["1997-07-22T00:00:00", "9999-12-31T23:30:00-01:00", "0000-01-01T00:30:00+01:00", new Date(Number.NaN), 0]) {
+      expect(parseFactValue({ type: "date_time", value: bad }).ok, String(bad)).toBe(false);
+    }
+  });
+
+  it("returns each value as the JavaScript value that holds it, which a write takes back as the same value", () => {
+    const facts: FactValue[] = [
+      { type: "null" }, { type: "text", value: "Luffy" }, { type: "reference", value: "op:character:luffy" },
+      { type: "number", value: "3000000000000000000000" }, { type: "decimal", value: "0.1" }, { type: "boolean", value: false },
+      { type: "date", value: "1997-07-22" }, { type: "date_time", value: "1997-07-22T00:00:00.000Z" }, { type: "bytes", value: [80, 79] },
+      { type: "list", value: [{ type: "number", value: "1" }] }, { type: "map", value: { bounty: { type: "number", value: "3000000000" } } },
+    ];
+    const natives = facts.map(toValue);
+    expect(natives.slice(0, 6)).toEqual([null, "Luffy", "op:character:luffy", 3000000000000000000000n, "0.1", false]);
+    expect(natives[6]).toEqual(new Date("1997-07-22T00:00:00.000Z"));
+    expect(natives[7]).toEqual(new Date("1997-07-22T00:00:00.000Z"));
+    expect(natives[8]).toEqual(new Uint8Array([80, 79]));
+    expect(natives[9]).toEqual([1n]);
+    expect({ ...(natives[10] as object) }).toEqual({ bounty: 3000000000n });
+    const back = (fact: FactValue, native: unknown): FactValue => {
+      if (fact.type === "list") return { type: "list", value: fact.value.map((item, i) => back(item, (native as unknown[])[i])) };
+      if (fact.type === "map") return { type: "map", value: Object.fromEntries(Object.entries(fact.value).map(([k, item]) => [k, back(item, (native as Record<string, unknown>)[k])])) };
+      return value(parseFactValue(fact.type === "null" ? { type: "null" } : { type: fact.type, value: native }));
+    };
+    expect(facts.map((fact, i) => back(fact, natives[i]))).toEqual(facts);
   });
 
   it("distinguishes URIs and transaction IDs", () => {

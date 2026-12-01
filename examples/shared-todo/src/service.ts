@@ -139,6 +139,7 @@ function isTodoList(input: unknown): input is string {
   return input === TODO_LISTS.todo || input === TODO_LISTS.done;
 }
 
+// A row holds each value as JavaScript does: a reference or a text is a string.
 function bindingString(input: unknown): string | undefined {
-  return isRecord(input) && input["type"] === "string" && typeof input["value"] === "string" ? input["value"] : undefined;
+  return typeof input === "string" ? input : undefined;
 }

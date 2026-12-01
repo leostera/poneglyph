@@ -24,10 +24,11 @@ export const API_TYPES = `declare const poneglyph: {
     /**
      * A Datalog query: atoms field(Entity, Value) joined by shared variables, as in
      * 'app:name'(Task, Name), 'app:status'(Task, "open"). Quote fields in single quotes;
-     * strings are JSON strings; variables start with a capital letter. Comparisons: =, <, <=,
-     * >, >=, startsWith, endsWith, contains. No negation, OR, rules, aggregates or sorting:
-     * do those in code. The first \`limit\` rows (1,000 by default, at most 10,000);
-     * truncated says there were more.
+     * strings are JSON strings; numbers are integers (42) or decimals (4.2); variables start
+     * with a capital letter. Strings match text, references and dates alike. Comparisons: =, <,
+     * <=, >, >=, startsWith, endsWith, contains; = and the rest compare integers and decimals
+     * by value. No negation, OR, rules, aggregates or sorting: do those in code. The first
+     * \`limit\` rows (1,000 by default, at most 10,000); truncated says there were more.
      */
     query(
       datalog: string,
@@ -47,7 +48,13 @@ export const API_TYPES = `declare const poneglyph: {
     }>;
   };
 };
-type Value = { type: "string" | "integer"; value: string };
+/**
+ * A value as JavaScript holds it: text, references (entity ids) and decimals are strings, a
+ * decimal with every digit; numbers are bigints; booleans booleans; dates and date-times Dates;
+ * bytes Uint8Arrays; lists arrays; maps objects; null is null.
+ */
+type Value = string | bigint | boolean | null | Date | Uint8Array | Value[] | { [key: string]: Value };
+/** Each variable's value: the value of the fact the first atom binding it matched. */
 type Row = Record<string, Value>;
 type GraphSummary = {
   id: string;
@@ -73,7 +80,7 @@ return fields.map((f) => f.field);`;
 export const EXECUTE = {
   name: "execute",
   title: "Run code against this Poneglyph instance",
-  description: `Runs JavaScript against this Poneglyph instance and returns what it returns, with anything it logged. Write the body of an async function: await the API below, filter and join in code, and return a small JSON value. The code runs in a sandbox with no network, and the API is read-only.\n\n${API_TYPES}\n\nExample:\n${EXAMPLE}`,
+  description: `Runs JavaScript against this Poneglyph instance and returns what it returns, with anything it logged. Write the body of an async function: await the API below, filter and join in code, and return a small value. It comes back as JSON: bigints as numbers, or as strings of digits past 2^53; Dates as ISO strings; bytes as arrays. The code runs in a sandbox with no network, and the API is read-only.\n\n${API_TYPES}\n\nExample:\n${EXAMPLE}`,
   inputSchema: {
     type: "object",
     properties: { code: { type: "string", description: "The body of an async function. `return` the result." } },
@@ -147,9 +154,19 @@ export function normalizeCode(code: string): string {
 /** The sandbox's module: the API over the binding, a console that keeps what is logged, and the code. */
 export function sandboxModule(code: string): string {
   return `import { WorkerEntrypoint } from "cloudflare:workers";
+// What JSON cannot hold, as the tool's description says: bigints as numbers while exact, else as
+// their digits; bytes as arrays; Maps as objects and Sets as arrays.
+const SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+const encode = (_key, value) => {
+  if (typeof value === "bigint") return value <= SAFE && value >= -SAFE ? Number(value) : value.toString();
+  if (value instanceof Uint8Array) return Array.from(value);
+  if (value instanceof Map) return Object.fromEntries(value);
+  if (value instanceof Set) return Array.from(value);
+  return value;
+};
 const show = (value) => {
   if (typeof value === "string") return value;
-  try { return JSON.stringify(value); } catch { return String(value); }
+  try { return JSON.stringify(value, encode); } catch { return String(value); }
 };
 export default class Run extends WorkerEntrypoint {
   async run() {
@@ -171,7 +188,7 @@ export default class Run extends WorkerEntrypoint {
       const result = await (async () => {
 ${code}
       })();
-      return { ok: true, result: result === undefined ? null : JSON.parse(JSON.stringify(result)), logs };
+      return { ok: true, result: result === undefined ? null : JSON.parse(JSON.stringify(result, encode)), logs };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error), logs };
     }

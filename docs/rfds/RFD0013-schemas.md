@@ -42,7 +42,7 @@ Three facts shaped the design:
    | `schema:field:inverse_functional` | true: a value identifies its entity | `owl:InverseFunctionalProperty` |
    | `schema:field:transitive` | true: A to B and B to C mean A to C | `owl:TransitiveProperty` |
    | `schema:field:symmetric` | true: A to B means B to A | `owl:SymmetricProperty` |
-   | `schema:value:text` and the rest | one per fact value tag: `text`, `number`, `boolean`, `date`, `date_time`, `bytes`, `reference`, `list`, `map`, `null` | `xsd:string`, `xsd:long`, … |
+   | `schema:value:text` and the rest | one per fact value tag: `text`, `number`, `decimal`, `boolean`, `date`, `date_time`, `bytes`, `reference`, `list`, `map`, `null` ([RFD0014](RFD0014-typed-values.md)) | `xsd:string`, `xsd:integer`, `xsd:decimal`, … |
 
    Poneglyph defines these terms, and no graph's facts change them.
 3. **A term's kind is its type fact, else what the schema's use of it implies,** as RDF Schema infers it: what has a domain, a range or a characteristic is a field; what is a domain, a range or a superclass is a class, or a value type when it is one; a field the facts use is a field. A term the facts use but the schema says nothing of is *not declared*.
@@ -54,7 +54,7 @@ Three facts shaped the design:
 
 ## Validation
 
-`tests/node/vocabulary.test.ts` covers reading schema facts into terms: declared, inferred, built-in and undeclared terms, symmetric inverses, type and label fields, and cycles. `tests/node/http.test.ts` declares a library's schema through a binding and reads it back through the console's API: a subclass's instances counted in its superclass, names from a subfield of Label, a functional field with two values, a fact outside the domain, an entity with no class, and a reference outside the range. Each check was disabled once to see its test fail.
+`tests/node/vocabulary.test.ts` covers reading schema facts into terms: declared, inferred, built-in and undeclared terms, symmetric inverses, type and label fields, and cycles. `tests/node/http.test.ts` declares a library's schema through a binding and reads it back through the console's API: a subclass's instances counted in its superclass, names from a subfield of Label, a functional field with two values, a fact outside the domain, an entity with no class, a reference outside the range, and a text in a field whose range is Number. Each check was disabled once to see its test fail.
 
 On the local console (`bun run dev -- --schema`), the One Piece schema of 115 facts declares 5 classes and 17 fields. It reads in under 0.1 s; a class's or a field's usage in 30 to 390 ms, Subject's 4,246 instances (1,537 direct) in 0.17 s. The checks found what the corpus holds: 16 of `onepiece:member_of`'s 635 facts are about subjects of no narrower kind and 4 about crews, one of `onepiece:captain`'s 133 is about a subject, 3 point at subjects, and no wiki page names a class.
 

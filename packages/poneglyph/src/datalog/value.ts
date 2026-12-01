@@ -1,102 +1,116 @@
+// Values as a query sees them (RFD0014). A query matches and compares a fact value by its text, or
+// by its number: text, references, dates, instants, booleans and null are strings, as are bytes,
+// maps and lists nested in lists, as JSON; numbers are integers, and decimals decimals. So a
+// reference matches text with the same characters, and the literal true matches the boolean true.
+//
+// A value a fact gives a variable also keeps that fact value, typed, which is what answers return.
+// A variable that several atoms match keeps the value of the first atom that binds it, in the order
+// the query states them.
+
 import type { FactValue } from "../domain/fact-value.js";
-import { parseInt64String } from "../domain/int64.js";
+import { compareNumbers } from "../domain/numbers.js";
 import { compareUnicodeScalars } from "../domain/string-order.js";
-import { isRecord, parsed, rejected, type ParseResult } from "../domain/result.js";
 
 export type DatalogValue =
   | Readonly<{ type: "string"; value: string }>
-  | Readonly<{ type: "integer"; value: string }>;
+  | Readonly<{ type: "integer"; value: string }>
+  | Readonly<{ type: "decimal"; value: string }>;
 
-export function parseDatalogValue(input: unknown, path = "value"): ParseResult<DatalogValue> {
-  if (!isRecord(input) || typeof input["type"] !== "string") {
-    return rejected(path, "expected a tagged Datalog value");
-  }
-  if (input["type"] === "string" && typeof input["value"] === "string") {
-    return parsed(stringValue(input["value"]));
-  }
-  if (input["type"] === "integer") {
-    const raw = parseInt64String(input["value"], `${path}.value`);
-    return raw.ok ? parsed(integerValue(BigInt(raw.value))) : raw;
-  }
-  return rejected(path, "expected a string or signed 64-bit integer Datalog value");
-}
+/** A value a fact gave a variable: what it matches by, and the fact value it is. */
+export type BoundValue = DatalogValue & Readonly<{ fact: FactValue }>;
 
 export function stringValue(value: string): DatalogValue {
   return Object.freeze({ type: "string", value });
 }
 
-export function integerValue(value: bigint): DatalogValue {
-  return Object.freeze({ type: "integer", value: value.toString() });
+/** An integer, from its canonical digits. */
+export function integerValue(digits: string): DatalogValue {
+  return Object.freeze({ type: "integer", value: digits });
 }
 
-export function factValueToDatalogValues(value: FactValue): readonly DatalogValue[] {
+/** A decimal, from its canonical form. */
+export function decimalValue(canonical: string): DatalogValue {
+  return Object.freeze({ type: "decimal", value: canonical });
+}
+
+/** An entity or a source: a reference, matched by its text. */
+export function referenceValue(id: string): BoundValue {
+  return Object.freeze({ type: "string", value: id, fact: Object.freeze({ type: "reference", value: id }) });
+}
+
+/** What a fact value matches: its items, for a list; else itself. */
+export function factValueToDatalogValues(value: FactValue): readonly BoundValue[] {
   if (value.type === "list") {
-    return Object.freeze(value.value.map(factScalarToDatalogValue));
+    return Object.freeze(value.value.map(boundValue));
   }
-  return Object.freeze([factScalarToDatalogValue(value)]);
+  return Object.freeze([boundValue(value)]);
 }
 
-export function factScalarToDatalogValue(value: FactValue): DatalogValue {
+/** A fact value, with what it matches by. Every tuple a scan reads makes some, so it allocates one object. */
+export function boundValue(fact: FactValue): BoundValue {
+  return Object.freeze({ type: matchType(fact), value: matchText(fact), fact }) as BoundValue;
+}
+
+function matchOf(value: FactValue): DatalogValue {
+  return Object.freeze({ type: matchType(value), value: matchText(value) }) as DatalogValue;
+}
+
+function matchType(value: FactValue): DatalogValue["type"] {
+  return value.type === "number" ? "integer" : value.type === "decimal" ? "decimal" : "string";
+}
+
+function matchText(value: FactValue): string {
   switch (value.type) {
     case "null":
-      return stringValue("null");
+      return "null";
     case "text":
-      return stringValue(value.value);
-    case "number":
-      return numberOrString(value.value);
-    case "boolean":
-      return stringValue(String(value.value));
-    case "bytes":
-      return stringValue(JSON.stringify(value.value));
     case "reference":
     case "date":
     case "date_time":
-      return stringValue(value.value);
+    case "number":
+    case "decimal":
+      return value.value;
+    case "boolean":
+      return String(value.value);
+    case "bytes":
+      return JSON.stringify(value.value);
     case "list":
-      return stringValue(JSON.stringify(value.value.map(toSerdeValue)));
+      return JSON.stringify(value.value.map(toSerdeValue));
     case "map":
-      return stringValue(JSON.stringify(
-        Object.fromEntries(Object.entries(value.value).map(([key, item]) => [key, toSerdeValue(item)])),
-      ));
+      return JSON.stringify(Object.fromEntries(Object.entries(value.value).map(([key, item]) => [key, toSerdeValue(item)])));
   }
 }
 
+/** The item of a fact value that matched `match`: a list's first such item, or the value itself. */
+export function matchedItem(value: FactValue, match: DatalogValue): FactValue {
+  if (value.type !== "list") return value;
+  return value.value.find((item) => sameDatalogValue(matchOf(item), match)) ?? value;
+}
+
+/** Whether two values match: the same kind, and the same text or number. An integer never matches a decimal. */
 export function sameDatalogValue(left: DatalogValue, right: DatalogValue): boolean {
   return left.type === right.type && left.value === right.value;
 }
 
+/** Whether `=` holds: numbers by value, an integer and a decimal too; anything else as it matches. */
+export function equalDatalogValues(left: DatalogValue, right: DatalogValue): boolean {
+  return isNumber(left) && isNumber(right) ? compareNumbers(left.value, right.value) === 0 : sameDatalogValue(left, right);
+}
+
+/** Orders numbers by value, integers and decimals together, and strings by Unicode scalar; nothing else. */
 export function compareDatalogValues(left: DatalogValue, right: DatalogValue): number | undefined {
-  if (left.type !== right.type) return undefined;
-  if (left.type === "integer" && right.type === "integer") {
-    const leftInteger = BigInt(left.value);
-    const rightInteger = BigInt(right.value);
-    return leftInteger < rightInteger ? -1 : leftInteger > rightInteger ? 1 : 0;
-  }
-  if (left.type === "string" && right.type === "string") {
-    return compareUnicodeScalars(left.value, right.value);
-  }
+  if (isNumber(left) && isNumber(right)) return compareNumbers(left.value, right.value);
+  if (left.type === "string" && right.type === "string") return compareUnicodeScalars(left.value, right.value);
   return undefined;
 }
 
-function numberOrString(value: string): DatalogValue {
-  const integer = parseInt64String(value, "number");
-  return integer.ok ? integerValue(BigInt(integer.value)) : stringValue(value);
-}
+const isNumber = (value: DatalogValue): boolean => value.type === "integer" || value.type === "decimal";
 
 function toSerdeValue(value: FactValue): unknown {
   switch (value.type) {
     case "null":
       return { type: "null" };
-    case "text":
-    case "number":
-    case "boolean":
-    case "bytes":
-    case "reference":
-    case "date":
-    case "date_time":
-      return { type: value.type, value: value.value };
-    case "list":
-    case "map":
+    default:
       return { type: value.type, value: value.value };
   }
 }

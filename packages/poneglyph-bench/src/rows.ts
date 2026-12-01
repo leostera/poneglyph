@@ -4,7 +4,8 @@
 // drivers check every answer they get under load against them. Both sides use these functions, so
 // a digest means the same thing in Bun and in a Worker.
 
-export type Row = Readonly<Record<string, Readonly<{ type: string; value: string }>>>;
+/** A query's row as the API returns it: each variable's fact value, tagged with its type. */
+export type Row = Readonly<Record<string, Readonly<{ type: string; value?: unknown }>>>;
 
 /** Each row with its variables sorted, then the rows sorted: equal bags give equal lists, in any order. */
 export function canonicalRows(rows: readonly Row[]): string[] {

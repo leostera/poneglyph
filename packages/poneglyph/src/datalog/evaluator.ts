@@ -1,8 +1,9 @@
 import type { BuiltinName, DatalogQuery, FactClause, Term } from "./ast.js";
 import type { FactSource, FactTuple } from "./fact-source.js";
-import { compareDatalogValues, sameDatalogValue, type DatalogValue } from "./value.js";
+import { compareDatalogValues, equalDatalogValues, sameDatalogValue, type BoundValue, type DatalogValue } from "./value.js";
 
-export type Binding = ReadonlyMap<string, DatalogValue>;
+/** A variable's value: the fact value of the first atom that bound it, with what it matches by. */
+export type Binding = ReadonlyMap<string, BoundValue>;
 
 export type EvaluationOptions = Readonly<{
   maxResults?: number;
@@ -66,7 +67,7 @@ async function* evaluateQueryFacts(
     else yield* evaluateFinalJoinConcurrently(clauses, facts, signal);
     return;
   }
-  yield* evaluateFacts(clauses, facts, signal, 0, new Map<string, DatalogValue>());
+  yield* evaluateFacts(clauses, facts, signal, 0, new Map<string, BoundValue>());
 }
 
 function canScanFinalJoinConcurrently(clauses: readonly FactClause[]): boolean {
@@ -94,7 +95,7 @@ async function* evaluateFinalJoinConcurrently(
 ): AsyncGenerator<Binding> {
   const final = clauses[2];
   if (!final) return;
-  const prefix = evaluateFacts(clauses.slice(0, -1), facts, signal, 0, new Map<string, DatalogValue>())[Symbol.asyncIterator]();
+  const prefix = evaluateFacts(clauses.slice(0, -1), facts, signal, 0, new Map<string, BoundValue>())[Symbol.asyncIterator]();
   let prefixDone = false;
 
   try {
@@ -143,7 +144,7 @@ async function* evaluateFinalJoinBatched(
   const final = clauses[2];
   if (!final || final.value.kind !== "variable" || !facts.scanValues) return;
   const bindingsByValue = new Map<string, {value: DatalogValue; bindings: Binding[]}>();
-  const prefix = evaluateFacts(clauses.slice(0, -1), facts, signal, 0, new Map<string, DatalogValue>())[Symbol.asyncIterator]();
+  const prefix = evaluateFacts(clauses.slice(0, -1), facts, signal, 0, new Map<string, BoundValue>())[Symbol.asyncIterator]();
   let prefixDone = false;
   let bufferedBindings = 0;
 
@@ -213,7 +214,7 @@ async function* evaluateFacts(
   facts: FactSource,
   signal: AbortSignal | undefined,
   clauseIndex: number,
-  binding: Map<string, DatalogValue>,
+  binding: Map<string, BoundValue>,
 ): AsyncGenerator<Binding> {
   throwIfAborted(signal);
   if (clauseIndex === clauses.length) {
@@ -257,7 +258,7 @@ function resolveTerm(term: Term, binding: Binding): DatalogValue | undefined {
   }
 }
 
-function unify(term: Term, value: DatalogValue, binding: Map<string, DatalogValue>): boolean {
+function unify(term: Term, value: BoundValue, binding: Map<string, BoundValue>): boolean {
   switch (term.kind) {
     case "constant":
       return sameDatalogValue(term.value, value);
@@ -281,7 +282,7 @@ function evaluateBuiltin(
   switch (name) {
     case "=":
     case "eq":
-      return sameDatalogValue(left, right);
+      return equalDatalogValues(left, right);
     case "<":
     case "lt":
     case "before":

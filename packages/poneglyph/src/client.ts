@@ -1,7 +1,6 @@
-import { parseDatalogValue, type DatalogValue } from "./datalog/value.js";
 import { parseDatalogQuery } from "./datalog/parser.js";
 import { parseFactDrafts } from "./domain/fact.js";
-import type { FactValue } from "./domain/fact-value.js";
+import { parseFactValue, toValue, type FactValueInput, type Value } from "./domain/fact-value.js";
 import { parseGraphId, type GraphId } from "./domain/graph-id.js";
 import { isRecord, type ParseError } from "./domain/result.js";
 import { parseClientRequestToken, parseTransactionId, type TransactionId } from "./domain/identifiers.js";
@@ -26,11 +25,12 @@ export type DatabaseConfig = Readonly<{
 
 export type GraphDefinition = Readonly<{ id: string }>;
 
+/** A fact to write. Its value may hold the JavaScript values queries return, such as a bigint or a Date. */
 export type FactInput = Readonly<{
   source: string;
   entity: string;
   field: string;
-  value: FactValue;
+  value: FactValueInput;
   retraction?: boolean;
 }>;
 
@@ -54,7 +54,8 @@ export type QueryOptions = Readonly<{
 /** `replayed`: a retry with the same client request token, answered from the first write. */
 export type TransactionReceipt = Readonly<{ txId: TransactionId; replayed: boolean; readToken: ReadToken }>;
 
-export type QueryBinding = Readonly<Record<string, DatalogValue>>;
+/** A query's row: each variable's value, as JavaScript holds it (`Value`). */
+export type QueryBinding = Readonly<Record<string, Value>>;
 
 export type QueryResult = Readonly<{
   rows: readonly QueryBinding[];
@@ -371,13 +372,13 @@ function parseQueryResult(input: Record<string, unknown>): QueryResult {
 
 function parseQueryBinding(input: unknown, index: number): QueryBinding {
   if (!isRecord(input)) throw new PoneglyphProtocolError(`Poneglyph query row ${index} is not an object`);
-  const binding: Record<string, DatalogValue> = Object.create(null) as Record<string, DatalogValue>;
+  const binding: Record<string, Value> = Object.create(null) as Record<string, Value>;
   for (const [variable, value] of Object.entries(input)) {
-    const parsedValue = parseDatalogValue(value, `rows[${index}].${variable}`);
+    const parsedValue = parseFactValue(value, `rows[${index}].${variable}`);
     if (!parsedValue.ok) {
       throw new PoneglyphProtocolError(`Poneglyph query row ${index} contains an invalid binding for ${variable}`);
     }
-    binding[variable] = parsedValue.value;
+    binding[variable] = toValue(parsedValue.value);
   }
   return Object.freeze(binding);
 }

@@ -1,11 +1,10 @@
 import { parseUri } from "../domain/identifiers.js";
 import { parsed, rejected, type ParseError, type ParseResult } from "../domain/result.js";
 import { createDatalogQuery, type BuiltinClause, type BuiltinName, type DatalogQuery, type FactClause, type Term } from "./ast.js";
-import { integerValue, stringValue } from "./value.js";
+import { parseDecimal } from "../domain/numbers.js";
+import { decimalValue, integerValue, stringValue } from "./value.js";
 
 const MAX_QUERY_LENGTH = 8_192;
-const I64_MIN = -(1n << 63n);
-const I64_MAX = (1n << 63n) - 1n;
 const BUILTINS = new Set<BuiltinName>([
   "=", "<", "<=", ">", ">=", "eq", "lt", "lte", "gt", "gte",
   "before", "after", "contains", "startsWith", "endsWith",
@@ -14,7 +13,8 @@ const BUILTINS = new Set<BuiltinName>([
 type Token =
   | Readonly<{ kind: "identifier" | "quoted_identifier"; value: string; offset: number }>
   | Readonly<{ kind: "string"; value: string; offset: number }>
-  | Readonly<{ kind: "integer"; value: bigint; offset: number }>
+  /** An integer or a decimal literal, in its canonical form. */
+  | Readonly<{ kind: "integer" | "decimal"; value: string; offset: number }>
   | Readonly<{ kind: "punctuation"; value: "(" | ")" | "," | "!"; offset: number }>
   | Readonly<{ kind: "operator"; value: "=" | ">" | ">=" | "<" | "<="; offset: number }>;
 
@@ -66,15 +66,30 @@ function tokenize(source: string): ParseResult<readonly Token[]> {
       continue;
     }
     if (isDigit(character) || (character === "-" && isDigit(source[offset + 1] ?? ""))) {
+      // An integer of any size, or a decimal: digits with a fraction (1.5) or an exponent (15e-1).
       const start = offset;
       offset += character === "-" ? 1 : 0;
       while (isDigit(source[offset] ?? "")) offset += 1;
-      const text = source.slice(start, offset);
-      const value = BigInt(text);
-      if (value < I64_MIN || value > I64_MAX) {
-        return rejected("query", "integer literal is outside the signed 64-bit range", start);
+      let decimal = false;
+      if (source[offset] === "." && isDigit(source[offset + 1] ?? "")) {
+        decimal = true;
+        offset += 1;
+        while (isDigit(source[offset] ?? "")) offset += 1;
       }
-      tokens.push({ kind: "integer", value, offset: start });
+      const sign = source[offset + 1] === "+" || source[offset + 1] === "-" ? 1 : 0;
+      if ((source[offset] === "e" || source[offset] === "E") && isDigit(source[offset + 1 + sign] ?? "")) {
+        decimal = true;
+        offset += 1 + sign;
+        while (isDigit(source[offset] ?? "")) offset += 1;
+      }
+      const text = source.slice(start, offset);
+      if (!decimal) {
+        tokens.push({ kind: "integer", value: BigInt(text).toString(), offset: start });
+        continue;
+      }
+      const value = parseDecimal(text.replace(/^(-?)0+(?=[0-9])/, "$1"), "query");
+      if (!value.ok) return rejected("query", value.error.message, start);
+      tokens.push({ kind: "decimal", value: value.value, offset: start });
       continue;
     }
 
@@ -245,6 +260,9 @@ class Parser {
 
     if (token.kind === "integer") {
       return parsed(Object.freeze({ kind: "constant", value: integerValue(token.value) }));
+    }
+    if (token.kind === "decimal") {
+      return parsed(Object.freeze({ kind: "constant", value: decimalValue(token.value) }));
     }
     if (token.kind === "string" || token.kind === "quoted_identifier") {
       return parsed(Object.freeze({ kind: "constant", value: stringValue(token.value) }));

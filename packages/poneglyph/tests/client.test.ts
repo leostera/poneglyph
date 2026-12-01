@@ -145,8 +145,13 @@ describe("Poneglyph TypeScript HTTP client", () => {
   it("parses query bindings, the watermark, the consistency and the metrics", async () => {
     const network = createFetch((request) => jsonResponse(answer(request, {
       rows: [{
-        Service: { type: "string", value: "app:service:auth-api" },
-        Task: { type: "string", value: "app:task:rotate-key" },
+        Service: { type: "reference", value: "app:service:auth-api" },
+        Task: { type: "reference", value: "app:task:rotate-key" },
+        Priority: { type: "number", value: "12345678901234567890" },
+        Cost: { type: "decimal", value: "0.1" },
+        Blocked: { type: "boolean", value: true },
+        Due: { type: "date_time", value: "2026-12-01T09:00:00.000Z" },
+        Tags: { type: "list", value: [{ type: "text", value: "security" }] },
       }],
       watermark: 12,
     })));
@@ -159,7 +164,11 @@ describe("Poneglyph TypeScript HTTP client", () => {
     expect(network.requests[0]?.body["consistency"]).toBeUndefined();
     expect(result.watermark).toBe(12);
     expect(result.consistency).toBe("own-writes");
-    expect(result.rows[0]?.["Task"]).toEqual({ type: "string", value: "app:task:rotate-key" });
+    // Each value is the JavaScript value that holds it.
+    expect({ ...result.rows[0] }).toEqual({
+      Service: "app:service:auth-api", Task: "app:task:rotate-key", Priority: 12345678901234567890n, Cost: "0.1",
+      Blocked: true, Due: new Date("2026-12-01T09:00:00.000Z"), Tags: ["security"],
+    });
     expect(result.metrics).toEqual(metrics);
   });
 

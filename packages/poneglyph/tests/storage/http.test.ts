@@ -37,7 +37,7 @@ describe("the graph routes", () => {
     const read = await post(`/v1/graphs/${graph}/query`, { query: `'test:status'(Task, Status)`, readToken: receipt["readToken"] });
     expect(read.status).toBe(200);
     const answer = await json(read);
-    expect(answer).toMatchObject({ consistency: "own-writes", rows: [{ Task: { type: "string", value: "app:task:1" }, Status: { type: "string", value: "open" } }] });
+    expect(answer).toMatchObject({ consistency: "own-writes", rows: [{ Task: { type: "reference", value: "app:task:1" }, Status: { type: "text", value: "open" } }] });
     expect(answer["snapshotSeq"]).toBeUndefined();
 
     const schema = await json(await post(`/v1/graphs/${graph}/schema`, { readToken: answer["readToken"] }));

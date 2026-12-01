@@ -17,6 +17,7 @@ import { Log, LogLevel, Miniflare } from "miniflare";
 import { test } from "vitest";
 import type { FactInput } from "../../src/index.js";
 import { equalBag, Model, type Row } from "./model.js";
+import { parse, stringify } from "./tagged-json.js";
 
 type Receipt = { txId: string; replayed: boolean; readToken: string };
 type Answer = { rows: Row[]; watermark: number; readToken: string };
@@ -26,7 +27,15 @@ type Written = { token: string; facts: FactInput[]; txId: string };
 const SESSIONS = 4;
 const FIELDS = ["test:f0", "test:f1", "test:f2"];
 const SOURCES = ["test:s0", "test:s1"];
-const VALUES = ["v0", "v1", "v2"];
+// Values of every scalar type, some in several forms that are one value: a retraction in one form
+// retracts an assertion in another.
+const VALUES: FactInput["value"][] = [
+  { type: "text", value: "v0" }, { type: "text", value: "v1" }, { type: "reference", value: "test:r0" }, { type: "boolean", value: true },
+  { type: "number", value: 7n }, { type: "number", value: "7" }, { type: "number", value: 2n ** 70n }, { type: "number", value: (2n ** 70n).toString() },
+  { type: "decimal", value: "1.50" }, { type: "decimal", value: 1.5 }, { type: "decimal", value: "15e-1" }, { type: "decimal", value: "0.1" },
+  { type: "date_time", value: "1997-07-22T09:00:00+09:00" }, { type: "date_time", value: new Date("1997-07-22T00:00:00Z") },
+  { type: "list", value: [{ type: "number", value: 1n }, { type: "decimal", value: "2.0" }] },
+];
 
 /** A seeded xorshift32 in [0, 1), so a failure names the seed that found it. */
 function random(seed: number): () => number {
@@ -67,8 +76,8 @@ test("random histories through the binding match the model while the graph grows
     await runtime.ready;
     const active = runtime;
     const call = async <T>(path: string, body: Record<string, unknown>): Promise<{ ok: true; value: T } | { ok: false; failure: Failure }> => {
-      const response = await active.dispatchFetch(`https://driver.test${path}`, { method: "POST", body: JSON.stringify(body) });
-      const json = await response.json();
+      const response = await active.dispatchFetch(`https://driver.test${path}`, { method: "POST", body: stringify(body) });
+      const json = parse(await response.text());
       return response.ok ? { ok: true, value: json as T } : { ok: false, failure: json as Failure };
     };
 
@@ -94,7 +103,7 @@ test("random histories through the binding match the model while the graph grows
             if (answer.ok) return answer.value;
             // A retryable failure may or may not have stored the write: only a token makes trying again safe.
             if (answer.failure.retryable === true && token !== undefined && attempt < 3) continue;
-            throw new Error(label(`write failed: ${JSON.stringify(answer.failure)}`));
+            throw new Error(label(`write failed: ${stringify(answer.failure)}`));
           }
         };
 
@@ -103,7 +112,7 @@ test("random histories through the binding match the model while the graph grows
           const r = rand();
           if (r < 0.5 || written.length === 0) {
             const facts = Array.from({ length: 1 + Math.floor(rand() * 3) }, (): FactInput => ({
-              source: pick(SOURCES), entity: `test:p${s}-${Math.floor(rand() * 3)}`, field: pick(FIELDS), value: { type: "text", value: pick(VALUES) }, retraction: rand() < 0.3,
+              source: pick(SOURCES), entity: `test:p${s}-${Math.floor(rand() * 3)}`, field: pick(FIELDS), value: pick(VALUES), retraction: rand() < 0.3,
             }));
             const token = rand() < 0.75 ? `p${s}-${n}` : undefined;
             for (const f of facts) if (f.retraction === true && !model.isActive(f)) seen.inactiveRetractions++;
@@ -125,13 +134,13 @@ test("random histories through the binding match the model while the graph grows
             const first = pick(written);
             const other = first.facts.map((f, i) => (i === 0 ? { ...f, value: { type: "text" as const, value: "other" } } : f));
             const answer = await call<Receipt>("/transact", { graphId, facts: other, clientRequestToken: first.token, ...(readToken === undefined ? {} : { readToken }) });
-            assert.ok(!answer.ok && answer.failure.status === 409, label(`reuse of ${first.token} with other facts: ${JSON.stringify(answer)}`));
+            assert.ok(!answer.ok && answer.failure.status === 409, label(`reuse of ${first.token} with other facts: ${stringify(answer)}`));
             seen.conflicts++;
           } else {
             const field = pick(FIELDS);
             const answer = await call<Answer>("/query", { graphId, query: `'${field}'(Entity, Value)`, ...(readToken === undefined ? {} : { readToken }) });
-            assert.ok(answer.ok, label(`read failed: ${JSON.stringify(answer)}`));
-            equalBag(answer.value.rows.filter((row) => mine(row["Entity"]!.value)), model.rows(field, mine), label(`read of ${field}`));
+            assert.ok(answer.ok, label(`read failed: ${stringify(answer)}`));
+            equalBag(answer.value.rows.filter((row) => mine(row["Entity"] as string)), model.rows(field, mine), label(`read of ${field}`));
             assert.ok(answer.value.watermark >= watermark, label(`watermark went back from ${watermark} to ${answer.value.watermark}`));
             watermark = answer.value.watermark;
             readToken = answer.value.readToken;
@@ -143,7 +152,7 @@ test("random histories through the binding match the model while the graph grows
 
       const grow = async (partitions: number) => {
         const layout = await call<{ eras: { count: number }[] }>("/resize", { graphId, partitions });
-        assert.ok(layout.ok && layout.value.eras.reduce((n, e) => n + e.count, 0) === partitions, JSON.stringify(layout));
+        assert.ok(layout.ok && layout.value.eras.reduce((n, e) => n + e.count, 0) === partitions, stringify(layout));
       };
       // Index shards tell every partition a new layout within a flush or two. From then on a
       // partition moves on writes of tokens that moved away from it, and the Worker routes by the
@@ -163,7 +172,7 @@ test("random histories through the binding match the model while the graph grows
         const started = Date.now();
         for (;;) {
           const answer = await call<Answer>("/query", { graphId, query: `'${field}'(Entity, Value)` });
-          assert.ok(answer.ok, JSON.stringify(answer));
+          assert.ok(answer.ok, stringify(answer));
           try {
             equalBag(answer.value.rows, all.rows(field), `seed ${seed}: ${field} from the index`);
             break;
@@ -174,7 +183,7 @@ test("random histories through the binding match the model while the graph grows
         }
       }
       const root = await call<{ partitions: number; layout: { version: number } }>("/root", { graphId });
-      assert.ok(root.ok && root.value.partitions === 12 && root.value.layout.version === 3, JSON.stringify(root));
+      assert.ok(root.ok && root.value.partitions === 12 && root.value.layout.version === 3, stringify(root));
     }
   } finally {
     await runtime?.dispose();

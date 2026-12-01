@@ -153,15 +153,18 @@ describe("/mcp through a binding", () => {
       const tasks = poneglyph.graph("tasks");
       const { rows } = await tasks.query("'app:blocks'(Task, Blocked), 'app:title'(Blocked, Title)");
       if (rows.length === 0) return null;
-      return { graphs, blocked: rows.map((r) => r.Title.value) };
+      return { graphs, blocked: rows.map((r) => r.Title) };
     `);
     expect(answer).toEqual({ graphs: ["tasks"], blocked: ["Write the RFD"] });
     // schema() is what its types say: the fields in use, and their values' tags.
     const schema = await execute(`return (await poneglyph.graph("tasks").schema()).fields`);
     expect(schema.structuredContent?.result).toEqual([{ field: "app:blocks", valueTags: ["reference"] }, { field: "app:title", valueTags: ["text"] }]);
+    // What JSON cannot hold comes back as the tool's description says.
+    const encoded = await execute(`return { small: 5n, big: 2n ** 70n, bytes: new Uint8Array([1, 2]), when: new Date(0) }`);
+    expect(encoded.structuredContent?.result).toEqual({ small: 5, big: "1180591620717411303424", bytes: [1, 2], when: "1970-01-01T00:00:00.000Z" });
     const entity = await execute(`return await poneglyph.graph("tasks").entity("tasks:task:1")`);
     expect(entity.structuredContent?.result).toMatchObject({
-      id: "tasks:task:1", facts: [{ field: "app:title", value: { type: "string", value: "Write the RFD" } }], referencedBy: [{ field: "app:blocks", entity: "tasks:task:2" }],
+      id: "tasks:task:1", facts: [{ field: "app:title", value: "Write the RFD" }], referencedBy: [{ field: "app:blocks", entity: "tasks:task:2" }],
     });
   });
 
@@ -272,6 +275,8 @@ describe("the console's hostname, behind Access", () => {
       schema("lib:book:author", "schema:entity:type", ref("schema:kind:field")),
       schema("lib:book:author", "schema:field:domain", ref("lib:kind:book")),
       schema("lib:book:author", "schema:field:range", ref("lib:kind:person")),
+      schema("lib:book:pages", "schema:entity:type", ref("schema:kind:field")),
+      schema("lib:book:pages", "schema:field:range", ref("schema:value:number")),
       fact("lib:book:1", "schema:entity:type", ref("lib:kind:book")),
       fact("lib:book:1", "lib:book:title", text("Dune")),
       fact("lib:book:1", "lib:book:title", text("Dune, the first")),
@@ -282,6 +287,8 @@ describe("the console's hostname, behind Access", () => {
       fact("lib:person:1", "schema:entity:type", ref("lib:kind:person")),
       fact("lib:person:1", "lib:book:title", text("Frank Herbert")),
       fact("lib:note:1", "lib:book:title", text("A note")),
+      fact("lib:book:1", "lib:book:pages", { type: "number", value: "412" }),
+      fact("lib:book:2", "lib:book:pages", text("about 300")),
     ] });
     expect(response.status, await response.clone().text()).toBe(200);
 
@@ -305,11 +312,13 @@ describe("the console's hostname, behind Access", () => {
     expect((books["names"] as Record<string, string>)["lib:book:2"]).toBe("Emma");
     expect(await usage("lib:book:title")).toMatchObject({
       count: 5,
-      domainFit: { checked: 5, fits: 3, untyped: 1, outside: [{ class: "lib:kind:person", facts: 1, sample: ["lib:person:1"] }] },
-      rangeFit: null,
+      domainFit: { checked: 5, fits: 3, untyped: 1, outside: [{ class: "lib:kind:person", facts: 1, sample: [{ entity: "lib:person:1", value: text("Frank Herbert") }] }] },
+      rangeFit: { checked: 5, fits: 5, untyped: 0, outside: [] },
       repeated: { count: 1, sample: ["lib:book:1"] },
     });
-    expect(await usage("lib:book:author")).toMatchObject({ count: 2, rangeFit: { checked: 2, fits: 1, untyped: 0, outside: [{ class: "lib:kind:book", facts: 1, sample: ["lib:book:1"] }] } });
+    // A fact outside a range of classes is out by its value's class; outside a range of value types, by its value's type.
+    expect(await usage("lib:book:author")).toMatchObject({ count: 2, rangeFit: { checked: 2, fits: 1, untyped: 0, outside: [{ class: "lib:kind:book", facts: 1, sample: [{ entity: "lib:book:2", value: ref("lib:book:1") }] }] } });
+    expect(await usage("lib:book:pages")).toMatchObject({ count: 2, rangeFit: { checked: 2, fits: 1, untyped: 0, outside: [{ class: "schema:value:text", facts: 1, sample: [{ entity: "lib:book:2", value: text("about 300") }] }] } });
   });
 
   test("a working index lags by how far its watermark trails; one that stopped is caught up", async () => {

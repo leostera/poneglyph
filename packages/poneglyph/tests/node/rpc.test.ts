@@ -83,8 +83,8 @@ test("graph-scoped native RPC preserves writes and results, reads the caller's w
     assert.equal((seeded.body as Receipt).replayed, true);
 
     const rows = [
-      { E: { type: "string", value: "test:e" }, T: { type: "string", value: "hello" } },
-      { E: { type: "string", value: "test:e" }, T: { type: "string", value: "hello" } },
+      { E: "test:e", T: "hello" },
+      { E: "test:e", T: "hello" },
     ];
     for (const receipt of [a, b, seeded.body as Receipt]) {
       const title = await call("/query", { readToken: receipt.readToken });
@@ -95,12 +95,12 @@ test("graph-scoped native RPC preserves writes and results, reads the caller's w
       assert.equal(typeof (title.body as Answer).metrics["totalMs"], "number");
     }
     const integer = await call("/integer", { readToken: a.readToken });
-    assert.deepEqual((integer.body as Answer).rows, [{ Value: { type: "integer", value: "9007199254740993" } }]);
+    assert.deepEqual((integer.body as Answer).rows, [{ Value: { bigint: "9007199254740993" } }], "a number crosses RPC as a bigint, every digit kept");
     const pointed = await call("/pointed-join", { readToken: a.readToken });
     assert.equal(pointed.status, 200, JSON.stringify(pointed.body));
     assert.deepEqual((pointed.body as Answer).rows, [
-      { T: { type: "string", value: "hello" }, S: { type: "string", value: "active" } },
-      { T: { type: "string", value: "hello" }, S: { type: "string", value: "active" } },
+      { T: "hello", S: "active" },
+      { T: "hello", S: "active" },
     ]);
     const oneShot = await call("/one-shot", { readToken: a.readToken });
     assert.equal(oneShot.status, 200, JSON.stringify(oneShot.body));
@@ -117,13 +117,13 @@ test("graph-scoped native RPC preserves writes and results, reads the caller's w
     assert.equal(change.status, 200, JSON.stringify(change.body));
     const changed = await call("/one-shot", { readToken: (change.body as Receipt).readToken });
     assert.deepEqual((changed.body as Answer).rows, [
-      { T: { type: "string", value: "hello" }, S: { type: "string", value: "inactive" } },
-      { T: { type: "string", value: "hello" }, S: { type: "string", value: "inactive" } },
+      { T: "hello", S: "inactive" },
+      { T: "hello", S: "inactive" },
     ], "a retraction stamped after the read it followed wins");
 
     const own = await call("/own-writes");
     assert.equal(own.status, 200, JSON.stringify(own.body));
-    assert.deepEqual((own.body as { read: Answer }).read.rows, [{ T: { type: "string", value: "fresh" } }], "a handle reads its own writes");
+    assert.deepEqual((own.body as { read: Answer }).read.rows, [{ T: "fresh" }], "a handle reads its own writes");
 
     const schema = await call("/schema", { readToken: a.readToken });
     assert.equal(schema.status, 200, JSON.stringify(schema.body));
@@ -138,6 +138,12 @@ test("graph-scoped native RPC preserves writes and results, reads the caller's w
     assert.equal((await call("/second")).status, 200); // the same request token on another graph, with other facts
     const isolated = await call("/query", { readToken: a.readToken });
     assert.deepEqual((isolated.body as Answer).rows, rows, "no cross-graph leak");
+    const typed = await call("/typed");
+    assert.equal(typed.status, 200, JSON.stringify(typed.body));
+    assert.deepEqual(typed.body, {
+      row: { E: "test:t", Count: { bigint: (2n ** 70n).toString() }, Price: "19.9", At: { date: "1997-07-22T00:00:00.000Z" }, Raw: { bytes: [1, 2] }, Done: true },
+      left: {},
+    }, "values cross RPC as JavaScript values, and written back retract the same facts");
     const conflict = await call("/conflict");
     assert.equal(conflict.status, 400);
     assert.deepEqual(conflict.body, { name: "PoneglyphRequestError", message: "client request token was used with different facts", status: 409, retryable: false });
