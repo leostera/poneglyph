@@ -157,7 +157,7 @@ Every response returns the token merged with what that call learned, and drops t
 
 ### Retraction and limits
 
-A tuple is active when its last write in key order asserts it. That is what the conformance oracle computes today (`Model.commit`, [`tests/conformance/model.ts`](../../tests/conformance/model.ts)), except that the oracle refuses the inactive retraction (`canCommit`) where this design stores it. Projections follow the same rule. No write is checked against the graph's state, so the two per-entity 413 limits cannot be enforced when a write commits. The per-call limits (1,000 facts, 1,000,000 bytes) and the query budgets (`MAX_QUERY_TUPLES` and the response byte budgets) stay.
+A tuple is active when its last write in key order asserts it. That is what the independent model computes (`Model.commit`, [`packages/poneglyph/tests/node/model.ts`](../../packages/poneglyph/tests/node/model.ts)), which stores the inactive retraction as this design does; the conformance oracle of the old storage refused it. Projections follow the same rule. No write is checked against the graph's state, so the two per-entity 413 limits cannot be enforced when a write commits. The per-call limits (1,000 facts, 1,000,000 bytes) and the query budgets (`MAX_QUERY_TUPLES` and the response byte budgets) stay.
 
 ### Failures
 
@@ -232,7 +232,7 @@ Still open from the prototype: a hot field's index lives on one shard (one shard
 ## Validation
 
 - **Spec first.** `specs/partitioned-writes.ts` is in `bun run specs:check` and CI. Specs to write before their code: resizing a graph's partitions (written: `specs/growing-partitions.ts`, RFD0011), compaction against readers that hold an old manifest, and index shards merging epochs across a restart.
-- **The oracle.** The model in `tests/conformance/model.ts` changes in three ways: an inactive retraction is stored, a write's position comes from its key, and a read is checked against the model at its watermark plus the caller's session. The tests that expect 422 `inactive-fact-retraction` (`packages/poneglyph/tests/integrated-storage.test.ts:502`, `packages/poneglyph/tests/transaction-diagnostics.test.ts:7`) change with it. The focused tier gates each slice and the small tier the cutover.
+- **The oracle.** The model, now `packages/poneglyph/tests/node/model.ts`, stores an inactive retraction, and `properties.test.ts` checks a built instance against it through its binding: every read with a session's token equals that session's model, and a read without one converges on the whole model once indexed. The conformance suite of the old storage was deleted on 2026-12-01, with nothing left for it to drive.
 - **Measurements.** Raw data and the scripts that produce it are kept for every run (leo-code-bench). The hosted baseline of today's storage was not taken before the cutover; the owner judged the prototype's results enough to decide (2026-11-30).
 
 ## Slices

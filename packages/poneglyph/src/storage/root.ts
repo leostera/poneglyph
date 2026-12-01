@@ -248,7 +248,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
 
   /** Grows the graph to `partitions` now, as its load would. For operators and tests. */
   async resize(input: Readonly<{ graph: string; partitions: number }>): Promise<Layout> {
-    await this.layout(input);
+    await this.layout({ graph: input.graph });
     if (!Number.isSafeInteger(input.partitions) || input.partitions > MAX_PARTITIONS) throw new RangeError(`a graph has at most ${MAX_PARTITIONS} partitions`);
     if (this.pending !== null) await this.publishGrowth();
     if (input.partitions <= partitionCount(this.current!)) return this.current!;
@@ -257,7 +257,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
 
   /** Splits an index shard now, as its asking would. For operators and tests. */
   async split(input: Readonly<{ graph: string; prefix: number }>): Promise<Layout> {
-    await this.layout(input);
+    await this.layout({ graph: input.graph });
     if (this.pending !== null) await this.publishGrowth();
     const leaf = this.current!.shards.find((l) => l.prefix === input.prefix);
     if (leaf === undefined) throw new RangeError(`the graph has no index shard ${input.prefix}`);

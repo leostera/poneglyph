@@ -41,7 +41,6 @@ This is a Bun workspace. Install **Bun 1.4.2** and **Node.js 26**: Bun manages d
 | [`packages/poneglyph-mcp`](packages/poneglyph-mcp/) | Reusable read-only Agents SDK MCP tools/handler and HTTP composition |
 | [`packages/poneglyph-bench`](packages/poneglyph-bench/) | Hosted benchmarks: an open-loop load generator, query pools, results and charts |
 | [`packages/write-path-bench`](packages/write-path-bench/) | The pinned One Piece corpus, prepared as facts |
-| [`tests/conformance`](tests/conformance/) | Independent correctness oracle and disk-backed E2E tests within the root test battery |
 | [`examples/quickstart`](examples/quickstart/), [`examples/shared-todo`](examples/shared-todo/) | Apps that bind an instance: the smallest one, and a shared TODO list with live updates |
 | [`sites/poneglyph.dev`](sites/poneglyph.dev/) | The project's landing page |
 
@@ -52,11 +51,10 @@ bun install --frozen-lockfile
 bun test                   # the complete unified Vitest battery
 bun run check              # workspace typechecks and the same test battery
 bun run build              # the package, the instance Worker, and every example and site
-bun run test:focused       # optional focused correctness subset
-# bun run test:small       # optional declared-case warm/cold checkpoint
+bun run specs:check        # every tsmodel spec
 ```
 
-At the repository root, `bun test`, `bun run test`, and `bun run check` all enter one Vitest test battery configured by [`vitest.config.ts`](vitest.config.ts). It contains separate Worker/Miniflare and Node-environment projects, including the independent oracle and disk-backed crash/recovery scenarios; these are coverage groups in one runner, not a separate conformance package or local-versus-remote test system. Bun discovers only a small compatibility wrapper that starts the Vitest command. No hosted tests, corpus loads or performance benchmarks run by default. The conformance oracle in `tests/conformance` still drives the storage RFD0008 replaced, and is being moved onto the new storage; until then the battery does not certify it.
+At the repository root, `bun test`, `bun run test`, and `bun run check` all enter one Vitest test battery configured by [`vitest.config.ts`](vitest.config.ts). It contains separate Worker/Miniflare and Node-environment projects: storage tests on real partitions, index shards and R2, and property tests that drive a built instance through its binding with random writes, retries, reused tokens, retractions and reads while its graphs grow, checked against an independent model ([`packages/poneglyph/tests/node/model.ts`](packages/poneglyph/tests/node/model.ts)). Bun discovers only a small compatibility wrapper that starts the Vitest command. No hosted tests, corpus loads or performance benchmarks run by default.
 
 ## Try it locally
 

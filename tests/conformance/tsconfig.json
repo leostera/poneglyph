@@ -1,8 +1,0 @@
-{
-  "compilerOptions": {
-    "target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext",
-    "strict": true, "noUncheckedIndexedAccess": true, "skipLibCheck": true,
-    "types": ["node", "@cloudflare/workers-types"], "noEmit": true
-  },
-  "include": ["*.ts", "worker/*.ts", "../../packages/poneglyph/.cloudflare/types/index.d.ts", "../../packages/poneglyph/src/todo_demo/env.d.ts"]
-}

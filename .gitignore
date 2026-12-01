@@ -42,6 +42,3 @@ target
 tests/fixtures/cache/
 
 # Local correctness-runner output; historical artifacts remain unchanged.
-/packages/conformance/results/
-/packages/conformance/.artifacts/
-/tests/conformance/results/
