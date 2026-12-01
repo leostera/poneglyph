@@ -156,11 +156,11 @@ The vocabulary covers labels and docs, a class's superclasses (`subclassOf`), a 
 ## Upgrading
 
 ```sh
-bun add @leostera/poneglyph@0.2
+bun add @leostera/poneglyph@0.3
 bun run deploy
 ```
 
-Releases are MAJOR.minor, and the patch number stays 0: `0.1.0`, `0.2.0`, … Before 1.0 any minor release may break, and `^0.2.0` never upgrades across one, so read the release's notes before you change the version. The instance project needs no other change: `index.ts` re-exports whatever the package's instance Worker exports.
+Releases are MAJOR.minor, and the patch number stays 0: `0.1.0`, `0.2.0`, `0.3.0`, … Before 1.0 any minor release may break, and `^0.3.0` never upgrades across one, so read the release's notes before you change the version. The instance project needs no other change: `index.ts` re-exports whatever the package's instance Worker exports.
 
 ## Never change once there is data
 
