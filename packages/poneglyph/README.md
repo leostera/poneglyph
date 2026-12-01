@@ -33,8 +33,8 @@ type Env = { PONEGLYPH: Service<PoneglyphService> };
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     using graph = await env.PONEGLYPH.getGraph({ graphId: "release-assistant" });
-    // Keep the token and the exact facts if you may need to retry after unknown delivery.
-    const { txId, readToken } = await graph.transact([
+    // Keep the token and the exact facts if you may need to retry after an unavailable write.
+    const written = await graph.transact([
       {
         source: "agent:release-assistant",
         entity: "app:service:auth-api",
@@ -48,16 +48,20 @@ export default {
         value: { type: "text", value: "open" },
       },
     ], { clientRequestToken: "release:seed-001" });
+    if (!written.ok) return Response.json(written.error, { status: 400 });
     // The handle sends the read token of its last answer, so this query sees the write at once.
-    const { rows, watermark } = await graph.query(
+    const read = await graph.query(
       'app:service:blocked-by(Service, Task), app:task:status(Task, "open")',
     );
+    if (!read.ok) return Response.json(read.error, { status: 400 });
+    const { txId, readToken } = written.value;
+    const { rows, watermark } = read.value;
     return Response.json({ txId, readToken, watermark, rows });
   },
 };
 ```
 
-`getGraph` checks the app's grant and returns a handle with `transact`, `query` and `getSchema`; a read-only grant's handle refuses `transact`. Two complete apps do this: the [quickstart](../../examples/quickstart/) and a shared [TODO list](../../examples/shared-todo/) with live updates. For one independent read, `env.PONEGLYPH.query({ graphId, query, readToken? })` returns the answer without a handle, in its own execution context and request budgets.
+`getGraph` returns a handle with `transact`, `query` and `getSchema`. Every operation answers a plain `Result` (`{ ok: true, value }` or `{ ok: false, error }`), so the same typed value crosses Workers RPC and Durable Objects without rebuilding ([RFD0015](../../docs/rfds/RFD0015-results.md)): a read-only grant's handle answers `{ ok: false, error: { kind: "denied", … } }` from `transact`. Two complete apps do this: the [quickstart](../../examples/quickstart/) and a shared [TODO list](../../examples/shared-todo/) with live updates. For one independent read, `env.PONEGLYPH.query({ graphId, query, readToken? })` returns the result without a handle, in its own execution context and request budgets.
 
 ## Values
 
@@ -168,9 +172,9 @@ Releases are MAJOR.minor, and the patch number stays 0: `0.1.0`, `0.2.0`, … Be
 A graph's index trails its writes by a few seconds: a query reads the index at the graph's **watermark**, the newest moment it holds every write of. A write is acknowledged once its partition has stored it, before the index has it. Each graph handle therefore keeps a **read token**, merged from every answer it gets and sent with every call, and a query adds the caller's own writes above the watermark: one handle always reads its own writes. Other callers see them once the watermark passes them.
 
 - `readToken` sends another token for one call instead, such as the `readToken` of an answer another request got. The handle's own token is left as it is.
-- `consistency: "snapshot"` reads at a watermark that covers the token's writes, waiting up to five seconds for the index (then a retryable 503), instead of adding them from partitions: every caller reading at that watermark gets the same answer. The default is `"own-writes"`.
+- `consistency: "snapshot"` reads at a watermark that covers the token's writes, waiting up to five seconds for the index (then `{ ok: false, error: { kind: "unavailable", … } }`), instead of adding them from partitions: every caller reading at that watermark gets the same answer. The default is `"own-writes"`.
 
-The instance mints a transaction ID for each submission and returns it only in the successful receipt, `{ txId, replayed, readToken }`. Errors do not expose it, because delivery may be unknown. Nothing retries automatically. To retry one logical request safely, provide the same optional `clientRequestToken` (a non-empty string of at most 256 UTF-8 bytes) and exact facts: within the graph's token window (five minutes by default) a retry answers with the original transaction and `replayed: true`, concurrent duplicates share one outcome, and changed facts are refused with 409. After the window, the same call is a new transaction, ordered after everything before it. Without a token, each submission is a new transaction.
+The instance mints a transaction ID for each submission and returns it only in the successful receipt, `{ txId, replayed, readToken }`. Failures do not expose it, because delivery may be unknown (`kind: "unavailable"`). Nothing retries automatically. To retry one logical request safely, provide the same optional `clientRequestToken` (a non-empty string of at most 256 UTF-8 bytes) and exact facts: within the graph's token window (five minutes by default) a retry answers with the original transaction and `replayed: true`, concurrent duplicates share one outcome, and changed facts answer `{ ok: false, error: { kind: "conflict", … } }`. After the window, the same call is a new transaction, ordered after everything before it. Without a token, each submission is a new transaction.
 
 ## API and architecture limits
 
@@ -180,7 +184,7 @@ The instance stores each graph in partitioned logs ([RFD0008](../../docs/rfds/RF
 
 ## The HTTP client
 
-`createDatabase({ url, graphId })` speaks Poneglyph's graph routes over HTTP (`/v1/graphs/:id/transactions`, `query`, `schema`), with the same calls, read tokens and errors as a graph handle, and accepts `headers` and an injectable `fetch`. An instance serves those routes only over RPC: the instance Worker runs this client in process. Its hostname, when it has a console, serves the console's API and `/mcp`, not these routes.
+`createDatabase({ url, graphId })` speaks Poneglyph's graph routes over HTTP (`/v1/graphs/:id/transactions`, `query`, `schema`), with the same calls, read tokens and `Result` failures as a graph handle, and accepts `headers` and an injectable `fetch`. An instance serves those routes only over RPC: the instance Worker runs this client in process. Its hostname, when it has a console, serves the console's API and `/mcp`, not these routes.
 
 ## Portable fact and query primitives
 

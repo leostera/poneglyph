@@ -2,7 +2,8 @@ import { parseDatalogQuery } from "./datalog/parser.js";
 import { parseFactDrafts } from "./domain/fact.js";
 import { parseFactValue, toValue, type FactValueInput, type Value } from "./domain/fact-value.js";
 import { parseGraphId, type GraphId } from "./domain/graph-id.js";
-import { isRecord, type ParseError } from "./domain/result.js";
+import { err, isRecord, ok, type Result } from "./domain/result.js";
+import { forRead, httpFailure, invalid, unavailable, type Operation, type ReadFailure, type WriteFailure } from "./domain/failure.js";
 import { parseClientRequestToken, parseTransactionId, type TransactionId } from "./domain/identifiers.js";
 import { parseQueryMetrics, type QueryMetrics } from "./domain/query-metrics.js";
 import {
@@ -13,6 +14,8 @@ import { parseGraphSchemaObservation, type GraphSchemaObservation } from "./doma
 export type { QueryMetrics, ReadCosts } from "./domain/query-metrics.js";
 export type { Consistency, ReadToken } from "./domain/read-token.js";
 export type { GraphSchemaObservation, ObservedField, ObservedValueTag } from "./domain/schema-observation.js";
+export type { ReadFailure, WriteFailure } from "./domain/failure.js";
+export type { ParseError, ParseResult, Result } from "./domain/result.js";
 
 export type FetchFunction = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -57,7 +60,7 @@ export type TransactionReceipt = Readonly<{ txId: TransactionId; replayed: boole
 /** A query's row: each variable's value, as JavaScript holds it (`Value`). */
 export type QueryBinding = Readonly<Record<string, Value>>;
 
-export type QueryResult = Readonly<{
+export type QueryAnswer = Readonly<{
   rows: readonly QueryBinding[];
   /** Every write in an epoch at or below this one is reflected, with the caller's own writes above it. */
   watermark: number;
@@ -66,11 +69,15 @@ export type QueryResult = Readonly<{
   metrics: QueryMetrics;
 }>;
 
+/**
+ * A graph's operations (RFD0015). Each answers a Result, a plain object that crosses Workers RPC
+ * as it is, and never throws for what it is given: a failure's kind says what to do about it.
+ */
 export interface GraphClient {
-  readonly id: GraphId;
-  transact(facts: readonly FactInput[], options?: TransactionOptions): Promise<TransactionReceipt>;
-  query(source: string, options?: QueryOptions): Promise<QueryResult>;
-  getSchema(options?: QueryOptions): Promise<GraphSchemaObservation>;
+  readonly id: string;
+  transact(facts: readonly FactInput[], options?: TransactionOptions): Promise<Result<TransactionReceipt, WriteFailure>>;
+  query(source: string, options?: QueryOptions): Promise<Result<QueryAnswer, ReadFailure>>;
+  getSchema(options?: QueryOptions): Promise<Result<GraphSchemaObservation, ReadFailure>>;
 }
 
 export interface DatabaseClient {
@@ -79,53 +86,10 @@ export interface DatabaseClient {
 
 export interface DatabaseWithDefaultGraph extends DatabaseClient, GraphClient {}
 
-export class PoneglyphInputError extends TypeError {
-  readonly path?: string;
-  readonly offset?: number;
-
-  constructor(message: string, parseError?: ParseError) {
-    super(message);
-    this.name = "PoneglyphInputError";
-    if (parseError !== undefined) {
-      this.path = parseError.path;
-      if (parseError.offset !== undefined) this.offset = parseError.offset;
-    }
-  }
-}
-
-export class PoneglyphNetworkError extends Error {
-  constructor(message: string, cause: unknown) {
-    super(message, { cause });
-    this.name = "PoneglyphNetworkError";
-  }
-}
-
-export class PoneglyphRequestError extends Error {
-  readonly status: number;
-  readonly retryable: boolean;
-  readonly retryAfter?: string;
-
-  constructor(input: Readonly<{
-    status: number;
-    message: string;
-    retryable: boolean;
-    retryAfter?: string;
-  }>) {
-    super(input.message);
-    this.name = "PoneglyphRequestError";
-    this.status = input.status;
-    this.retryable = input.retryable;
-    if (input.retryAfter !== undefined) this.retryAfter = input.retryAfter;
-  }
-}
-
-export class PoneglyphProtocolError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "PoneglyphProtocolError";
-  }
-}
-
+/**
+ * A client of an instance's HTTP routes. It throws a TypeError for a config that cannot be right,
+ * such as a URL that is not one or a graph id that is not one; its graphs' operations answer results.
+ */
 export function createDatabase(config: DatabaseConfig & { graphId: string }): DatabaseWithDefaultGraph;
 export function createDatabase(config: DatabaseConfig & { graphId?: undefined }): DatabaseClient;
 export function createDatabase(config: DatabaseConfig): DatabaseClient | DatabaseWithDefaultGraph {
@@ -146,7 +110,7 @@ class Database implements DatabaseClient {
 
   defineGraph(definition: GraphDefinition): GraphClient {
     const graphId = parseGraphId(definition?.id, "graph.id");
-    if (!graphId.ok) throw new PoneglyphInputError(graphId.error.message, graphId.error);
+    if (!graphId.ok) throw new TypeError(`Poneglyph ${graphId.error.path}: ${graphId.error.message}`);
     return new HttpGraphClient(this.transport, graphId.value);
   }
 }
@@ -157,17 +121,17 @@ class DatabaseWithGraph extends Database implements DatabaseWithDefaultGraph {
     this.id = defaultGraph.id;
   }
 
-  readonly id: GraphId;
+  readonly id: string;
 
-  transact(facts: readonly FactInput[], options?: TransactionOptions): Promise<TransactionReceipt> {
+  transact(facts: readonly FactInput[], options?: TransactionOptions): Promise<Result<TransactionReceipt, WriteFailure>> {
     return this.defaultGraph.transact(facts, options);
   }
 
-  query(source: string, options?: QueryOptions): Promise<QueryResult> {
+  query(source: string, options?: QueryOptions): Promise<Result<QueryAnswer, ReadFailure>> {
     return this.defaultGraph.query(source, options);
   }
 
-  getSchema(options?: QueryOptions): Promise<GraphSchemaObservation> {
+  getSchema(options?: QueryOptions): Promise<Result<GraphSchemaObservation, ReadFailure>> {
     return this.defaultGraph.getSchema(options);
   }
 }
@@ -181,66 +145,75 @@ class HttpGraphClient implements GraphClient {
     readonly id: GraphId,
   ) {}
 
-  async transact(facts: readonly FactInput[], options: TransactionOptions = {}): Promise<TransactionReceipt> {
+  async transact(facts: readonly FactInput[], options: TransactionOptions = {}): Promise<Result<TransactionReceipt, WriteFailure>> {
     const drafts = parseFactDrafts(facts);
-    if (!drafts.ok) throw new PoneglyphInputError(drafts.error.message, drafts.error);
+    if (!drafts.ok) return err(invalid(drafts.error));
+    if (!isRecord(options)) return err(invalid({ path: "options", message: "expected an options object" }));
+    if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) return err(invalid({ path: "options.signal", message: "expected an AbortSignal" }));
+    const token = options.clientRequestToken === undefined ? undefined : parseClientRequestToken(options.clientRequestToken, "options.clientRequestToken");
+    if (token !== undefined && !token.ok) return err(invalid(token.error));
+    const readToken = this.readTokenFor(options);
+    if (!readToken.ok) return readToken;
 
-    const token = options.clientRequestToken === undefined
-      ? undefined
-      : parseClientRequestToken(options.clientRequestToken);
-    if (token !== undefined && !token.ok) throw new PoneglyphInputError(token.error.message, token.error);
-
-    const body = {
-      facts: drafts.value,
-      readToken: this.readTokenFor(options),
-      ...(token === undefined ? {} : { clientRequestToken: token.value }),
-    };
-    const response = await this.transport.post(graphPath(this.id, "transactions"), body, options.signal);
-    const txId = parseTransactionId(response["txId"], "receipt.txId");
-    if (!txId.ok || typeof response["replayed"] !== "boolean") {
-      throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid transaction receipt");
-    }
-    return Object.freeze({ txId: txId.value, replayed: response["replayed"], readToken: this.carry(response["readToken"], options) });
+    const body = { facts: drafts.value, readToken: readToken.value, ...(token === undefined ? {} : { clientRequestToken: token.value }) };
+    const answer = await this.transport.post(graphPath(this.id, "transactions"), body, "write", options.signal);
+    if (!answer.ok) return answer;
+    const txId = parseTransactionId(answer.value["txId"], "receipt.txId");
+    const replayed = answer.value["replayed"];
+    if (!txId.ok || typeof replayed !== "boolean") return err(unavailable("write", "Poneglyph answered with an invalid transaction receipt"));
+    const carried = this.carry(answer.value["readToken"], options);
+    if (carried === null) return err(unavailable("write", "Poneglyph answered with an invalid read token"));
+    return ok({ txId: txId.value, replayed, readToken: carried });
   }
 
-  async getSchema(options: QueryOptions = {}): Promise<GraphSchemaObservation> {
-    const response = await this.transport.post(graphPath(this.id, "schema"), this.readBody(options), options.signal);
-    const schema = parseGraphSchemaObservation(response);
-    if (!schema.ok) throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid graph schema observation");
-    this.carry(schema.value.readToken, options);
-    return schema.value;
+  async getSchema(options: QueryOptions = {}): Promise<Result<GraphSchemaObservation, ReadFailure>> {
+    const body = this.readBody(options);
+    if (!body.ok) return body;
+    const answer = await this.transport.post(graphPath(this.id, "schema"), body.value, "read", options.signal);
+    if (!answer.ok) return err(forRead(answer.error));
+    const schema = parseGraphSchemaObservation(answer.value);
+    if (!schema.ok) return err(unavailable("read", "Poneglyph answered with an invalid graph schema observation"));
+    if (this.carry(schema.value.readToken, options) === null) return err(unavailable("read", "Poneglyph answered with an invalid read token"));
+    return ok(schema.value);
   }
 
-  async query(source: string, options: QueryOptions = {}): Promise<QueryResult> {
-    if (typeof source !== "string") throw new PoneglyphInputError("query must be a Datalog string");
+  async query(source: string, options: QueryOptions = {}): Promise<Result<QueryAnswer, ReadFailure>> {
+    if (typeof source !== "string") return err(invalid({ path: "query", message: "expected a Datalog query string" }));
     const parsedQuery = parseDatalogQuery(source);
-    if (!parsedQuery.ok) throw new PoneglyphInputError(parsedQuery.error.message, parsedQuery.error);
+    if (!parsedQuery.ok) return err(invalid(parsedQuery.error));
+    const body = this.readBody(options);
+    if (!body.ok) return body;
 
-    const response = await this.transport.post(graphPath(this.id, "query"), { query: source, ...this.readBody(options) }, options.signal);
-    const result = parseQueryResult(response);
-    this.carry(result.readToken, options);
+    const answer = await this.transport.post(graphPath(this.id, "query"), { query: source, ...body.value }, "read", options.signal);
+    if (!answer.ok) return err(forRead(answer.error));
+    const result = parseQueryAnswer(answer.value);
+    if (!result.ok) return err(unavailable("read", `Poneglyph answered with an invalid query answer: ${result.error}`));
+    if (this.carry(result.value.readToken, options) === null) return err(unavailable("read", "Poneglyph answered with an invalid read token"));
     return result;
   }
 
-  private readBody(options: QueryOptions): Readonly<{ readToken: string; consistency?: Consistency }> {
+  private readBody(options: QueryOptions): Result<Readonly<{ readToken: string; consistency?: Consistency }>, ReadFailure> {
+    if (!isRecord(options)) return err(invalid({ path: "options", message: "expected an options object" }));
+    if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) return err(invalid({ path: "options.signal", message: "expected an AbortSignal" }));
     const consistency = parseConsistency(options.consistency, "options.consistency");
-    if (!consistency.ok) throw new PoneglyphInputError(consistency.error.message, consistency.error);
-    return { readToken: this.readTokenFor(options), ...(options.consistency === undefined ? {} : { consistency: consistency.value }) };
+    if (!consistency.ok) return err(invalid(consistency.error));
+    const readToken = this.readTokenFor(options);
+    if (!readToken.ok) return readToken;
+    return ok({ readToken: readToken.value, ...(options.consistency === undefined ? {} : { consistency: consistency.value }) });
   }
 
-  private readTokenFor(options: Readonly<{ readToken?: string }>): string {
-    if (options.readToken === undefined) return encodeReadToken(this.token);
+  private readTokenFor(options: Readonly<{ readToken?: string }>): Result<string, ReadFailure> {
+    if (options.readToken === undefined) return ok(encodeReadToken(this.token));
     const given = parseReadToken(options.readToken, "options.readToken");
-    if (!given.ok) throw new PoneglyphInputError(given.error.message, given.error);
-    return options.readToken;
+    return given.ok ? ok(options.readToken) : err(invalid(given.error));
   }
 
-  /** The answer's token; merged into this client's own unless the call sent another. */
-  private carry(input: unknown, options: Readonly<{ readToken?: string }>): ReadToken {
+  /** The answer's token, merged into this client's own unless the call sent another; null if it is not one of this session's. */
+  private carry(input: unknown, options: Readonly<{ readToken?: string }>): ReadToken | null {
     const answer = parseReadToken(input, "readToken");
-    if (!answer.ok) throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid read token");
+    if (!answer.ok) return null;
     if (options.readToken === undefined) {
-      if (answer.value.session !== this.token.session) throw new PoneglyphProtocolError("Poneglyph Worker returned a read token of another session");
+      if (answer.value.session !== this.token.session) return null;
       this.token = mergeReadTokens(this.token, answer.value);
     }
     return input as ReadToken;
@@ -265,58 +238,33 @@ class HttpTransport {
     this.fetcher = fetcher;
   }
 
-  async post(
-    path: string,
-    body: unknown,
-    signal?: AbortSignal,
-  ): Promise<Record<string, unknown>> {
+  /** POSTs a JSON body, and answers the response's JSON object, or the failure its status means. */
+  async post(path: string, body: unknown, operation: Operation, signal?: AbortSignal): Promise<Result<Record<string, unknown>, WriteFailure>> {
     const headers = new Headers(this.headers);
     headers.set("content-type", "application/json");
-    const init: RequestInit = {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-    };
+    const init: RequestInit = { method: "POST", headers, body: JSON.stringify(body) };
     if (signal !== undefined) init.signal = signal;
 
     let response: Response;
-    try {
-      response = await this.fetcher(`${this.origin}${this.pathPrefix}${path}`, init);
-    } catch (cause) {
-      throw new PoneglyphNetworkError("Poneglyph request could not reach the Worker", cause);
-    }
-
     let text: string;
     try {
+      response = await this.fetcher(`${this.origin}${this.pathPrefix}${path}`, init);
       text = await response.text();
     } catch (cause) {
-      throw new PoneglyphNetworkError("Poneglyph response could not be read", cause);
+      return err(unavailable(operation, `Poneglyph could not be reached (${cause instanceof Error ? cause.name : "fetch failed"})`));
     }
-    let bodyValue: unknown;
+    let value: unknown;
     try {
-      bodyValue = JSON.parse(text) as unknown;
+      value = JSON.parse(text) as unknown;
     } catch {
-      if (response.ok) throw new PoneglyphProtocolError("Poneglyph Worker returned invalid JSON");
-      bodyValue = { error: text.slice(0, 512) };
+      value = undefined;
     }
-
     if (!response.ok) {
-      const message = isRecord(bodyValue) && typeof bodyValue["error"] === "string"
-        ? bodyValue["error"]
-        : `Poneglyph request failed with HTTP ${response.status}`;
-      const retryAfter = response.headers.get("retry-after") ?? undefined;
-      throw new PoneglyphRequestError({
-        status: response.status,
-        message,
-        retryable: isRecord(bodyValue) && typeof bodyValue["retryable"] === "boolean"
-          ? bodyValue["retryable"]
-          : isRetryableStatus(response.status),
-        ...(retryAfter === undefined ? {} : { retryAfter }),
-      });
+      const message = isRecord(value) && typeof value["error"] === "string" ? value["error"] : `Poneglyph answered HTTP ${response.status}`;
+      return err(httpFailure(operation, response.status, message, response.headers.get("retry-after")));
     }
-
-    if (!isRecord(bodyValue)) throw new PoneglyphProtocolError("Poneglyph Worker returned a non-object response");
-    return bodyValue;
+    if (!isRecord(value)) return err(unavailable(operation, "Poneglyph answered with something that is not a JSON object"));
+    return ok(value);
   }
 }
 
@@ -348,41 +296,36 @@ function parseHeaders(input: HeadersInit | undefined): Headers {
   }
 }
 
-function parseQueryResult(input: Record<string, unknown>): QueryResult {
+/** A query answer as the instance sends it, or what is wrong with it. */
+function parseQueryAnswer(input: Record<string, unknown>): Result<QueryAnswer, string> {
   const watermark = input["watermark"];
-  if (typeof watermark !== "number" || !Number.isSafeInteger(watermark) || watermark < 0) {
-    throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid query watermark");
-  }
+  if (typeof watermark !== "number" || !Number.isSafeInteger(watermark) || watermark < 0) return err("its watermark");
   const consistency = parseConsistency(input["consistency"]);
-  if (!consistency.ok || input["consistency"] === undefined) throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid query consistency");
+  if (!consistency.ok || input["consistency"] === undefined) return err("its consistency");
   const readToken = input["readToken"];
-  if (!parseReadToken(readToken).ok) throw new PoneglyphProtocolError("Poneglyph Worker returned an invalid read token");
+  if (!parseReadToken(readToken).ok) return err("its read token");
   const rows = input["rows"];
-  if (!Array.isArray(rows)) throw new PoneglyphProtocolError("Poneglyph Worker returned invalid query rows");
+  if (!Array.isArray(rows)) return err("its rows");
   const metrics = parseQueryMetrics(input["metrics"]);
-  if (!metrics.ok) throw new PoneglyphProtocolError(`Poneglyph Worker returned invalid query metrics (${metrics.error.path})`);
-  return Object.freeze({
-    rows: Object.freeze(rows.map((row, index) => parseQueryBinding(row, index))),
-    watermark,
-    consistency: consistency.value,
-    readToken: readToken as ReadToken,
-    metrics: metrics.value,
-  });
-}
-
-function parseQueryBinding(input: unknown, index: number): QueryBinding {
-  if (!isRecord(input)) throw new PoneglyphProtocolError(`Poneglyph query row ${index} is not an object`);
-  const binding: Record<string, Value> = Object.create(null) as Record<string, Value>;
-  for (const [variable, value] of Object.entries(input)) {
-    const parsedValue = parseFactValue(value, `rows[${index}].${variable}`);
-    if (!parsedValue.ok) {
-      throw new PoneglyphProtocolError(`Poneglyph query row ${index} contains an invalid binding for ${variable}`);
-    }
-    binding[variable] = toValue(parsedValue.value);
+  if (!metrics.ok) return err(`its metrics (${metrics.error.path})`);
+  const bindings: QueryBinding[] = [];
+  for (const [index, row] of rows.entries()) {
+    const binding = parseQueryBinding(row);
+    if (binding === null) return err(`row ${index}`);
+    bindings.push(binding);
   }
-  return Object.freeze(binding);
+  return ok({ rows: bindings, watermark, consistency: consistency.value, readToken: readToken as ReadToken, metrics: metrics.value });
 }
 
-function isRetryableStatus(status: number): boolean {
-  return status === 408 || status === 423 || status === 429 || status >= 500;
+/** A row's bindings as JavaScript values, as plain objects, so an answer crosses RPC as it is; null if it is not a row. */
+function parseQueryBinding(input: unknown): QueryBinding | null {
+  if (!isRecord(input)) return null;
+  const binding: [string, Value][] = [];
+  for (const [variable, value] of Object.entries(input)) {
+    const parsedValue = parseFactValue(value, variable);
+    if (!parsedValue.ok) return null;
+    binding.push([variable, toValue(parsedValue.value)]);
+  }
+  // fromEntries defines each variable as its own property, whatever its name.
+  return Object.fromEntries(binding);
 }

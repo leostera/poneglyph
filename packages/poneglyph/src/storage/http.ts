@@ -42,17 +42,17 @@ export async function handleGraphRequest(request: Request, env: StorageEnv): Pro
   if (!isRecord(body.value)) return jsonResponse({ error: "request body must be a JSON object", retryable: false }, 400);
   const input = body.value;
   if (action === "graph") return respond(() => createGraph(env, graph, input));
-  if (action === "transactions") return respond(() => transact(env, graph, input));
+  if (action === "transactions") return respond(() => transact(env, graph, input), "write");
   if (action === "query") return respond(() => query(env, graph, input));
   return respond(() => schema(env, graph, input));
 }
 
 /** Runs an operation and answers with its result, or with the failure as `graphFailure` describes it. */
-export async function respond<T>(run: () => Promise<T>): Promise<Response> {
+export async function respond<T>(run: () => Promise<T>, operation: "read" | "write" = "read"): Promise<Response> {
   try {
     return jsonResponse(await run());
   } catch (error) {
-    const failure = graphFailure(error);
+    const failure = graphFailure(error, operation);
     return jsonResponse({ error: failure.message, retryable: failure.retryable }, failure.status, failure.retryable ? { "retry-after": "1" } : undefined);
   }
 }
@@ -64,11 +64,14 @@ export type GraphFailure = Readonly<{ status: number; message: string; retryable
  * else as a retryable 503 that says no more than that storage failed, since a write may or may not
  * be stored.
  */
-export function graphFailure(error: unknown): GraphFailure {
+export function graphFailure(error: unknown, operation: "read" | "write"): GraphFailure {
   if (error instanceof GraphError) return { status: error.status, message: error.message, retryable: error.retryable };
   if (error instanceof RangeError) return { status: 400, message: error.message, retryable: false };
   console.error(JSON.stringify({ event: "graph.failed", error: error instanceof Error ? error.message : String(error) }));
-  return { status: 503, message: "storage failed; a write may or may not be stored", retryable: true };
+  const message = operation === "write"
+    ? "storage failed; the write may have been stored: replay it with the same client request token and facts"
+    : "storage failed; try the read again";
+  return { status: 503, message, retryable: true };
 }
 
 export type JsonBody = Readonly<{ ok: true; value: unknown }> | Readonly<{ ok: false; status: 400 | 413; error: ParseError }>;

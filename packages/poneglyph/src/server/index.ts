@@ -8,11 +8,12 @@
 
 import { RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import {
-  createDatabase, PoneglyphInputError, PoneglyphNetworkError, PoneglyphProtocolError, PoneglyphRequestError,
-  type FactInput, type GraphClient, type QueryOptions, type QueryResult, type TransactionOptions, type TransactionReceipt,
+  createDatabase, type FactInput, type GraphClient, type QueryAnswer, type QueryOptions, type TransactionOptions, type TransactionReceipt,
 } from "../client.js";
+import { denied, invalid, unavailable, type Operation, type ReadFailure, type WriteFailure } from "../domain/failure.js";
 import { toValue, type FactValue, type Value } from "../domain/fact-value.js";
-import type { GraphId } from "../domain/graph-id.js";
+import { parseGraphId, type GraphId } from "../domain/graph-id.js";
+import { err, isRecord, ok, type Result } from "../domain/result.js";
 import type { GraphSchemaObservation } from "../domain/schema-observation.js";
 import type { StorageEnv } from "../storage/environment.js";
 import { handleGraphRequest, jsonResponse } from "../storage/http.js";
@@ -20,7 +21,7 @@ import { GraphError } from "../storage/operations.js";
 import { COMPATIBILITY_DATE, VERSION } from "../version.js";
 import { authenticate, consoleConfig, isCrossSiteWrite, isRefusal } from "./access.js";
 import { describeEntity, graphDetail, listGraphs, observedSchema, runQuery } from "./admin.js";
-import { authorizeGraph, GraphAuthorizationError, parseGraphRequest, parseIdentity, staticAuthorizer } from "./authorization.js";
+import { authorizeGraph, GraphAuthorizationError, parseIdentity, staticAuthorizer, type ClientIdentity, type GraphPermission } from "./authorization.js";
 import { handleConsoleApi, serveConsole } from "./console.js";
 import { handleMcp, normalizeCode, sandboxModule, type RunResult } from "./mcp.js";
 
@@ -41,30 +42,6 @@ export type GraphWriteOptions = Readonly<Pick<TransactionOptions, "clientRequest
  */
 export type ServiceEnv = StorageEnv & Readonly<{ GRAPH_GRANTS: unknown; LOADER: WorkerLoader; CONSOLE?: unknown }>;
 
-// Only safe, small serializable public error fields cross RPC. In particular,
-// never serialize backend causes/stacks. Disconnection still means unknown
-// write delivery: callers may only safely replay with the same request token/facts.
-async function runGraphOperation<T>(run: () => Promise<T>, operation: "read" | "write" = "read"): Promise<T> {
-  try { return await run(); }
-  catch (error) {
-    if (error instanceof PoneglyphInputError) throw new PoneglyphInputError(error.message);
-    if (error instanceof PoneglyphRequestError) throw new PoneglyphRequestError({
-      status: error.status, retryable: error.retryable,
-      message: error.status < 500 ? error.message : operation === "write"
-        ? "Graph write failed; delivery may be unknown"
-        : "Graph read failed; a complete answer is unavailable",
-      ...(error.retryAfter === undefined ? {} : { retryAfter: error.retryAfter }),
-    });
-    if (error instanceof PoneglyphProtocolError) throw new PoneglyphProtocolError(operation === "write"
-      ? "Graph write did not return a valid receipt; delivery may be unknown"
-      : "Graph did not return a valid complete read answer");
-    if (error instanceof PoneglyphNetworkError) throw new PoneglyphNetworkError(operation === "write"
-      ? "Graph delivery is unavailable; write outcome may be unknown"
-      : "Graph read is unavailable", undefined);
-    throw new Error(operation === "write" ? "Graph write failed; delivery may be unknown" : "Graph read failed; a complete answer is unavailable");
-  }
-}
-
 function bindGraph(env: StorageEnv, graphId: GraphId): GraphClient {
   // The public client over the graph routes, in process: one parser and one code path, never a
   // network fetch, and no second database implementation.
@@ -73,69 +50,119 @@ function bindGraph(env: StorageEnv, graphId: GraphId): GraphClient {
   });
 }
 
+/**
+ * Runs an operation of the in-process client, whose failures are results already. Anything it
+ * throws is a fault of ours: logged here, and answered as the graph being unavailable, so no
+ * backend cause crosses RPC.
+ */
+async function guarded<T, E>(operation: Operation, run: () => Promise<Result<T, E>>): Promise<Result<T, E | ReadFailure>> {
+  try {
+    return await run();
+  } catch (error) {
+    console.error(JSON.stringify({ event: "graph.rpc_failed", operation, error: error instanceof Error ? error.message : String(error) }));
+    return err(unavailable(operation, "Poneglyph failed to answer"));
+  }
+}
+
 /** RPC options name only known keys: no AbortSignal, and nothing the caller could use to widen its authority. */
-function parseOptions(input: unknown, keys: readonly string[], what: string): Readonly<Record<string, unknown>> {
-  if (input === undefined) return {};
-  if (typeof input !== "object" || input === null || Array.isArray(input) || Object.keys(input).some((key) => !keys.includes(key))) {
-    throw new PoneglyphInputError(`RPC ${what} accept only ${keys.join(", ")}`);
+function parseOptions(input: unknown, keys: readonly string[], what: string): Result<Readonly<Record<string, unknown>>, ReadFailure> {
+  if (input === undefined) return ok({});
+  if (!isRecord(input) || Object.keys(input).some((key) => !keys.includes(key))) {
+    return err(invalid({ path: "options", message: `RPC ${what} accept only ${keys.join(", ")}` }));
   }
-  return input as Readonly<Record<string, unknown>>;
+  return ok(input);
 }
 
-const readOptions = (input: unknown): GraphReadOptions => parseOptions(input, ["readToken", "consistency"], "reads") as GraphReadOptions;
-const writeOptions = (input: unknown): GraphWriteOptions => parseOptions(input, ["clientRequestToken", "readToken"], "writes") as GraphWriteOptions;
+const readOptions = (input: unknown) => parseOptions(input, ["readToken", "consistency"], "reads") as Result<GraphReadOptions, ReadFailure>;
+const writeOptions = (input: unknown) => parseOptions(input, ["clientRequestToken", "readToken"], "writes") as Result<GraphWriteOptions, ReadFailure>;
 
-/** Plain objects for RPC: the client's rows have no prototype, and its answers are frozen. */
-function plainResult(result: QueryResult): QueryResult {
-  return { ...result, rows: result.rows.map((row) => ({ ...row })), metrics: { ...result.metrics, source: { ...result.metrics.source } } };
-}
+/** What a handle may do: the graph's client, and whether the app may write to it. */
+type Access = Result<Readonly<{ client: GraphClient; write: boolean }>, ReadFailure>;
 
-export class ReadGraph extends RpcTarget {
-  #graph: GraphClient;
-  constructor(graph: GraphClient) { super(); this.#graph = graph; }
-  get id(): GraphId { return this.#graph.id; }
-  query(source: string, options?: GraphReadOptions): Promise<QueryResult> {
-    return runGraphOperation(async () => plainResult(await this.#graph.query(source, readOptions(options))));
+/**
+ * A graph, for an app (RFD0015). Its operations answer results, and never throw for what they are
+ * given: a handle for a graph id that is not one answers `invalid`, one for a graph the app has no
+ * grant for answers `denied`, and one without the write grant answers `denied` from `transact`.
+ */
+export class Graph extends RpcTarget implements GraphClient {
+  readonly #id: string;
+  readonly #access: Access;
+
+  constructor(id: string, access: Access) {
+    super();
+    this.#id = id;
+    this.#access = access;
   }
-  getSchema(options?: GraphReadOptions): Promise<GraphSchemaObservation> {
-    return runGraphOperation(async () => {
-      const schema = await this.#graph.getSchema(readOptions(options));
-      return { ...schema, fields: schema.fields.map((field) => ({ ...field, valueTags: [...field.valueTags] })) };
-    });
-  }
-  // Stable API shape, but no write implementation/capability on a read handle.
-  async transact(_facts: readonly FactInput[], _options?: GraphWriteOptions): Promise<TransactionReceipt> { throw new GraphAuthorizationError(); }
-}
 
-export class ReadWriteGraph extends ReadGraph {
-  #graph: GraphClient;
-  constructor(graph: GraphClient) { super(graph); this.#graph = graph; }
-  override transact(facts: readonly FactInput[], options?: GraphWriteOptions): Promise<TransactionReceipt> {
-    return runGraphOperation(async () => ({ ...(await this.#graph.transact(facts, writeOptions(options))) }), "write");
+  get id(): string {
+    return this.#id;
+  }
+
+  async query(source: string, options?: GraphReadOptions): Promise<Result<QueryAnswer, ReadFailure>> {
+    const access = this.#access;
+    if (!access.ok) return access;
+    const read = readOptions(options);
+    if (!read.ok) return read;
+    return guarded("read", () => access.value.client.query(source, read.value));
+  }
+
+  async getSchema(options?: GraphReadOptions): Promise<Result<GraphSchemaObservation, ReadFailure>> {
+    const access = this.#access;
+    if (!access.ok) return access;
+    const read = readOptions(options);
+    if (!read.ok) return read;
+    return guarded("read", () => access.value.client.getSchema(read.value));
+  }
+
+  async transact(facts: readonly FactInput[], options?: GraphWriteOptions): Promise<Result<TransactionReceipt, WriteFailure>> {
+    const access = this.#access;
+    if (!access.ok) return access;
+    if (!access.value.write) return err(denied(`this app's grant for graph ${this.#id} is read only`));
+    const write = writeOptions(options);
+    if (!write.ok) return write;
+    return guarded("write", () => access.value.client.transact(facts, write.value));
   }
 }
 
 export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
-  // A top-level RPC returning only data has its own execution context. Calls on
-  // one long-lived RpcTarget instead share the getGraph invocation's budgets.
-  // Authorize every one-shot call; this is not a caller-supplied capability.
-  async query(input: { graphId: string; query: string } & GraphReadOptions): Promise<QueryResult> {
-    const identity = parseIdentity(this.ctx.props);
-    const { graphId, query, ...options } = parseOptions(input, ["graphId", "query", "readToken", "consistency"], "queries");
-    if (typeof query !== "string") throw new PoneglyphInputError("query requires a graphId and Datalog string");
-    const request = parseGraphRequest({ graphId });
-    await authorizeGraph(staticAuthorizer(this.env.GRAPH_GRANTS), identity, request);
-    return runGraphOperation(async () => plainResult(await bindGraph(this.env, request.graphId).query(query, readOptions(options))));
+  // A top-level RPC returning only data has its own execution context. Calls on one long-lived
+  // RpcTarget instead share the getGraph invocation's budgets. Every one-shot call is authorized:
+  // it is not a caller-supplied capability.
+  async query(input: { graphId: string; query: string } & GraphReadOptions): Promise<Result<QueryAnswer, ReadFailure>> {
+    const fields = parseOptions(input, ["graphId", "query", "readToken", "consistency"], "queries");
+    if (!fields.ok) return fields;
+    const { graphId, query, ...options } = fields.value;
+    if (typeof query !== "string") return err(invalid({ path: "query", message: "expected a Datalog query string" }));
+    return new Graph(typeof graphId === "string" ? graphId : "", await this.#access(graphId)).query(query, options as GraphReadOptions);
   }
 
-  async getGraph(input: { graphId: string }): Promise<ReadGraph> {
-    const identity = parseIdentity(this.ctx.props);
-    const request = parseGraphRequest(input);
-    const permissions = await authorizeGraph(staticAuthorizer(this.env.GRAPH_GRANTS), identity, request);
-    // Acquiring a capability creates no durable objects or graph data.
-    const graph = bindGraph(this.env, request.graphId);
-    return permissions.includes("write") ? new ReadWriteGraph(graph) : new ReadGraph(graph);
+  /** A handle for the graph, whatever it is given: its operations answer why they cannot run. */
+  async getGraph(input: { graphId: string }): Promise<Graph> {
+    const fields = parseOptions(input, ["graphId"], "graph handles");
+    const graphId = fields.ok ? fields.value["graphId"] : undefined;
+    return new Graph(typeof graphId === "string" ? graphId : "", fields.ok ? await this.#access(graphId) : fields);
   }
+
+  /** What this app may do with the graph, by its binding's client id and the instance's grants. Acquiring it creates no data. */
+  async #access(input: unknown): Promise<Access> {
+    const graphId = parseGraphId(input);
+    if (!graphId.ok) return err(invalid(graphId.error));
+    let identity: ClientIdentity;
+    try {
+      identity = parseIdentity(this.ctx.props);
+    } catch {
+      return err(denied("this app's binding has no client id: bind the instance with props: { clientId }"));
+    }
+    let permissions: readonly GraphPermission[];
+    try {
+      permissions = await authorizeGraph(staticAuthorizer(this.env.GRAPH_GRANTS), identity, { graphId: graphId.value });
+    } catch (error) {
+      if (error instanceof GraphAuthorizationError) return err(denied(`this app has no grant to read graph ${graphId.value}`));
+      throw error;
+    }
+    return ok({ client: bindGraph(this.env, graphId.value), write: permissions.includes("write") });
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const props = this.ctx.props;

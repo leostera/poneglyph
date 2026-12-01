@@ -14,8 +14,8 @@ test("the app reads its own write, a retry answers with it, and the index then h
 test("an app without a grant for the graph is refused", { timeout: 60_000 }, async () => {
   await using app = await startQuickstart({ quickstart: { "another-graph": ["read", "write"] } });
   const response = await fetch(new URL("/release", app.url), { method: "POST" });
-  assert.equal(response.status, 500);
-  assert.deepEqual(await response.json(), { error: "GraphAuthorizationError: Graph access denied", retryable: false });
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: "this app has no grant to read graph release-assistant", kind: "denied" });
 });
 
 test("the smoke takes only an explicit https origin, or http on this machine, and both halves of a service token", () => {

@@ -140,13 +140,15 @@ type Env = { PONEGLYPH: Service<PoneglyphService> };
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     using tasks = await env.PONEGLYPH.getGraph({ graphId: "tasks" });
-    await tasks.transact([
+    const written = await tasks.transact([
       { source: "my-app:api", entity: "my-app:task:1", field: "my-app:task:title", value: { type: "text", value: "Ship it" } },
     ]);
+    if (!written.ok) return Response.json(written.error, { status: 400 });
     // A graph handle reads its own writes. To read them in a later request, pass that request
     // the readToken of this one's answers: query(source, { readToken }).
-    const { rows } = await tasks.query("my-app:task:title(Task, Title)");
-    return Response.json(rows);
+    const read = await tasks.query("my-app:task:title(Task, Title)");
+    if (!read.ok) return Response.json(read.error, { status: 400 });
+    return Response.json(read.value.rows);
   },
 };
 \`\`\`

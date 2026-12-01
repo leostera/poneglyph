@@ -36,7 +36,10 @@ export default {
     if (url.pathname === "/transact") {
       const { graphId, facts } = await request.json();
       const graph = await db.getGraph({ graphId });
-      try { return Response.json(await graph.transact(facts)); } finally { graph[Symbol.dispose]?.(); }
+      try {
+        const result = await graph.transact(facts);
+        return Response.json(result.ok ? result.value : result.error, { status: result.ok ? 200 : 400 });
+      } finally { graph[Symbol.dispose]?.(); }
     }
     return new Response("no route", { status: 404 });
   },

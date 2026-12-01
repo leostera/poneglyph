@@ -30,7 +30,7 @@ export class PoneglyphApi extends WorkerEntrypoint<ApiEnv> {
   }
 
   async transact(graph: string, body: TransactBody): Promise<ApiResult<TransactReceipt>> {
-    return asResult(() => transact(this.env, graph, body));
+    return asResult(() => transact(this.env, graph, body), "write");
   }
 
   async query(graph: string, body: QueryBody): Promise<ApiResult<QueryAnswer>> {
@@ -67,11 +67,11 @@ export default {
  * An operation's answer or failure, as storage's HTTP routes give it. Behind Access a benchmark also
  * keeps what an unexpected failure was, so a run can count its failures by cause.
  */
-async function asResult<T>(run: () => Promise<T>): Promise<ApiResult<T>> {
+async function asResult<T>(run: () => Promise<T>, operation: "read" | "write" = "read"): Promise<ApiResult<T>> {
   try {
     return { ok: true, value: await run() };
   } catch (error) {
-    const failure = graphFailure(error);
+    const failure = graphFailure(error, operation);
     const cause = error instanceof GraphError || error instanceof RangeError || !(error instanceof Error) ? "" : `: ${error.message.slice(0, 300)}`;
     return { ok: false, status: failure.status, error: `${failure.message}${cause}`, retryable: failure.retryable };
   }

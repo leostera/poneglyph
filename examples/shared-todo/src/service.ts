@@ -1,3 +1,4 @@
+import type { WriteFailure } from "@leostera/poneglyph";
 import type PoneglyphService from "@leostera/poneglyph/server";
 import type { AuthEnv } from "./auth.ts";
 import type { TodoHubDO, TodoInvalidation } from "./hub.ts";
@@ -34,8 +35,9 @@ export async function handleTodoApi(request: Request, env: TodoEnv): Promise<Res
     const move = /^\/api\/todo\/tasks\/([0-9a-f-]{36})\/move$/.exec(path);
     if (move !== null && request.method === "POST") return await moveTask(request, env, context, move[1] ?? "");
     return jsonResponse({ error: "not found" }, 404);
-  } catch (error) {
-    return failureResponse(error);
+  } catch {
+    // Operations answer their failures; a call that throws is the binding's, which could not reach the instance.
+    return jsonResponse({ error: "the graph could not be reached", kind: "unavailable" }, 503);
   }
 }
 
@@ -47,7 +49,9 @@ function readContext(request: Request): ReadContext | undefined {
 }
 
 async function readSnapshot(env: TodoEnv, context: ReadContext): Promise<Response> {
-  const answer = await env.PONEGLYPH.query({ graphId: TODO_GRAPH_ID, query: "todo:task-list(Task, List), schema:name(Task, Title)", ...context });
+  const read = await env.PONEGLYPH.query({ graphId: TODO_GRAPH_ID, query: "todo:task-list(Task, List), schema:name(Task, Title)", ...context });
+  if (!read.ok) return failureResponse(read.error);
+  const answer = read.value;
   const tasks: Readonly<{ id: string; title: string; list: string }>[] = [];
   for (const row of answer.rows) {
     const task = bindingString(row["Task"]), title = bindingString(row["Title"]), list = bindingString(row["List"]);
@@ -74,11 +78,13 @@ async function createTask(request: Request, env: TodoEnv, context: ReadContext):
   const taskId = crypto.randomUUID();
   const task = `todo:task:${taskId}`;
   using graph = await env.PONEGLYPH.getGraph({ graphId: TODO_GRAPH_ID });
-  const { txId, readToken } = await graph.transact([
+  const written = await graph.transact([
     fact(task, "schema:name", { type: "text", value: title.trim() }),
     fact(task, "todo:task-list", { type: "reference", value: list }),
     fact(list, "todo:contains", { type: "reference", value: task }),
   ], context.readToken === undefined ? {} : { readToken: context.readToken });
+  if (!written.ok) return failureResponse(written.error);
+  const { txId, readToken } = written.value;
   await publishInvalidation(env, { txId, readToken }, [list]);
   return jsonResponse({ taskId, title: title.trim(), list, txId, readToken });
 }
@@ -94,29 +100,30 @@ async function moveTask(request: Request, env: TodoEnv, context: ReadContext, ta
   const current = await graph.query(`todo:task-list("${task}", List)`, {
     ...(context.readToken === undefined ? {} : { readToken: context.readToken }), consistency: "own-writes",
   });
-  const lists = current.rows.map((row) => bindingString(row["List"])).filter((list) => list !== undefined);
+  if (!current.ok) return failureResponse(current.error);
+  const lists = current.value.rows.map((row) => bindingString(row["List"])).filter((list) => list !== undefined);
   if (lists.length !== 1) return jsonResponse({ error: "task not found or has an invalid list projection" }, 404);
   const fromList = lists[0];
   if (!isTodoList(fromList)) return jsonResponse({ error: "task list is outside the shared demo" }, 409);
   if (fromList === toList) return jsonResponse({ error: "task is already in that list" }, 409);
 
   // One transaction: the task leaves one list and joins the other, so no reader sees it in both.
-  const { txId, readToken } = await graph.transact([
+  const moved = await graph.transact([
     fact(task, "todo:task-list", { type: "reference", value: fromList }, true),
     fact(task, "todo:task-list", { type: "reference", value: toList }),
     fact(fromList, "todo:contains", { type: "reference", value: task }, true),
     fact(toList, "todo:contains", { type: "reference", value: task }),
-  ], { readToken: current.readToken });
+  ], { readToken: current.value.readToken });
+  if (!moved.ok) return failureResponse(moved.error);
+  const { txId, readToken } = moved.value;
   await publishInvalidation(env, { txId, readToken }, [fromList, toList]);
   return jsonResponse({ taskId, fromList, toList, txId, readToken });
 }
 
-/** The instance's errors cross RPC with their name and message, and say when a retry may help. */
-function failureResponse(error: unknown): Response {
-  const { status, retryable } = error as { status?: unknown; retryable?: unknown };
-  const code = typeof status === "number" && status >= 400 && status < 600 ? status
-    : error instanceof Error && error.name === "PoneglyphInputError" ? 400 : 503;
-  return jsonResponse({ error: error instanceof Error ? error.message : "the graph request failed", retryable: retryable === true }, code);
+/** A graph's failure as an HTTP answer. Its kind says what the caller can do: only `unavailable` is worth a retry. */
+function failureResponse(failure: WriteFailure): Response {
+  const status = { invalid: 400, denied: 403, conflict: 409, "too-large": 413, unavailable: 503 }[failure.kind];
+  return jsonResponse({ error: failure.message, kind: failure.kind }, status);
 }
 
 async function publishInvalidation(env: TodoEnv, transaction: Readonly<{ txId: string; readToken: string }>, changedLists: readonly string[]): Promise<void> {

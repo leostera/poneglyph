@@ -29,12 +29,6 @@ export function parseIdentity(props: unknown): ClientIdentity {
   if (!record(props) || Object.keys(props).length !== 1 || !Object.hasOwn(props, "clientId")) throw new GraphAuthorizationError();
   return Object.freeze({ clientId: clientId(props["clientId"]) });
 }
-export function parseGraphRequest(input: unknown): GraphRequest {
-  if (!record(input) || !Object.hasOwn(input, "graphId") || Object.keys(input).some(key => key !== "graphId")) throw new GraphAuthorizationError();
-  const graph = parseGraphId(input["graphId"]);
-  if (!graph.ok) throw new GraphAuthorizationError();
-  return Object.freeze({ graphId: graph.value });
-}
 
 type ParsedGrants = ReadonlyMap<string, ReadonlyMap<string, readonly GraphPermission[]>>;
 

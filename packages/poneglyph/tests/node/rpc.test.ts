@@ -55,18 +55,29 @@ test("graph-scoped native RPC preserves writes and results, reads the caller's w
       const response = await active.dispatchFetch(`https://driver.test${path}`, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
       return { status: response.status, body: await response.json() as never };
     };
-    const denied = { status: 400, body: { name: "GraphAuthorizationError", message: "Graph access denied" } };
-    for (const path of ["/unknown", "/missing", "/malformed", "/forbidden-graph", "/write", "/deny-before-storage", "/one-shot-denied", "/one-shot-unknown", "/raw-selection"]) {
-      assert.deepEqual(await call(path), denied, path);
+    // Every failure is an answer (RFD0015): a plain object that crossed RPC, with the kind of failure.
+    const failure = async (path: string) => {
+      const response = await call(path);
+      assert.equal(response.status, 400, `${path}: ${JSON.stringify(response.body)}`);
+      return response.body as { kind: string; message: string; path?: string; offset?: number; retryAfter?: number };
+    };
+    for (const path of ["/unknown", "/missing", "/malformed", "/forbidden-graph", "/write", "/deny-before-storage", "/one-shot-denied", "/one-shot-unknown"]) {
+      assert.equal((await failure(path)).kind, "denied", path);
     }
+    assert.equal((await failure("/missing")).message, "this app's binding has no client id: bind the instance with props: { clientId }");
+    assert.equal((await failure("/write")).message, "this app's grant for graph example is read only");
+    assert.equal((await failure("/unknown")).message, "this app has no grant to read graph example");
+    // A caller names the graph and nothing else: more keys make the request invalid, and grant nothing.
+    assert.equal((await failure("/raw-selection")).kind, "invalid");
+    assert.equal((await failure("/one-shot-forged")).kind, "invalid");
     assert.deepEqual(await call("/identity"), { status: 200, body: { id: "example" } });
     assert.deepEqual(await call("/acquire-only"), { status: 200, body: { id: "example" } });
-    const forgedQuery = await call("/one-shot-forged");
-    assert.equal(forgedQuery.status, 400);
-    assert.equal((forgedQuery.body as { name: string }).name, "PoneglyphInputError");
-    const badWrite = await call("/bad-write");
-    assert.equal(badWrite.status, 400);
-    assert.equal((badWrite.body as { name: string }).name, "PoneglyphInputError");
+    // A graph id that is not one still gives a handle, whose operations answer why.
+    const notOne = { ok: false, error: { kind: "invalid", path: "graphId", message: "expected a lowercase graph ID using letters, digits, and hyphens" } };
+    assert.deepEqual(await call("/not-a-graph"), { status: 200, body: { id: "Not A Graph", query: notOne, write: notOne } });
+    const badWrite = await failure("/bad-write");
+    assert.equal(badWrite.kind, "invalid");
+    assert.equal(badWrite.path, "options.clientRequestToken");
 
     // Two sessions write the same request at once: one stores it, the other gets the same write,
     // answered once the index covers it, since that session's reads would not find it in a tail.
@@ -132,9 +143,9 @@ test("graph-scoped native RPC preserves writes and results, reads the caller's w
     assert.ok(observed.fields.some((field) => field.field === "test:bytes" && field.valueTags.includes("number")));
     assert.equal(typeof observed.watermark, "number");
 
-    const invalid = await call("/bad-query");
-    assert.equal(invalid.status, 400);
-    assert.equal((invalid.body as { name: string }).name, "PoneglyphInputError");
+    const invalid = await failure("/bad-query");
+    assert.equal(invalid.kind, "invalid");
+    assert.equal(typeof invalid.offset, "number");
     assert.equal((await call("/second")).status, 200); // the same request token on another graph, with other facts
     const isolated = await call("/query", { readToken: a.readToken });
     assert.deepEqual((isolated.body as Answer).rows, rows, "no cross-graph leak");
@@ -144,16 +155,16 @@ test("graph-scoped native RPC preserves writes and results, reads the caller's w
       row: { E: "test:t", Count: { bigint: (2n ** 70n).toString() }, Price: "19.9", At: { date: "1997-07-22T00:00:00.000Z" }, Raw: { bytes: [1, 2] }, Done: true },
       left: {},
     }, "values cross RPC as JavaScript values, and written back retract the same facts");
-    const conflict = await call("/conflict");
-    assert.equal(conflict.status, 400);
-    assert.deepEqual(conflict.body, { name: "PoneglyphRequestError", message: "client request token was used with different facts", status: 409, retryable: false });
+    assert.deepEqual(await failure("/conflict"), { kind: "conflict", message: "client request token was used with different facts" });
 
-    // A storage failure crosses RPC as a small public error, never with the backend's detail.
+    // A storage failure crosses RPC as the instance's own message, never with the backend's detail.
     const faultyWrite = await call("/faulty-write");
-    assert.deepEqual(faultyWrite, { status: 400, body: { name: "PoneglyphRequestError", message: "Graph write failed; delivery may be unknown", status: 503, retryable: true } });
+    assert.deepEqual(faultyWrite, { status: 400, body: {
+      kind: "unavailable", message: "storage failed; the write may have been stored: replay it with the same client request token and facts", retryAfter: 1,
+    } });
     const tail = encodeReadToken({ session: "faulty-session", after: firstTsOf(wallEpoch(Date.now())), watermark: 0, partitions: [0] });
     const faultyRead = await call("/faulty-read", { readToken: tail });
-    assert.deepEqual(faultyRead, { status: 400, body: { name: "PoneglyphRequestError", message: "Graph read failed; a complete answer is unavailable", status: 503, retryable: true } });
+    assert.deepEqual(faultyRead, { status: 400, body: { kind: "unavailable", message: "storage failed; try the read again", retryAfter: 1 } });
     assert.ok(!JSON.stringify([faultyWrite, faultyRead]).includes(PRIVATE_DETAIL));
 
     const service = await active.getWorker("service");

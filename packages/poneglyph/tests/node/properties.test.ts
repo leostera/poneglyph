@@ -21,7 +21,7 @@ import { parse, stringify } from "./tagged-json.js";
 
 type Receipt = { txId: string; replayed: boolean; readToken: string };
 type Answer = { rows: Row[]; watermark: number; readToken: string };
-type Failure = { name: string; message: string; status?: number; retryable?: boolean };
+type Failure = { kind: string; message: string; retryAfter?: number };
 type Written = { token: string; facts: FactInput[]; txId: string };
 
 const SESSIONS = 4;
@@ -101,8 +101,8 @@ test("random histories through the binding match the model while the graph grows
           for (let attempt = 0; ; attempt++) {
             const answer = await call<Receipt>("/transact", { graphId, facts, ...(token === undefined ? {} : { clientRequestToken: token }), ...(readToken === undefined ? {} : { readToken }) });
             if (answer.ok) return answer.value;
-            // A retryable failure may or may not have stored the write: only a token makes trying again safe.
-            if (answer.failure.retryable === true && token !== undefined && attempt < 3) continue;
+            // An unavailable write may or may not have been stored: only a token makes trying again safe.
+            if (answer.failure.kind === "unavailable" && token !== undefined && attempt < 3) continue;
             throw new Error(label(`write failed: ${stringify(answer.failure)}`));
           }
         };
@@ -134,7 +134,7 @@ test("random histories through the binding match the model while the graph grows
             const first = pick(written);
             const other = first.facts.map((f, i) => (i === 0 ? { ...f, value: { type: "text" as const, value: "other" } } : f));
             const answer = await call<Receipt>("/transact", { graphId, facts: other, clientRequestToken: first.token, ...(readToken === undefined ? {} : { readToken }) });
-            assert.ok(!answer.ok && answer.failure.status === 409, label(`reuse of ${first.token} with other facts: ${stringify(answer)}`));
+            assert.ok(!answer.ok && answer.failure.kind === "conflict", label(`reuse of ${first.token} with other facts: ${stringify(answer)}`));
             seen.conflicts++;
           } else {
             const field = pick(FIELDS);

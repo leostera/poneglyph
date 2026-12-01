@@ -4,9 +4,23 @@ export type ParseError = Readonly<{
   offset?: number;
 }>;
 
-export type ParseResult<T> =
+/**
+ * What an operation answers: its value, or why it has none. A plain object, so it is the same in
+ * process, over Workers RPC and from a Durable Object's method (RFD0015).
+ */
+export type Result<T, E> =
   | Readonly<{ ok: true; value: T }>
-  | Readonly<{ ok: false; error: ParseError }>;
+  | Readonly<{ ok: false; error: E }>;
+
+export type ParseResult<T> = Result<T, ParseError>;
+
+export function ok<T>(value: T): Result<T, never> {
+  return { ok: true, value };
+}
+
+export function err<E>(error: E): Result<never, E> {
+  return { ok: false, error };
+}
 
 export function parsed<T>(value: T): ParseResult<T> {
   return { ok: true, value };
