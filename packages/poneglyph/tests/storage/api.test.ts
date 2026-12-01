@@ -9,7 +9,9 @@ import { decodeToken, epochOf } from "../../src/storage/keys.js";
 import type { PartitionDO } from "../../src/storage/partition.js";
 import type { GraphRootDO, ShardReport } from "../../src/storage/root.js";
 import { primeManifest } from "../../src/storage/manifest.js";
-import { rootStub } from "../../src/storage/environment.js";
+import { rootStub, shardStub } from "../../src/storage/environment.js";
+import type { IndexShardDO } from "../../src/storage/shard.js";
+import { refuseOnce, waitUntil, type Refusal } from "./support/refuse.js";
 import { partitionLayout } from "../../src/storage/layout.js";
 import { freshGraph as makeGraph } from "./support/graphs.js";
 
@@ -107,6 +109,31 @@ describe("a read racing a trim", () => {
     const read = await statusOf(graph, "app:task:1", { readToken: receipt.readToken });
     expect(read.answer.metrics.restarts).toBe(1);
     expect(read.values).toEqual(["open"]);
+  });
+
+  it("deletes rows only with the floor that marks them deleted", async () => {
+    // The trim deleted its rows, then stored the floor: storage refusing the floor left them gone
+    // below a floor that said they were there, so after a restart a read took a tail without them.
+    const graph = await freshGraph(1);
+    const receipt = await write(graph, [fact("app:task:1", "open")]);
+    const s = await waitForWatermark(graph, epochOf(receipt.key.ts));
+    const stub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
+    let refusal: Refusal = { refused: 0 };
+    await runInDurableObject(stub, async (partition: PartitionDO) => {
+      refusal = refuseOnce(partition, (query, bindings) => query.startsWith("INSERT INTO state") && bindings[0] === "floor");
+      await partition.watermark({ watermark: s.root.watermark });
+      await (partition as unknown as { trim(now: number): Promise<void> }).trim(Date.now() + 3_600_000).catch(() => undefined);
+    });
+    expect(refusal.refused).toBe(1);
+    await evictDurableObject(stub);
+    const stored = await runInDurableObject(stub, (partition: PartitionDO) => {
+      const sql = (partition as unknown as { sql: SqlStorage }).sql;
+      const floor = sql.exec<{ value: number }>("SELECT value FROM state WHERE name = 'floor'").toArray()[0]?.value ?? 0;
+      const rows = sql.exec<{ n: number }>("SELECT count(*) AS n FROM log").toArray()[0]!.n;
+      return { floor, rows };
+    });
+    // The row is still held, or the floor says it was deleted.
+    expect(stored.rows > 0 || stored.floor >= epochOf(receipt.key.ts), JSON.stringify(stored)).toBe(true);
   });
 });
 
@@ -275,6 +302,46 @@ describe("the index", () => {
     expect(setByTheAlarm, "alarms the manifest alarm set after a shard reported meanwhile").toHaveLength(1);
     const third = await write(graph, [fact("app:task:3", "open")]);
     await waitForWatermark(graph, epochOf(third.key.ts));
+  });
+
+  it("keeps every write when storage refuses a flush, and hands off again from what it stored", async () => {
+    // A flush took its watermark before its transaction committed: when storage refused the
+    // transaction, the next flush handed off from past the facts it never stored, and they were
+    // missing from the index for good.
+    const graph = await freshGraph(1);
+    const first = await write(graph, [fact("app:task:1", "open")]);
+    await waitForWatermark(graph, epochOf(first.key.ts));
+    let refusal: Refusal = { refused: 0 };
+    await runInDurableObject(shardStub(testEnv, graph, 0), (shard: IndexShardDO) => {
+      const stored = (shard as unknown as { meta: { facts: number } }).meta.facts;
+      // The metadata of the first flush with facts, after the rows of its segments.
+      refusal = refuseOnce(shard, (query, bindings) => query.startsWith("INSERT INTO shard") && Number(bindings[6]) > stored);
+    });
+    await write(graph, [fact("app:task:2", "open")]);
+    await waitUntil(() => refusal.refused === 1, "the refused flush");
+    const third = await write(graph, [fact("app:task:3", "open")]);
+    await waitForWatermark(graph, epochOf(third.key.ts));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    for (const task of ["app:task:1", "app:task:2", "app:task:3"]) expect((await statusOf(graph, task)).values, task).toEqual(["open"]);
+  });
+
+  it("stores a closed epoch before a handoff answers it (closedEpochsStayClosed)", async () => {
+    // A handoff took the epoch it closed before storing it: storage refusing it left the epoch
+    // closed in memory only, and the next handoff in that epoch answered it without storing it.
+    const graph = await freshGraph(1);
+    await write(graph, [fact("app:task:1", "open")]);
+    const layout = partitionLayout((await status(testEnv, graph)).root.layout!);
+    const stub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
+    await runInDurableObject(stub, async (partition: PartitionDO) => {
+      const refusal = refuseOnce(partition, (query, bindings) => query.startsWith("INSERT INTO state") && bindings[0] === "closed");
+      const input = { partition: 0, from: 0, maxFacts: 1_000, maxBytes: 1_000_000, shard: 0, shards: 1, layout };
+      await expect(partition.handoff(input)).rejects.toThrow("storage refused");
+      const answer = await partition.handoff(input);
+      const sql = (partition as unknown as { sql: SqlStorage }).sql;
+      const stored = sql.exec<{ value: number }>("SELECT value FROM state WHERE name = 'closed'").toArray()[0]?.value ?? -1;
+      expect(refusal.refused).toBe(1);
+      expect(stored).toBeGreaterThanOrEqual(answer.closed);
+    });
   });
 
   it("keeps a partition's closed epochs closed across a restart", async () => {

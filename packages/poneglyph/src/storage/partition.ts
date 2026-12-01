@@ -155,8 +155,8 @@ export class PartitionDO extends DurableObject<StorageEnv> {
       if (row.name === "boots") this.boots = row.value;
       if (row.name === "archived") this.archived = row.value;
     }
+    this.setState("boots", this.boots + 1);
     this.boots++;
-    this.setState("boots", this.boots);
     // Rebuild the token map from the rows' small `tokens` column; `batch` is not read.
     for (const row of this.sql.exec<{ seq: number; epoch_max: number; ts_max: number; offset_max: number; created_at: number; tokens: string; bytes: number }>(
       "SELECT seq, epoch_max, ts_max, offset_max, created_at, tokens, length(batch) AS bytes FROM log ORDER BY seq")) {
@@ -172,15 +172,15 @@ export class PartitionDO extends DurableObject<StorageEnv> {
   private remember(partition: number): void {
     if (this.partition === partition) return;
     if (this.partition !== -1) throw new Error(`partition ${this.partition} was called as ${partition}`);
-    this.partition = partition;
     this.setState("partition", partition);
+    this.partition = partition;
   }
 
   private rememberGraph(graph: string): void {
     if (this.graph === graph) return;
     if (this.graph !== null) throw new Error(`partition of ${this.graph} was called for ${graph}`);
-    this.graph = graph;
     this.sql.exec("INSERT INTO graph (id, name) VALUES (1, ?)", graph);
+    this.graph = graph;
   }
 
   /**
@@ -191,13 +191,15 @@ export class PartitionDO extends DurableObject<StorageEnv> {
   private learn(layout: PartitionLayout): void {
     const next = this.known === null ? layout : newer(this.known, layout);
     if (next === this.known) return;
+    const closed = Math.max(this.closed, floorOf(next, this.partition) - 1);
+    // Stored together, and taken only once stored: partition 0 answers a repeated install from the
+    // layout it knows, so a layout known but never stored would answer an era a restart forgets.
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("INSERT INTO layout (id, layout) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET layout = excluded.layout", JSON.stringify(next));
+      if (closed > this.closed) this.setState("closed", closed);
+    });
     this.known = next;
-    this.sql.exec("INSERT INTO layout (id, layout) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET layout = excluded.layout", JSON.stringify(next));
-    const floor = floorOf(next, this.partition);
-    if (floor - 1 > this.closed) {
-      this.closed = floor - 1;
-      this.setState("closed", this.closed);
-    }
+    this.closed = closed;
   }
 
   /** Index shards keep themselves scheduled; partitions only have the root start them, at most once a minute each. */
@@ -420,8 +422,8 @@ export class PartitionDO extends DurableObject<StorageEnv> {
     const now = Date.now();
     const closed = Math.max(this.closed, wallEpoch(now) - 1);
     if (closed > this.closed) {
-      this.closed = closed;
       this.setState("closed", closed);
+      this.closed = closed;
     }
     // A shard that reads an older layout than partition 0 knows stays below the partitions it does not read yet.
     const limit = this.partition === 0 && this.known !== null ? Math.min(closed, capFor(this.known, input.layout.version)) : closed;
@@ -532,13 +534,20 @@ export class PartitionDO extends DurableObject<StorageEnv> {
       const first = due[i]!.seq, last = due[j - 1]!.seq;
       const batches = this.sql.exec<{ batch: string }>("SELECT batch FROM log WHERE seq >= ? AND seq <= ? ORDER BY seq", first, last).toArray().map((r) => r.batch);
       await writeLogChunk(this.env.INDEX, { graph, partition: this.partition, first, last, batches });
-      this.archived = last;
       this.setState("archived", last);
+      this.archived = last;
       i = j;
     }
+    // The rows go with the floor that marks them deleted: a floor below deleted rows would pass a
+    // read whose tail lacks them as complete (rule trimmedTailsRestartReads).
+    const last = this.rows[n - 1]!;
+    const floor = Math.max(this.floor, last.epochMax);
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM log WHERE seq <= ?", last.seq);
+      this.setState("floor", floor);
+    });
     const gone = this.rows.splice(0, n);
-    const last = gone[gone.length - 1]!;
-    this.sql.exec("DELETE FROM log WHERE seq <= ?", last.seq);
+    this.floor = floor;
     // A token reused after the window maps to a newer row; keep that mapping.
     for (const row of gone) {
       for (const [hash, txId] of row.tokens) if (this.tokens.get(hash)?.txId === txId) this.tokens.delete(hash);
@@ -548,8 +557,6 @@ export class PartitionDO extends DurableObject<StorageEnv> {
         this.parsedFacts -= factCount(held);
       }
     }
-    this.floor = Math.max(this.floor, last.epochMax);
-    this.setState("floor", this.floor);
   }
 
   async stats(): Promise<PartitionStats> {

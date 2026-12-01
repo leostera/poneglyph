@@ -23,6 +23,8 @@ done <<'MODELS'
 manifest-alarm.spock         fixed                            0
 manifest-alarm.spock         reports_set_the_running_alarm    12
 manifest-alarm.spock         remembers_refused_alarms         12
+shard-flush.spock            fixed                            0
+shard-flush.spock            takes_the_watermark_first        12
 MODELS
 rm -f "$out"
 exit $failed

@@ -176,23 +176,32 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
     this.graph = graph;
   }
 
-  private store(): void {
+  /**
+   * Stores the root's state with these changes, then takes them: what the root acts on is always
+   * what it stored, so a write storage refuses changes nothing a restart would undo.
+   */
+  private store(changes: Readonly<{ current?: Layout; pending?: Layout | null }>): Layout {
+    const current = changes.current ?? this.current!;
+    const pending = changes.pending === undefined ? this.pending : changes.pending;
     this.sql.exec(
       "INSERT INTO root (id, graph, layout, pending, published) VALUES (1, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET graph = excluded.graph, layout = excluded.layout, pending = excluded.pending, published = excluded.published",
-      this.graph, JSON.stringify(this.current), this.pending === null ? null : JSON.stringify(this.pending), this.published);
+      this.graph, JSON.stringify(current), pending === null ? null : JSON.stringify(pending), this.published);
+    this.current = current;
+    this.pending = pending;
+    return current;
   }
 
   /** The graph's layout, made on first use with the instance's initial partitions and one index shard, or the counts given. */
   async layout(input: Readonly<{ graph: string; partitions?: number; shards?: number }>): Promise<Layout> {
     this.remember(input.graph);
-    if (this.current === null) {
+    let current = this.current;
+    if (current === null) {
       const partitions = input.partitions ?? settings(this.env).initialPartitions;
       if (!Number.isSafeInteger(partitions) || partitions < 1 || partitions > MAX_PARTITIONS) throw new RangeError(`a graph has 1 to ${MAX_PARTITIONS} partitions`);
-      this.current = initialLayout(partitions, input.shards ?? 1, Date.now());
-      this.store();
+      current = this.store({ current: initialLayout(partitions, input.shards ?? 1, Date.now()) });
     }
     if (this.pending !== null && this.installing === null) void this.publishGrowth().catch((error: unknown) => this.fail("grow", error));
-    return this.current;
+    return current;
   }
 
   /**
@@ -283,11 +292,10 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
     if (leaf === undefined) throw new RangeError(`the graph has no index shard ${input.prefix}`);
     // Its half is made from what it hands over, so it must exist: a shard that never reported may never have started.
     if (!this.shards.has(leaf.prefix)) throw new RangeError(`index shard ${input.prefix} has not reported yet`);
-    this.current = withSplit(this.current!, leaf);
+    const split = this.store({ current: withSplit(this.current!, leaf) });
     this.splitAt.set(leaf.prefix, Date.now());
-    this.store();
-    await this.startShards(this.current);
-    return this.current;
+    await this.startShards(split);
+    return split;
   }
 
   private considerGrowth(load: Load | null): void {
@@ -311,16 +319,14 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
     if (layout === null || this.installing !== null || this.pending !== null || !isLeaf(layout, leaf) || leaf.depth >= MAX_DEPTH) return;
     const now = Date.now();
     if (now - (this.splitAt.get(leaf.prefix) ?? 0) < SPLIT_EVERY_MS) return;
+    this.store({ current: withSplit(layout, leaf) });
     this.splitAt.set(leaf.prefix, now);
-    this.current = withSplit(layout, leaf);
-    this.store();
     console.log(JSON.stringify({ event: "root.split", graph: this.graph, shard: leaf.prefix, depth: leaf.depth }));
   }
 
   /** Installs a layout with more partitions in partition 0, then publishes it with the epoch partition 0 chose. */
-  private grow(partitions: number): Promise<Layout> {
-    this.pending = withEra(this.current!, partitions, Date.now());
-    this.store();
+  private async grow(partitions: number): Promise<Layout> {
+    this.store({ pending: withEra(this.current!, partitions, Date.now()) });
     return this.publishGrowth();
   }
 
@@ -330,12 +336,10 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
       const { since } = await partitionStub(this.env, this.graph!, 0).install({ graph: this.graph!, partition: 0, layout: partitionLayout(next) });
       const eras = next.eras.map((era, i) => (i === next.eras.length - 1 ? { ...era, since } : era));
       // A split never lands while a growth is pending, so the shards are the current layout's.
-      this.current = { ...this.current!, version: next.version, eras };
-      this.pending = null;
-      this.store();
+      const grown = this.store({ current: { ...this.current!, version: next.version, eras }, pending: null });
       this.lastGrewAt = Date.now();
-      void this.startShards(this.current);
-      return this.current;
+      void this.startShards(grown);
+      return grown;
     })().finally(() => (this.installing = null));
     return this.installing;
   }
@@ -398,8 +402,8 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
       this.lastManifestAt = Date.now();
       this.manifests++;
       if (watermark > this.published) {
-        this.published = watermark;
         this.sql.exec("UPDATE root SET published = ? WHERE id = 1", watermark);
+        this.published = watermark;
       }
     } catch (error) {
       this.fail("manifest", error);

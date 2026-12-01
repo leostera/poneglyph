@@ -14,7 +14,9 @@ import { forgetLayouts, query, status, transact, type TransactReceipt } from "..
 import type { PartitionDO } from "../../src/storage/partition.js";
 import type { GraphRootDO } from "../../src/storage/root.js";
 import type { IndexShardDO } from "../../src/storage/shard.js";
+import { BUCKETS, bucketOf } from "../../src/storage/facts.js";
 import { freshGraph } from "./support/graphs.js";
+import { refuseOnce, type Refusal } from "./support/refuse.js";
 
 const testEnv = env as unknown as StorageEnv;
 
@@ -124,6 +126,29 @@ describe("growing", () => {
   });
 });
 
+describe("growing while storage fails", () => {
+  it("keeps the era partition 0 answered when storage refused it the first time (layoutThroughPartitionZero)", async () => {
+    // Partition 0 took a layout before storing it, and answers a repeated install from the layout
+    // it knows: storage refusing the first left an era that a restart forgot, after the root had
+    // published it.
+    const graph = await freshGraph("g", 2, 1);
+    const zero = partitionStub(testEnv, graph, 0);
+    let refusal: Refusal = { refused: 0 };
+    await runInDurableObject(zero, (partition: PartitionDO) => {
+      refusal = refuseOnce(partition, (query, bindings) =>
+        query.startsWith("INSERT INTO layout") && (JSON.parse(String(bindings[0])) as { eras: unknown[] }).eras.length > 1);
+    });
+    await expect(runInDurableObject(rootStub(testEnv, graph), (root: GraphRootDO) => root.resize({ graph, partitions: 4 }))).rejects.toThrow("storage refused");
+    const grown = await rootStub(testEnv, graph).resize({ graph, partitions: 4 });
+    expect(refusal.refused).toBe(1);
+    await evictDurableObject(zero);
+    const known = await runInDurableObject(zero, (partition: PartitionDO) =>
+      (partition as unknown as { known: ReturnType<typeof partitionLayout> | null }).known);
+    expect(known?.version).toBe(grown.version);
+    expect(known?.eras.at(-1)?.since).toBe(grown.eras.at(-1)!.since);
+  });
+});
+
 describe("growing by itself", () => {
   it("doubles the partitions after Workers report them overloaded a few times within seconds", async () => {
     const graph = await freshGraph("g", 2);
@@ -172,6 +197,86 @@ describe("splitting an index shard", () => {
       const answer = await query(testEnv, graph, { query: `'${field}'(E, V)` });
       expect(answer.rows.map((r) => textOf(r["V"])).sort()).toEqual(["a", "b"]);
     }
+  });
+});
+
+describe("splitting an index shard while storage fails", () => {
+  const fields = Array.from({ length: 16 }, (_, i) => `test:field-${i}`);
+
+  async function readsEveryFact(graph: string) {
+    for (const field of fields) {
+      const answer = await query(testEnv, graph, { query: `'${field}'(E, V)` });
+      expect(answer.rows.map((r) => textOf(r["V"])).sort(), field).toEqual(["a", "b"]);
+    }
+  }
+
+  it("keeps a half's buckets when storage refuses its adoption, and the retry adopts them", { timeout: 60_000 }, async () => {
+    // The half took its metadata before its transaction committed, so the retry found it adopted
+    // and answered at once: the shard it split from dropped buckets the half had never stored.
+    const graph = await freshGraph("g", 4, 1);
+    const first = await Promise.all(fields.map((field, i) => write(graph, [fact(`app:task:a${i}`, "a", field)])));
+    await waitForWatermark(graph, lastEpoch(first));
+    let refusal: Refusal = { refused: 0 };
+    await runInDurableObject(shardStub(testEnv, graph, 1), (half: IndexShardDO) => {
+      refusal = refuseOnce(half, (query) => query.startsWith("INSERT INTO shard"));
+    });
+    await rootStub(testEnv, graph).split({ graph, prefix: 0 });
+    const second = await Promise.all(fields.map((field, i) => write(graph, [fact(`app:task:b${i}`, "b", field)])));
+    await waitForWatermark(graph, lastEpoch(second), 30_000);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(refusal.refused).toBe(1);
+    await readsEveryFact(graph);
+  });
+
+  it("names a half's buckets in every manifest when its report from the adoption is lost", { timeout: 60_000 }, async () => {
+    // A repeated adoption answered at once, without reporting, so the shard it split from dropped
+    // the buckets before the root had heard of them from the half: manifests named them from no one.
+    const graph = await freshGraph("g", 4, 1);
+    const first = await Promise.all(fields.map((field, i) => write(graph, [fact(`app:task:a${i}`, "a", field)])));
+    await waitForWatermark(graph, lastEpoch(first));
+    let lost = 0;
+    await runInDurableObject(shardStub(testEnv, graph, 1), (half: IndexShardDO) => {
+      const h = half as unknown as { report(): Promise<void> };
+      const report = h.report.bind(half);
+      h.report = () => (lost++ === 0 ? Promise.reject(new Error("the report was lost (test)")) : report());
+    });
+    type Leaves = Readonly<{ shards: readonly unknown[] }>;
+    const named: string[][] = [];
+    await runInDurableObject(rootStub(testEnv, graph), (root: GraphRootDO) => {
+      const r = root as unknown as { putManifest(layout: Leaves, watermark: number): Promise<void>; manifestBuckets(layout: Leaves): Record<string, unknown> };
+      const putManifest = r.putManifest.bind(root);
+      r.putManifest = (layout, watermark) => {
+        if (layout.shards.length === 2) named.push(Object.keys(r.manifestBuckets(layout)));
+        return putManifest(layout, watermark);
+      };
+    });
+    await rootStub(testEnv, graph).split({ graph, prefix: 0 });
+    const second = await Promise.all(fields.map((field, i) => write(graph, [fact(`app:task:b${i}`, "b", field)])));
+    await waitForWatermark(graph, lastEpoch(second), 30_000);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(lost).toBeGreaterThan(1);
+    expect(named.length).toBeGreaterThan(0);
+    const wanted = [...new Set(fields.map((field) => String(bucketOf(field, BUCKETS))))];
+    for (const keys of named) expect(wanted.filter((b) => !keys.includes(b)), "buckets a manifest left out").toEqual([]);
+    await readsEveryFact(graph);
+  });
+
+  it("keeps no layout storage refused to store, so a restart changes nothing the shards were told", async () => {
+    // The root took a split before storing it: storage refusing it left the split in memory only,
+    // where reports told the shards of it, and a restart took it back.
+    const graph = await freshGraph("g", 4, 1);
+    const first = await write(graph, [fact("app:task:a", "a")]);
+    await waitForWatermark(graph, epochOf(first.key.ts));
+    const root = rootStub(testEnv, graph);
+    let refusal: Refusal = { refused: 0 };
+    await runInDurableObject(root, (r: GraphRootDO) => {
+      refusal = refuseOnce(r, (query) => query.startsWith("INSERT INTO root"));
+    });
+    await expect(runInDurableObject(root, (r: GraphRootDO) => r.split({ graph, prefix: 0 }))).rejects.toThrow("storage refused");
+    const before = (await status(testEnv, graph)).root.layout;
+    await evictDurableObject(root);
+    expect(refusal.refused).toBe(1);
+    expect((await status(testEnv, graph)).root.layout).toEqual(before);
   });
 });
 

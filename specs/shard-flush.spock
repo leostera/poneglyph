@@ -1,0 +1,108 @@
+// An index shard's flush, and a transaction storage refuses (RFD0008, "Index shards and R2";
+// packages/poneglyph/src/storage/shard.ts, IndexShardDO.flush). A flush hands off the facts above
+// the shard's watermark from the partitions, writes them to R2 as segments, and commits the
+// segments and the new watermark in one SQLite transaction. Storage may refuse the transaction,
+// which rolls back, and the object stays up and flushes again. The shard reports its watermark and
+// segments, the root publishes them, and a reader at the published watermark reads only the
+// published segments. The question is whether a reader can miss a fact at or below the watermark
+// it reads at.
+//
+// The partitions hold one fact per epoch, 1 to E, all closed, and a flush hands off the next one.
+// A restart reloads the shard from storage. The root ignores a report older than the last
+// (GraphRootDO.report), so what it publishes never goes back.
+
+// The epochs holding facts.
+const E: Int;
+// Transactions storage may refuse, and restarts.
+const FAULTS: Int;
+// The shard takes the watermark it flushed to once the transaction has committed. Off, it takes it
+// first, as before the fix, and a refused transaction leaves memory past what storage holds.
+const TAKES_AFTER_COMMIT: Bool;
+
+struct State {
+    // In storage: the watermark, and the epochs whose facts are in stored segments.
+    stored: Int,
+    segments: Set<Int>,
+    // In memory: the watermark the next flush hands off from, and the segments the shard reports.
+    watermark: Int,
+    held: Set<Int>,
+    // What the root published from the shard's last report.
+    published: Int,
+    named: Set<Int>,
+    faults: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { stored: 0, segments: {}, watermark: 0, held: {}, published: 0, named: {}, faults: 0 }
+    }
+
+    // The next epoch's facts are handed off and written, and the transaction commits.
+    action flush(self) -> State {
+        require self.watermark < E;
+        let to = self.watermark + 1;
+        Self { ..self, stored: to, segments: self.segments | {to}, watermark: to, held: self.held | {to} }
+    }
+
+    // Storage refuses the flush's transaction, which rolls back.
+    action refused(self) -> State {
+        require self.watermark < E && self.faults < FAULTS;
+        let s = Self { ..self, faults: self.faults + 1 };
+        if TAKES_AFTER_COMMIT { s } else { Self { ..s, watermark: self.watermark + 1 } }
+    }
+
+    // The shard restarts, and reloads what storage holds.
+    action restart(self) -> State {
+        require self.faults < FAULTS;
+        Self { ..self, watermark: self.stored, held: self.segments, faults: self.faults + 1 }
+    }
+
+    // The shard reports, and the root publishes the report unless it is older than the last.
+    action publish(self) -> State {
+        require self.watermark >= self.published;
+        Self { ..self, published: self.watermark, named: self.held }
+    }
+
+    action next(self) -> State {
+        any { self.flush(), self.refused(), self.restart(), self.publish() }
+    }
+
+    // The shard acts only on what it stored: it hands off from its stored watermark, and reports
+    // its stored segments.
+    fn memory_follows_storage(self) -> Bool {
+        self.watermark == self.stored && self.held == self.segments
+    }
+
+    // A reader at the published watermark finds every fact at or below it.
+    fn readers_see_every_fact(self) -> Bool {
+        all e in 1..self.published + 1 { e in self.named }
+    }
+
+    // The index comes to hold every fact.
+    fn indexes_every_fact() -> Temporal {
+        leads_to(|s: State| s.published < E, |s: State| s.published == E)
+    }
+}
+
+model fixed {
+    const E = 3;
+    const FAULTS = 2;
+    const TAKES_AFTER_COMMIT = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::memory_follows_storage, State::readers_see_every_fact];
+    properties = [State::indexes_every_fact];
+    fairness = [weakly_fair(State::flush), weakly_fair(State::publish)];
+}
+
+// As before the fix: the flush takes its watermark before the transaction commits.
+model takes_the_watermark_first {
+    const E = 3;
+    const FAULTS = 1;
+    const TAKES_AFTER_COMMIT = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::readers_see_every_fact];
+    properties = [State::indexes_every_fact];
+    fairness = [weakly_fair(State::flush), weakly_fair(State::publish)];
+}

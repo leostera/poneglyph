@@ -131,8 +131,18 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
     });
   }
 
+  /** Stores the shard's metadata, then takes it: what the shard acts on is always what it stored. */
   private storeMeta(meta: Meta): void {
+    this.writeMeta(meta);
     this.meta = meta;
+  }
+
+  /**
+   * Writes the metadata inside a transaction, whose caller takes it once the transaction commits:
+   * a rolled-back flush that had already taken its watermark would hand off from past the facts it
+   * never stored, and they would be missing from the index for good.
+   */
+  private writeMeta(meta: Meta): void {
     this.sql.exec(
       "INSERT INTO shard (id, graph, depth, prefix, layout, watermark, seq, facts) VALUES (1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET graph = excluded.graph, depth = excluded.depth, prefix = excluded.prefix, layout = excluded.layout, watermark = excluded.watermark, seq = excluded.seq, facts = excluded.facts",
       meta.graph, meta.depth, meta.prefix, JSON.stringify(meta.layout), meta.watermark, meta.seq, meta.facts);
@@ -163,23 +173,29 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
     if (!isLeaf(layout, { depth: meta.depth, prefix: meta.prefix }) && layout.shards.some((l) => l.prefix === meta.prefix && l.depth > meta.depth)) this.splitDue = layout;
   }
 
-  /** The half of a split shard takes over its buckets. Once only: a repeated call, from a shard that restarted mid-split, changes nothing. */
+  /**
+   * The half of a split shard takes over its buckets, once: a repeated call, from a shard whose
+   * call failed or that restarted mid-split, takes nothing again. Every call reports before it
+   * answers, since the root must name these buckets' segments from this shard before the one it
+   * split from stops reporting them: that one drops them as soon as this answers.
+   */
   async adopt(input: AdoptInput): Promise<void> {
-    if (this.meta !== null) {
-      if (this.meta.graph !== input.graph || this.meta.prefix !== input.leaf.prefix) throw new Error(`shard ${this.meta.prefix} of ${this.meta.graph} was handed ${JSON.stringify(input.leaf)} of ${input.graph}`);
-      return;
-    }
-    this.ctx.storage.transactionSync(() => {
+    if (this.meta === null) {
+      const adopted: Meta = { graph: input.graph, depth: input.leaf.depth, prefix: input.leaf.prefix, layout: input.layout, watermark: input.watermark, seq: input.seq, facts: input.facts };
+      this.ctx.storage.transactionSync(() => {
+        for (const [bucket, refs] of Object.entries(input.buckets)) {
+          refs.forEach((ref, i) => this.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, ?, ?, ?)", ref.name, Number(bucket), input.seq, i, JSON.stringify(ref)));
+        }
+        this.writeMeta(adopted);
+      });
+      this.meta = adopted;
       for (const [bucket, refs] of Object.entries(input.buckets)) {
-        refs.forEach((ref, i) => this.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, ?, ?, ?)", ref.name, Number(bucket), input.seq, i, JSON.stringify(ref)));
+        this.buckets.set(Number(bucket), [...refs]);
+        refs.forEach((ref, i) => this.positions.set(ref.name, i));
       }
-      this.storeMeta({ graph: input.graph, depth: input.leaf.depth, prefix: input.leaf.prefix, layout: input.layout, watermark: input.watermark, seq: input.seq, facts: input.facts });
-    });
-    for (const [bucket, refs] of Object.entries(input.buckets)) {
-      this.buckets.set(Number(bucket), [...refs]);
-      refs.forEach((ref, i) => this.positions.set(ref.name, i));
+    } else if (this.meta.graph !== input.graph || this.meta.prefix !== input.leaf.prefix) {
+      throw new Error(`shard ${this.meta.prefix} of ${this.meta.graph} was handed ${JSON.stringify(input.leaf)} of ${input.graph}`);
     }
-    // The root must name these buckets' segments from this shard before the one it split from stops reporting them.
     this.reportPending = true;
     await this.report();
     await this.ctx.storage.setAlarm(Date.now() + FLUSH_MS);
@@ -199,8 +215,9 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
       const next = { ...meta, depth: meta.depth + 1, facts: Math.max(0, meta.facts - movedFacts) };
       this.ctx.storage.transactionSync(() => {
         for (const [bucket] of moved) this.sql.exec("DELETE FROM segments WHERE bucket = ? AND retired_at IS NULL", bucket);
-        this.storeMeta(next);
+        this.writeMeta(next);
       });
+      this.meta = next;
       for (const [bucket, refs] of moved) {
         this.buckets.delete(bucket);
         for (const ref of refs) this.positions.delete(ref.name);
@@ -284,11 +301,13 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
 
     // Store what the root will publish before reporting it, so a restart never forgets a segment.
     const now = Date.now();
+    const flushed: Meta = { ...meta, layout: learned, watermark: next, seq, facts: meta.facts + facts.length };
     this.ctx.storage.transactionSync(() => {
       for (const a of added) this.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, ?, ?, ?)", a.ref.name, a.bucket, a.seq, a.position, JSON.stringify(a.ref));
       for (const name of retired) this.sql.exec("UPDATE segments SET retired_at = ? WHERE name = ?", now, name);
-      this.storeMeta({ ...meta, layout: learned, watermark: next, seq, facts: meta.facts + facts.length });
+      this.writeMeta(flushed);
     });
+    this.meta = flushed;
     this.buckets = buckets;
     for (const a of added) this.positions.set(a.ref.name, a.position);
     for (const name of retired) this.positions.delete(name);
@@ -338,11 +357,13 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
     const retired = inputs.map((r) => r.name);
     const position = this.positions.get(inputs[0]!.name) ?? s;
     const now = Date.now();
+    const compacted: Meta = { ...this.meta!, seq: s };
     this.ctx.storage.transactionSync(() => {
       if (ref) this.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, ?, ?, ?)", ref.name, bucket, s, position, JSON.stringify(ref));
       for (const name of retired) this.sql.exec("UPDATE segments SET retired_at = ? WHERE name = ?", now, name);
-      this.storeMeta({ ...this.meta!, seq: s });
+      this.writeMeta(compacted);
     });
+    this.meta = compacted;
     this.buckets.set(bucket, [...refs.slice(0, run.start), ...(ref ? [ref] : []), ...refs.slice(run.end)]);
     if (ref) this.positions.set(ref.name, position);
     for (const name of retired) this.positions.delete(name);
