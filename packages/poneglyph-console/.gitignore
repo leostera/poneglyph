@@ -1,0 +1,4 @@
+node_modules/
+dist/
+# Built by `bun run fixture` from the One Piece corpus, which stays out of git like the corpus itself.
+src/data/

@@ -1,0 +1,29 @@
+@source "../node_modules/@cloudflare/kumo/dist/**/*.{js,jsx,ts,tsx}";
+@source "./";
+@import "@cloudflare/kumo/styles/tailwind";
+@import "tailwindcss";
+
+html, body, #root { height: 100%; }
+body { font-feature-settings: "cv11", "ss01"; -webkit-font-smoothing: antialiased; }
+
+/* The parts no component draws still follow the palette. */
+::selection { background: color-mix(in oklab, var(--color-kumo-brand) 22%, transparent); }
+:focus-visible { outline-color: var(--color-kumo-focus); }
+table, .tabular { font-variant-numeric: tabular-nums; }
+
+/* The dashboard's tables: hairlines between rows, not stripes. */
+#root tbody > tr:nth-child(even) { background-color: var(--color-kumo-base); --kumo-table-row-bg: var(--color-kumo-base); }
+#root tbody > tr + tr > td { border-top: 1px solid var(--color-kumo-hairline); }
+* { scrollbar-width: thin; scrollbar-color: var(--color-kumo-line) transparent; }
+
+/* Datalog, as the landing page colours it. */
+.dl-predicate { color: #0b5cd5; }
+.dl-variable { color: #a1420c; }
+.dl-string { color: #12784a; }
+[data-mode="dark"] .dl-predicate { color: #74aaff; }
+[data-mode="dark"] .dl-variable { color: #ffb36b; }
+[data-mode="dark"] .dl-string { color: #6fdc9f; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
