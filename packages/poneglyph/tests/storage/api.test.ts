@@ -7,7 +7,7 @@ import { GraphError, query, status, transact, type TransactReceipt } from "../..
 import type { StorageEnv } from "../../src/storage/environment.js";
 import { decodeToken, epochOf } from "../../src/storage/keys.js";
 import type { PartitionDO } from "../../src/storage/partition.js";
-import type { GraphRootDO } from "../../src/storage/root.js";
+import type { GraphRootDO, ShardReport } from "../../src/storage/root.js";
 import { primeManifest } from "../../src/storage/manifest.js";
 import { rootStub } from "../../src/storage/environment.js";
 import { partitionLayout } from "../../src/storage/layout.js";
@@ -215,6 +215,66 @@ describe("the index", () => {
     });
     const receipt = await write(graph, [fact("app:task:1", "open")]);
     await waitForWatermark(graph, epochOf(receipt.key.ts));
+  });
+
+  it("leaves the next alarm to the manifest alarm when a shard reports while it runs", async () => {
+    // workerd deletes the alarm when the handler returns if its time is still the one that ran. A
+    // report while the root wrote a manifest set the next alarm itself, and one at the moment the
+    // alarm was due set just that time: the alarm was gone, and the root, counting it as set,
+    // never set another, so no manifest followed while every shard kept reporting.
+    const graph = await freshGraph(1);
+    const first = await write(graph, [fact("app:task:1", "open")]);
+    await waitForWatermark(graph, epochOf(first.key.ts));
+    const setDuring: number[] = [];
+    const setByTheAlarm: number[] = [];
+    let injected = false;
+    await runInDurableObject(rootStub(testEnv, graph), (r: GraphRootDO, state) => {
+      const root = r as unknown as {
+        putManifest(layout: unknown, watermark: number): Promise<void>;
+        report(input: ShardReport): Promise<unknown>;
+        shards: Map<number, Omit<ShardReport, "graph" | "leaf"> & { depth: number }>;
+      };
+      const storage = state.storage as { setAlarm: DurableObjectStorage["setAlarm"] };
+      const setAlarm = storage.setAlarm.bind(state.storage);
+      let reporting = false;
+      let injectedRun = false;
+      storage.setAlarm = (...args) => {
+        if (reporting) setDuring.push(Number(args[0]));
+        else if (injectedRun) setByTheAlarm.push(Number(args[0]));
+        return setAlarm(...args);
+      };
+      const alarm = r.alarm.bind(r);
+      (r as { alarm(): Promise<void> }).alarm = async () => {
+        try {
+          await alarm();
+        } finally {
+          injectedRun = false;
+        }
+      };
+      const putManifest = root.putManifest.bind(r);
+      root.putManifest = async (layout, watermark) => {
+        if (!injected) {
+          // The shard reports again, as it does every second, while the manifest is being written.
+          injected = true;
+          injectedRun = true;
+          const last = root.shards.get(0)!;
+          reporting = true;
+          try {
+            await root.report({ graph, leaf: { depth: last.depth, prefix: 0 }, watermark: last.watermark, facts: last.facts, buckets: last.buckets });
+          } finally {
+            reporting = false;
+          }
+        }
+        return putManifest(layout, watermark);
+      };
+    });
+    const second = await write(graph, [fact("app:task:2", "open")]);
+    await waitForWatermark(graph, epochOf(second.key.ts));
+    expect(injected).toBe(true);
+    expect(setDuring, "alarms a report set while the manifest alarm ran").toEqual([]);
+    expect(setByTheAlarm, "alarms the manifest alarm set after a shard reported meanwhile").toHaveLength(1);
+    const third = await write(graph, [fact("app:task:3", "open")]);
+    await waitForWatermark(graph, epochOf(third.key.ts));
   });
 
   it("keeps a partition's closed epochs closed across a restart", async () => {

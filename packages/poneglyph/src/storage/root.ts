@@ -105,6 +105,13 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
   private readonly splitAt = new Map<number, number>();
   /** Whether an alarm is set. Kept here, not read from storage: during an alarm, storage may still report the running one. */
   private scheduled = false;
+  /**
+   * The manifest alarm while it runs, and whether a shard reported meanwhile. Only the alarm sets
+   * the next one while it runs, once its manifest is written: workerd deletes the alarm when the
+   * handler returns if its time is still the one that ran, the time a report at that moment would
+   * set, and the root would count as set an alarm that never fires.
+   */
+  private running: { reported: boolean } | null = null;
   private notifying = false;
   private readonly counters = { reports: 0, alarms: 0, lastAlarmMs: 0, maxAlarmMs: 0, notifyRounds: 0, lastNotifyMs: 0, skippedNotifies: 0 };
   private readonly errors: string[] = [];
@@ -214,7 +221,8 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
     this.counters.reports++;
     if (input.load !== undefined) this.considerGrowth(input.load);
     if (input.split === true) this.considerSplit(input.leaf);
-    if (!this.scheduled) await this.schedule(Math.max(Date.now(), this.lastManifestAt + MANIFEST_GAP_MS));
+    if (this.running !== null) this.running.reported = true;
+    else if (!this.scheduled) await this.schedule(Math.max(Date.now(), this.lastManifestAt + MANIFEST_GAP_MS));
     return { watermark: this.published, layout: this.current! };
   }
 
@@ -375,16 +383,15 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
   }
 
   override async alarm(): Promise<void> {
-    // Reports from here on schedule the next manifest; this one writes what has been reported so far.
+    // Writes what has been reported so far, then sets the next alarm if a shard reported meanwhile.
     this.scheduled = false;
     const layout = this.current;
     if (layout === null || this.graph === null) return;
     if (this.pending !== null && this.installing === null) void this.publishGrowth().catch((error: unknown) => this.fail("grow", error));
     const started = Date.now();
     this.counters.alarms++;
-    // R2 takes one write a second to a key; a report during the last alarm may have scheduled this one early.
-    const wait = this.lastManifestAt + MANIFEST_GAP_MS - Date.now();
-    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    const run = { reported: false };
+    this.running = run;
     const watermark = this.graphWatermark(layout);
     try {
       await this.putManifest(layout, watermark);
@@ -396,12 +403,15 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
       }
     } catch (error) {
       this.fail("manifest", error);
-      if (!this.scheduled) await this.schedule(Date.now() + MANIFEST_GAP_MS);
+      await this.schedule(Date.now() + MANIFEST_GAP_MS);
       return;
     } finally {
+      this.running = null;
       this.counters.lastAlarmMs = Date.now() - started;
       this.counters.maxAlarmMs = Math.max(this.counters.maxAlarmMs, this.counters.lastAlarmMs);
     }
+    // R2 takes one write a second to a key, so the next manifest waits that long after this one.
+    if (run.reported) await this.schedule(this.lastManifestAt + MANIFEST_GAP_MS);
     this.notifyPartitions(layout);
   }
 
