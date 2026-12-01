@@ -1,5 +1,5 @@
-import { InputGroup, Link, LinkButton, RefreshButton, Table, Tooltip, cn } from "@cloudflare/kumo";
-import { CaretDownIcon, CaretUpDownIcon, CaretUpIcon, InfoIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
+import { Link, Table, cn } from "@cloudflare/kumo";
+import { CaretDownIcon, CaretUpDownIcon, CaretUpIcon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 import { label, type FactValue } from "./data.ts";
 import { decodeTitle } from "./format.ts";
@@ -7,93 +7,22 @@ import { graphPath } from "./router.ts";
 
 export const DOCS = "https://github.com/leostera/poneglyph/tree/main/packages/poneglyph#readme";
 
-export function PageTitle({ title, docs, description, actions }: {
-  title: ReactNode;
-  docs?: string;
-  description?: ReactNode;
-  actions?: ReactNode;
-}) {
+/** A table's first column: the row's name, a link in the text's own colour. */
+export function NameLink({ href, children, title }: { href: string; children: ReactNode; title?: string }) {
   return (
-    <header className="flex items-start justify-between gap-6">
-      <div className="min-w-0">
-        <div className="flex items-center gap-2.5">
-          <h1 className="font-heading text-2xl font-semibold tracking-[-0.01em] text-kumo-default">{title}</h1>
-          {docs && <LinkButton href={docs} external size="sm" variant="outline">View docs</LinkButton>}
-        </div>
-        {description && <p className="mt-1.5 max-w-[72ch] text-base text-kumo-subtle">{description}</p>}
-      </div>
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
-    </header>
-  );
-}
-
-/** A page with the dashboard's right-hand rail: the work on the left, what to know about it on the right. */
-export function WithRail({ children, rail }: { children: ReactNode; rail: ReactNode }) {
-  return (
-    <div className="grid min-h-full grid-cols-1 xl:grid-cols-[minmax(0,1fr)_380px]">
-      <div className="flex min-w-0 flex-col gap-5 px-8 py-7">{children}</div>
-      <aside className="flex flex-col gap-8 border-t border-kumo-line px-7 py-7 xl:border-t-0 xl:border-l">{rail}</aside>
-    </div>
-  );
-}
-
-export function RailSection({ title, meta, children }: { title: ReactNode; meta?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="flex flex-col gap-2">
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-base font-semibold text-kumo-default">{title}</h2>
-        {meta && <span className="text-sm text-kumo-subtle">{meta}</span>}
-      </div>
-      <dl className="flex flex-col">{children}</dl>
-    </section>
-  );
-}
-
-export function RailRow({ label: name, hint, children }: { label: ReactNode; hint?: string; children: ReactNode }) {
-  return (
-    <div className="flex items-center justify-between gap-4 border-b border-dashed border-kumo-line py-2.5 last:border-b-0">
-      <dt className="flex items-center gap-1.5 text-kumo-subtle">
-        {name}
-        {hint && (
-          <Tooltip content={hint} render={<span className="inline-flex cursor-help" aria-label={hint}><InfoIcon size={14} /></span>} />
-        )}
-      </dt>
-      <dd className="tabular min-w-0 truncate text-right font-medium text-kumo-default">{children}</dd>
-    </div>
-  );
-}
-
-export function Search({ value, onChange, placeholder, onRefresh }: {
-  value: string;
-  onChange: (value: string) => void;
-  placeholder: string;
-  onRefresh?: () => void;
-}) {
-  return (
-    <div className="flex items-center gap-2 rounded-xl bg-kumo-recessed p-1.5">
-      <InputGroup className="flex-1">
-        <InputGroup.Addon><MagnifyingGlassIcon size={16} className="text-kumo-subtle" /></InputGroup.Addon>
-        <InputGroup.Input
-          aria-label={placeholder}
-          placeholder={placeholder}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          onKeyDown={(event) => { if (event.key === "Escape") onChange(""); }}
-        />
-      </InputGroup>
-      {onRefresh && <RefreshButton aria-label="Refresh" onClick={onRefresh} />}
-    </div>
+    <a href={href} title={title} className="block min-w-0 truncate text-inherit underline underline-offset-[3px]">
+      {children}
+    </a>
   );
 }
 
 export type Sort<K extends string> = Readonly<{ key: K; dir: 1 | -1 }>;
 
-export function SortHead<K extends string>({ k, sort, onSort, children, align = "left", className }: {
+export function SortHead<K extends string>({ k, sort, onSort, children, className }: {
   k: K;
   sort: Sort<K>;
   onSort: (sort: Sort<K>) => void;
   children: ReactNode;
-  align?: "left" | "right";
   className?: string;
 }) {
   const active = sort.key === k;
@@ -102,11 +31,11 @@ export function SortHead<K extends string>({ k, sort, onSort, children, align = 
     <Table.Head className={className} aria-sort={active ? (sort.dir === 1 ? "ascending" : "descending") : "none"}>
       <button
         type="button"
-        className={cn("inline-flex items-center gap-1 rounded-sm hover:text-kumo-default", align === "right" && "flex-row-reverse")}
+        className="inline-flex items-center gap-1.5 rounded-sm hover:text-kumo-default"
         onClick={() => onSort({ key: k, dir: active ? (sort.dir === 1 ? -1 : 1) : 1 })}
       >
         {children}
-        <Icon size={12} className={active ? "text-kumo-default" : "text-kumo-subtle"} />
+        <Icon size={12} weight="bold" className={active ? "text-kumo-default" : "opacity-50"} />
       </button>
     </Table.Head>
   );
@@ -134,11 +63,16 @@ export function Datalog({ source, className }: { source: string; className?: str
   );
 }
 
+/** The name people know an entity by, if it has one. */
+export function entityName(id: string): string | undefined {
+  return label(id) ?? (id.startsWith("wiki:onepiece:page:") ? decodeTitle(id) : undefined);
+}
+
 /** An entity by the name people know it by, linking to it, with its id on hover. */
 export function EntityLink({ graph, id }: { graph: string; id: string }) {
-  const name = label(id) ?? (id.startsWith("wiki:onepiece:page:") ? decodeTitle(id) : undefined);
+  const name = entityName(id);
   return (
-    <Link href={graphPath(graph, "entities", id)} title={id} className="font-medium">
+    <Link href={graphPath(graph, "entities", id)} title={id}>
       {name ?? <span className="font-mono text-sm">{id}</span>}
     </Link>
   );
@@ -150,14 +84,10 @@ export function Value({ graph, value }: { graph: string; value: FactValue }) {
     if (id.startsWith("onepiece:kind:")) return <span className="font-mono text-sm">{id}</span>;
     return <EntityLink graph={graph} id={id} />;
   }
-  if (value.type === "number") return <span className="tabular">{String(value.value)}</span>;
+  if (value.type === "number") return <span className="tabular-nums">{String(value.value)}</span>;
   return <span>{String(value.value)}</span>;
 }
 
 export const TAG_BADGE = {
   text: "neutral", number: "blue", reference: "purple", boolean: "teal", date: "orange", date_time: "orange", bytes: "neutral", list: "green", map: "green", null: "neutral",
 } as const;
-
-export function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="rounded border border-kumo-hairline bg-kumo-base px-1.5 py-0.5 font-sans text-[11px] text-kumo-subtle">{children}</kbd>;
-}

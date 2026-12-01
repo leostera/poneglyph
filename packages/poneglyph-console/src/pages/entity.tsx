@@ -1,21 +1,24 @@
-import { Badge, Breadcrumbs, InlineCopyText, LayerCard, Link, Table } from "@cloudflare/kumo";
+import { Badge, Breadcrumbs, LayerCard, Link, Table } from "@cloudflare/kumo";
 import { GraphIcon } from "@phosphor-icons/react";
-import { entity as findEntity, factsAbout, factsReferencing, label, type Fact } from "../data.ts";
-import { decodeTitle, shortSource } from "../format.ts";
+import { entity as findEntity, factsAbout, factsReferencing, graph as findGraph, label, type Fact } from "../data.ts";
+import { shortSource } from "../format.ts";
+import { AsideSection, CopyButton, Crumbs, Figure, Figures, Page, WithAside } from "../layout.tsx";
 import { graphPath } from "../router.ts";
-import { EntityLink, RailRow, RailSection, Value, WithRail } from "../ui.tsx";
+import { EntityLink, Value, entityName } from "../ui.tsx";
+import { GraphTabs } from "./graph.tsx";
 
 export function EntityPage({ graphId, entityId }: { graphId: string; entityId: string }) {
+  const g = findGraph(graphId);
   const e = findEntity(entityId);
   const facts = factsAbout(entityId);
   const incoming = factsReferencing(entityId);
-  const name = e?.name ?? label(entityId) ?? (entityId.startsWith("wiki:onepiece:page:") ? decodeTitle(entityId) : entityId);
+  const name = e?.name ?? entityName(entityId) ?? entityId;
   const byField = group(facts);
   const sourcePage = facts.find((f) => f.field === "onepiece:source_page");
 
   return (
-    <div className="flex min-h-full flex-col">
-      <div className="flex flex-col gap-3 px-8 pt-5 pb-1">
+    <>
+      <Crumbs>
         <Breadcrumbs>
           <Breadcrumbs.Link href="/graphs" icon={<GraphIcon size={16} />}>Graphs</Breadcrumbs.Link>
           <Breadcrumbs.Separator />
@@ -25,36 +28,46 @@ export function EntityPage({ graphId, entityId }: { graphId: string; entityId: s
           <Breadcrumbs.Separator />
           <Breadcrumbs.Current>{name}</Breadcrumbs.Current>
         </Breadcrumbs>
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="font-heading text-2xl font-semibold tracking-[-0.01em]">{name}</h1>
-          {e && <Badge variant="secondary">{e.kind}</Badge>}
-        </div>
-        <InlineCopyText labels={{ copyAction: "Copy entity id", copied: "Entity id copied" }}>{entityId}</InlineCopyText>
-      </div>
+        <CopyButton text={entityId} label="Copy entity id" />
+      </Crumbs>
+      {g && <GraphTabs g={g} tab="entities" />}
 
-      <WithRail
-        rail={
+      <WithAside
+        aside={
           <>
-            <RailSection title="Entity">
-              <RailRow label="Facts">{facts.length}</RailRow>
-              <RailRow label="Fields">{byField.length}</RailRow>
-              <RailRow label="Referenced by" hint="Facts on other entities whose value is this entity.">{incoming.length}</RailRow>
-              <RailRow label="Sources">{new Set(facts.map((f) => f.source)).size}</RailRow>
-            </RailSection>
+            <AsideSection>
+              <Figures title="Entity">
+                <Figure label="Facts">{facts.length}</Figure>
+                <Figure label="Fields">{byField.length}</Figure>
+                <Figure label="Referenced by" hint="Facts on other entities whose value is this entity.">{incoming.length}</Figure>
+                <Figure label="Sources">{new Set(facts.map((f) => f.source)).size}</Figure>
+              </Figures>
+            </AsideSection>
             {sourcePage && (
-              <RailSection title="Wiki page">
-                <RailRow label="Page"><EntityLink graph={graphId} id={String(sourcePage.value.value)} /></RailRow>
-              </RailSection>
+              <AsideSection>
+                <Figures title="Wiki page">
+                  <Figure label="Page"><EntityLink graph={graphId} id={String(sourcePage.value.value)} /></Figure>
+                </Figures>
+              </AsideSection>
             )}
           </>
         }
       >
+      <Page beside>
+        <header className="grid min-w-0 gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-[20px] leading-7 font-semibold text-kumo-default">{name}</h1>
+            {e && <Badge variant="secondary">{e.kind}</Badge>}
+          </div>
+          <span className="truncate font-mono text-sm text-kumo-subtle" title={entityId}>{entityId}</span>
+        </header>
+
         <section className="flex flex-col gap-3">
           <h2 className="text-base font-semibold">Facts</h2>
           {facts.length === 0 ? (
             <LayerCard className="px-4 py-8 text-center text-kumo-subtle">The draft has no facts about this entity; the console API reads them from the index.</LayerCard>
           ) : (
-            <LayerCard className="overflow-hidden p-0">
+            <LayerCard className="overflow-clip p-0">
               <Table>
                 <Table.Header variant="compact">
                   <Table.Row>
@@ -67,7 +80,7 @@ export function EntityPage({ graphId, entityId }: { graphId: string; entityId: s
                   {byField.map(([field, fs]) => (
                     <Table.Row key={field}>
                       <Table.Cell className="align-top font-mono text-sm">{field}</Table.Cell>
-                      <Table.Cell>
+                      <Table.Cell className="align-top">
                         {fs.length === 1 ? <Value graph={graphId} value={fs[0]!.value} /> : (
                           <ul className="flex flex-wrap gap-x-1.5 gap-y-1">
                             {fs.map((f, i) => (
@@ -94,7 +107,7 @@ export function EntityPage({ graphId, entityId }: { graphId: string; entityId: s
           {incoming.length === 0 ? (
             <LayerCard className="px-4 py-6 text-center text-kumo-subtle">No other entity points at this one.</LayerCard>
           ) : (
-            <LayerCard className="overflow-hidden p-0">
+            <LayerCard className="overflow-clip p-0">
               <Table>
                 <Table.Header variant="compact">
                   <Table.Row>
@@ -117,8 +130,9 @@ export function EntityPage({ graphId, entityId }: { graphId: string; entityId: s
             Every row links to the entity it names. <Link href={graphPath(graphId, "query")}>Ask a question</Link> that follows these references further.
           </p>
         </section>
-      </WithRail>
-    </div>
+      </Page>
+      </WithAside>
+    </>
   );
 }
 

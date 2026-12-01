@@ -1,7 +1,8 @@
 import { ClipboardText, CodeBlock, LayerCard, Table, Tabs } from "@cloudflare/kumo";
 import { useState } from "react";
 import { instance } from "../data.ts";
-import { DOCS, PageTitle, RailRow, RailSection, WithRail } from "../ui.tsx";
+import { AsideSection, Divider, Figure, Figures, Page, PageHeader, WithAside } from "../layout.tsx";
+import { DOCS } from "../ui.tsx";
 
 const tools = [
   { name: "list_graphs", does: "The graphs this client may read, with their size and index lag." },
@@ -37,23 +38,27 @@ const response = await env.PONEGLYPH.fetch("https://poneglyph/mcp", {
 export function AgentsPage() {
   const [client, setClient] = useState<keyof typeof snippets>("claude");
   return (
-    <WithRail
-      rail={
-        <RailSection title="Endpoint">
-          <RailRow label="Transport">Streamable HTTP</RailRow>
-          <RailRow label="Sign-in" hint="The hostname sits behind Cloudflare Access; agents use a service token.">Cloudflare Access</RailRow>
-          <RailRow label="Acts as" hint="Callers on the hostname are this client in the instance's grants.">
-            <span className="font-mono text-sm">console</span>
-          </RailRow>
-          <RailRow label="Writes">Off</RailRow>
-        </RailSection>
+    <WithAside
+      aside={
+        <AsideSection>
+          <Figures title="Endpoint">
+            <Figure label="Transport">Streamable HTTP</Figure>
+            <Figure label="Sign-in" hint="The hostname sits behind Cloudflare Access; agents use a service token.">Cloudflare Access</Figure>
+            <Figure label="Acts as" hint="Callers on the hostname are this client in the instance's grants.">
+              <span className="font-mono text-sm font-normal">console</span>
+            </Figure>
+            <Figure label="Writes">Off</Figure>
+          </Figures>
+        </AsideSection>
       }
     >
-      <PageTitle
+      <Page beside>
+      <PageHeader
         title="Connect an agent"
         docs={DOCS}
-        description="Agents and Workers can read this instance over MCP: list graphs, read schemas, follow entities and run queries. Grants decide what each one sees."
+        subtitle="Agents and Workers can read this instance over MCP: list graphs, read schemas, follow entities and run queries. Grants decide what each one sees."
       />
+      <Divider />
       <ClipboardText text={url} />
       <LayerCard className="p-0">
         <div className="border-b border-kumo-line px-3 pt-2">
@@ -70,7 +75,7 @@ export function AgentsPage() {
       </LayerCard>
       <section className="flex flex-col gap-3">
         <h2 className="text-base font-semibold">Tools</h2>
-        <LayerCard className="overflow-hidden p-0">
+        <LayerCard className="overflow-clip p-0">
           <Table>
             <Table.Body>
               {tools.map((t) => (
@@ -83,6 +88,7 @@ export function AgentsPage() {
           </Table>
         </LayerCard>
       </section>
-    </WithRail>
+      </Page>
+    </WithAside>
   );
 }

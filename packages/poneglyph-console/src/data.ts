@@ -46,6 +46,11 @@ export const graphs: readonly GraphRow[] = [
 
 export const graph = (id: string): GraphRow | undefined => graphs.find((g) => g.id === id);
 
+/** SAMPLE: a graph created in the console, held in memory until the console API records it. */
+export function addGraph({ id, partitions, shards }: { id: string; partitions: number; shards: number }): void {
+  (graphs as GraphRow[]).push({ id, facts: 0, entities: 0, fields: 0, partitions, shards, lagMs: 0, lastWriteMs: 0, segments: 0 });
+}
+
 /** The One Piece graph is the one with real entities behind it. */
 export const hasEntities = (id: string): boolean => id === corpus.graph;
 
@@ -103,6 +108,6 @@ export function shardsOf(g: GraphRow) {
 }
 
 export const releases = [
-  { version: "0.2", date: "Dec 1, 2026", title: "A console and an MCP endpoint, served by your instance", next: true },
-  { version: "0.1", date: "Nov 30, 2026", title: "Self-hosted instances: poneglyph create, then bind it from your Workers", next: false },
-];
+  { title: "Poneglyph 0.2: a console and an MCP endpoint, served by your instance", date: "Dec 1, 2026", href: "https://github.com/leostera/poneglyph", badge: "Next" },
+  { title: "Poneglyph 0.1: self-hosted instances. poneglyph create, then bind it from your Workers", date: "Nov 30, 2026", href: "https://github.com/leostera/poneglyph/blob/main/docs/rfds/RFD0009-self-hosted-instances.md" },
+] as const;

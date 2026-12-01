@@ -3,18 +3,64 @@
 @import "@cloudflare/kumo/styles/tailwind";
 @import "tailwindcss";
 
+/* The dashboard's type: Inter for text (imported in main.tsx), Paper Mono for ids and code. Both OFL. */
+@font-face {
+  font-family: "Paper Mono";
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/paper-mono.woff2") format("woff2");
+}
+
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --font-mono: "Paper Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
 html, body, #root { height: 100%; }
-body { font-feature-settings: "cv11", "ss01"; -webkit-font-smoothing: antialiased; }
+html, button {
+  font-family: var(--font-sans);
+  line-height: 1.5;
+  letter-spacing: -0.01em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "cv02", "cv03", "cv04", "calt";
+}
+body { font-size: var(--text-base); }
+pre, code, kbd, .font-mono { letter-spacing: normal; }
 
 /* The parts no component draws still follow the palette. */
 ::selection { background: color-mix(in oklab, var(--color-kumo-brand) 22%, transparent); }
 :focus-visible { outline-color: var(--color-kumo-focus); }
-table, .tabular { font-variant-numeric: tabular-nums; }
-
-/* The dashboard's tables: hairlines between rows, not stripes. */
-#root tbody > tr:nth-child(even) { background-color: var(--color-kumo-base); --kumo-table-row-bg: var(--color-kumo-base); }
-#root tbody > tr + tr > td { border-top: 1px solid var(--color-kumo-hairline); }
 * { scrollbar-width: thin; scrollbar-color: var(--color-kumo-line) transparent; }
+
+/* Tables as the dashboard draws them: a quiet header on the canvas, short rules between its
+   columns, and full rules between rows. */
+#root table { font-variant-numeric: tabular-nums; }
+#root thead th {
+  position: relative;
+  height: 44px;
+  padding: 0 16px;
+  border-bottom: 0;
+  background: var(--color-kumo-canvas);
+  color: var(--text-color-kumo-subtle);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+#root thead th + th::before {
+  content: "";
+  position: absolute;
+  top: 25%;
+  left: 0;
+  width: 1px;
+  height: 50%;
+  background: var(--color-kumo-line);
+}
+#root tbody > tr,
+#root tbody > tr:nth-child(even) { background: var(--color-kumo-base); --kumo-table-row-bg: var(--color-kumo-base); }
+#root tbody td { height: 44px; padding: 8px 16px; font-size: var(--text-base); }
+#root thead + tbody > tr > td,
+#root tbody > tr + tr > td { border-top: 1px solid var(--color-kumo-line); }
 
 /* Datalog, as the landing page colours it. */
 .dl-predicate { color: #0b5cd5; }
