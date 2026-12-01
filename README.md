@@ -5,86 +5,120 @@
   </h1>
 </p>
 
-## What Poneglyph is
+**A self-hosted semantic graph database for Cloudflare Workers.**
 
-Poneglyph is an experimental, embeddable semantic graph database for Cloudflare Workers. It helps an application keep durable knowledge that is more useful as connected facts than as isolated records or a growing prompt: who owns a task, which service it blocks, where a decision came from, and what has changed since.
+Store connected facts with provenance, query relationships across entities with Datalog, and give both your Workers and AI agents fast, consistent access to shared knowledge—running entirely in your own Cloudflare account.
 
-Poneglyph is a database you run in your own Cloudflare account, the way you would run your own Postgres—not a hosted database service, agent, or end-user app. `bunx @leostera/poneglyph create my_db` makes a project that deploys an instance: a Worker that stores each graph in partitioned logs on Durable Objects, with its index in R2 ([RFD0008](docs/rfds/RFD0008-fast-state-facts.md)). Your Workers bind to the instance and call it over RPC ([RFD0009](docs/rfds/RFD0009-self-hosted-instances.md)). The npm package, [`@leostera/poneglyph`](packages/poneglyph/README.md), holds the instance, its config helper, the `create` command, and the client and Datalog primitives.
+## Why Poneglyph
 
-## What you can build with it
+Applications and agents rarely need isolated blobs—they need to know *who owns a task, which service it blocks, what changed, and where that fact came from*.
 
-Poneglyph is a fit for application data whose value comes from relationships and provenance, for example:
+- **Connected facts with provenance:** every fact carries its `source` and is written in atomic, multi-entity transactions. Corrections add new evidence instead of overwriting history.
+- **Query relationships, not denormalized copies:** join across entities and fields with a clean, bounded Datalog syntax, returning native JavaScript values (`bigint`, `Date`, `Uint8Array`, strings, booleans, decimals).
+- **Read your own writes, scale without tuning:** every write returns a read token so your caller sees its changes immediately, while graphs grow automatically with your workload.
+- **Workers-native typed results:** every graph operation returns a plain `Result` (`{ ok: true, value } | { ok: false, error }`) that crosses Workers RPC and Durable Objects unchanged—no error-class loss, no runtime dependencies.
+- **Built-in console and agent `/mcp`:** inspect graphs, schemas, and entities, run queries across multiple graphs in the `/query` playground, and let AI agents query your graphs safely in a network-isolated sandbox behind Cloudflare Access.
+- **Self-hosted in your account:** deploy an instance like your own Postgres, control per-app read/write grants, and keep every byte in your own Cloudflare account.
 
-- Shared memory for agents across sessions: people, projects, documents, decisions, and their sources.
-- Team workflows: tasks, owners, dependencies, release readiness, and related services.
-- A connected knowledge map: concepts and references that can be queried together instead of copied into denormalized blobs.
+## Get started in 60 seconds
 
-These are application patterns, not prebuilt products. Your application defines its own entities, fields, and rules.
-
-## What it gives your application
-
-- **Traceable facts:** write assertions with a source and transaction ID; represent corrections as new evidence rather than erasing history.
-- **Relationship queries:** ask questions that join facts across entities, using Poneglyph's bounded Datalog subset.
-- **Atomic changes:** a multi-entity transaction becomes visible all at once, rather than exposing a half-finished move or update.
-- **Consistent reads that keep up with you:** each query reads the graph at one watermark, a few seconds behind its writes, plus the caller's own newer writes, so an application always reads what it wrote.
-- **Derived views:** query indexes built from the durable facts, and replayable from them.
-
-Poneglyph favors those semantics over a general-purpose SQL surface, an analytics warehouse, or unbounded queries. It is still a prototype; see [the limits](#prototype-status-and-limits) before choosing it for a workload.
-
-## Workspace
-
-This is a Bun workspace. Install **Bun 1.4.2** and **Node.js 26**: Bun manages dependencies and scripts; Node runs the Cloudflare/Vitest/Miniflare harnesses.
-
-| Package | Purpose |
-| --- | --- |
-| [`packages/poneglyph`](packages/poneglyph/) | The npm package: the instance Worker and its storage, its config helper, `poneglyph create`, the client and the Datalog primitives |
-| [`packages/poneglyph-console`](packages/poneglyph-console/) | The console an instance serves on its hostname ([RFD0012](docs/rfds/RFD0012-console-and-agents.md)); the package's build embeds it. `bun run dev` in it runs it on a local instance |
-| [`packages/poneglyph-bench`](packages/poneglyph-bench/) | Hosted benchmarks: an open-loop load generator, query pools, results and charts |
-| [`packages/write-path-bench`](packages/write-path-bench/) | The pinned One Piece corpus, prepared as facts |
-| [`examples/quickstart`](examples/quickstart/), [`examples/shared-todo`](examples/shared-todo/) | Apps that bind an instance: the smallest one, and a shared TODO list with live updates |
-| [`sites/poneglyph.dev`](sites/poneglyph.dev/) | The project's landing page |
-
-One root `bun.lock` pins dependencies. Private harnesses link the library with `workspace:*`, consuming its built package exports. From the repository root:
+Create and deploy your Poneglyph instance:
 
 ```sh
-bun install --frozen-lockfile
-bun test                   # the complete unified Vitest battery
-bun run check              # workspace typechecks and the same test battery
-bun run build              # the package, the instance Worker, and every example and site
-bun run specs:check        # every tsmodel spec
+bunx @leostera/poneglyph create my-db
+cd my-db
+bun install
+bun run deploy
 ```
 
-At the repository root, `bun test`, `bun run test`, and `bun run check` all enter one Vitest test battery configured by [`vitest.config.ts`](vitest.config.ts). It contains separate Worker/Miniflare and Node-environment projects: storage tests on real partitions, index shards and R2, and property tests that drive a built instance through its binding with random writes, retries, reused tokens, retractions and reads while its graphs grow, checked against an independent model ([`packages/poneglyph/tests/node/model.ts`](packages/poneglyph/tests/node/model.ts)). Bun discovers only a small compatibility wrapper that starts the Vitest command. No hosted tests, corpus loads or performance benchmarks run by default.
+Bind it to any Worker in your account:
 
-## Try it locally
-
-`bun run dev` runs the [quickstart](examples/quickstart/) app with a local instance beside it; no Cloudflare account resources are created:
-
-```sh
-bun install --frozen-lockfile
-bun run build:package
-bun run dev
-curl -X POST http://localhost:5173/release
+```ts
+// cloudflare.config.ts
+env: {
+  PONEGLYPH: bindings.worker({ worker: "my-db", props: { clientId: "my-app" } }),
+},
 ```
 
-Each example is an app Worker that binds an instance, as yours would. Each has `dev`, `build`, `typecheck` and `check`; its tests run the app and an instance together in Miniflare, and its `smoke` script checks a deployed copy, which the default gates never run. Graph IDs use lowercase letters, digits, and hyphens. Answers include the watermark they read at and a read token: a graph handle sends its last one back, so its next call sees its own writes.
+Write facts and query relationships immediately:
 
-There is one storage implementation, in `packages/poneglyph/src/storage/` ([RFD0008](docs/rfds/RFD0008-fast-state-facts.md)). A write is one row in one of the graph's partition logs, Durable Objects picked by the write's client request token. Index shards move each closed 50 ms epoch into immutable segments in R2 and publish the graph's watermark; queries read the segments at the watermark and add the caller's own newer writes from the partitions. Writes are ordered by a hybrid clock, (epoch, partition, offset), not by one graph-wide sequence. A graph's partitions and index shards grow with its load ([RFD0011](docs/rfds/RFD0011-growing-graphs.md)). Multiple graph IDs remain separate graphs.
+```ts
+import type PoneglyphService from "@leostera/poneglyph/server";
 
-## Deploying to Cloudflare
+type Env = { PONEGLYPH: Service<PoneglyphService> };
 
-`bunx @leostera/poneglyph create my-db` makes a project that deploys an instance to your account; your apps then bind it ([package README](packages/poneglyph/README.md), [RFD0009](docs/rfds/RFD0009-self-hosted-instances.md)). Deploying creates billable resources, and an instance needs the Workers Paid plan. Nothing in this repository deploys an instance; `packages/poneglyph-bench` deploys its own hosted benchmarks, to throwaway resources. Do not run large capacity or throughput experiments against a shared or production deployment.
+export default {
+  async fetch(_request: Request, env: Env): Promise<Response> {
+    using graph = await env.PONEGLYPH.getGraph({ graphId: "release-assistant" });
 
-## Prototype status and limits
+    // Atomic multi-entity write with an idempotency token for safe retries.
+    const written = await graph.transact([
+      {
+        source: "agent:release-assistant",
+        entity: "app:service:auth-api",
+        field: "app:service:blocked-by",
+        value: { type: "reference", value: "app:task:rotate-key" },
+      },
+      {
+        source: "agent:release-assistant",
+        entity: "app:task:rotate-key",
+        field: "app:task:status",
+        value: { type: "text", value: "open" },
+      },
+      {
+        source: "agent:release-assistant",
+        entity: "app:task:rotate-key",
+        field: "app:task:owner",
+        value: { type: "reference", value: "app:person:ari" },
+      },
+    ], { clientRequestToken: "release:seed-001" });
 
-`0.3.0` is on npm and experimental: it is not a compatibility promise or a production SLA. A transaction holds at most 1,000 facts and 1,000,000 bytes. A query reads at most 50,000 fact writes and returns at most 10,000 rows and 2,000,000 bytes, within 10 seconds. Other callers see a write once the watermark passes it, a few seconds after it is acknowledged. [RFD0008](docs/rfds/RFD0008-fast-state-facts.md) records what its prototype measured on Cloudflare, and the conditions: they are not production capacity or tail-latency claims.
+    if (!written.ok) return Response.json(written.error, { status: 400 });
 
-## Technical details
+    // Reads your own writes immediately—no waiting for background indexing.
+    const read = await graph.query(
+      'app:service:blocked-by(Service, Task), app:task:status(Task, "open"), app:task:owner(Task, Owner)',
+    );
 
-The existing [RFDs](docs/rfds/) are authoritative for design decisions and contracts. READMEs provide orientation and runnable examples; they do not define a separate design contract.
+    if (!read.ok) return Response.json(read.error, { status: 400 });
+    return Response.json({ rows: read.value.rows, watermark: read.value.watermark });
+  },
+};
+```
 
-[RFD0008](docs/rfds/RFD0008-fast-state-facts.md) is the storage design, with its measurements; its protocol is modelled as an executable [tsmodel spec](specs/README.md). RFD0003 to RFD0007 describe the storage it replaced and the designs before it, with their evidence ([write-path results](packages/write-path-bench/results/README.md) among it); historical Rust architecture records describe prior designs.
+## What you can build
 
-## License
+- **Shared memory for agents across sessions:** people, projects, decisions, documents, and their sources—queryable by both Workers and MCP agents.
+- **Operational & team workflows:** tasks, owners, dependencies, incidents, and release readiness with atomic multi-entity updates.
+- **Knowledge maps:** rich typed values (arbitrary-size integers, exact decimals, timestamps, binary payloads, references) with descriptive schemas (`schema:*`) that document your domain without blocking writes.
 
-MIT, see [LICENSE](LICENSE).
+## Handling failures cleanly
+
+Operations never throw on bad input, missing grants, conflicts, or transient outages. Every failure returns a typed `kind` telling your app what to do:
+
+- `invalid`: fix the request (carries `path` and `offset` on parse errors).
+- `denied`: the app's binding has no grant for that graph or permission.
+- `too-large`: split the write (max 1,000 facts / 1 MB) or narrow the query.
+- `conflict`: the `clientRequestToken` was already used with different facts.
+- `unavailable`: retry later (honoring `retryAfter` if present); for writes, replay with the same `clientRequestToken` and facts so it commits once.
+
+## Built-in console and MCP for agents
+
+Add a `console` block to your instance's `cloudflare.config.ts` behind Cloudflare Access to get:
+
+- **Graph & entity explorer:** browse graphs, entities, incoming/outgoing references, and live observed schemas.
+- **Multi-graph query playground (`/query`):** run Datalog queries across one or several graphs at once with saved queries and history.
+- **Agent MCP endpoint (`/mcp`):** agents write short JavaScript queries against a typed read-only API inside a sandbox with no outbound network, scoped to the grants you configure.
+
+## Examples and documentation
+
+- **Package & full API reference:** [`@leostera/poneglyph`](packages/poneglyph/README.md) — values, schemas, grants, local dev with `devInstance`, HTTP client, and portable Datalog parsers.
+- **Quickstart app:** [`examples/quickstart`](examples/quickstart/) — minimal Worker writing and querying a graph over RPC.
+- **Shared TODO app:** [`examples/shared-todo`](examples/shared-todo/) — multi-user app with atomic moves, read tokens across requests, and live updates.
+- **Design docs:** [`docs/rfds/`](docs/rfds/) — architecture and protocol decisions.
+
+## Status and license
+
+`@leostera/poneglyph@0.3.0` is available on npm and experimental: minor releases before `1.0` may include breaking changes.
+
+MIT — see [LICENSE](LICENSE).
