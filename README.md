@@ -77,7 +77,7 @@ There is one storage implementation, in `packages/poneglyph/src/storage/` ([RFD0
 
 ## Prototype status and limits
 
-`0.1.0` is on npm and experimental: it is not a compatibility promise or a production SLA. A transaction holds at most 1,000 facts and 1,000,000 bytes. A query reads at most 50,000 fact writes and returns at most 10,000 rows and 2,000,000 bytes, within 10 seconds. Other callers see a write once the watermark passes it, a few seconds after it is acknowledged. [RFD0008](docs/rfds/RFD0008-fast-state-facts.md) records what its prototype measured on Cloudflare, and the conditions: they are not production capacity or tail-latency claims.
+`0.2.0` is on npm and experimental: it is not a compatibility promise or a production SLA. A transaction holds at most 1,000 facts and 1,000,000 bytes. A query reads at most 50,000 fact writes and returns at most 10,000 rows and 2,000,000 bytes, within 10 seconds. Other callers see a write once the watermark passes it, a few seconds after it is acknowledged. [RFD0008](docs/rfds/RFD0008-fast-state-facts.md) records what its prototype measured on Cloudflare, and the conditions: they are not production capacity or tail-latency claims.
 
 ## Technical details
 
