@@ -1,0 +1,248 @@
+// Discriminating regressions for six storage invariants uncovered by spock and chaos testing:
+//   1. GraphRootDO.report persists shard_reports before taking them in memory.
+//   2. GraphRootDO.alarm never overwrites R2's manifest with a lower watermark after a failed SQL update.
+//   3. IndexShardDO.deleteRetired waits for a manifest past compaction before starting RETIRE_AFTER_MS.
+//   4. GraphRootDO.manifestBuckets never resurrects a compacted-empty bucket from a pre-split shard.
+//   5. PartitionDO.flush commits multi-row batches atomically in SQLite and memory.
+//   6. Segment AVE lookup stays sorted and finds text values containing NUL (\u0000).
+
+import { env, runInDurableObject } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { parseFactDrafts } from "../../src/domain/fact.js";
+import { stringValue } from "../../src/datalog/value.js";
+import { manifestKey, partitionStub, rootStub, shardStub, type StorageEnv } from "../../src/storage/environment.js";
+import { BUCKETS, bucketOf, type IndexedFact } from "../../src/storage/facts.js";
+import { epochOf } from "../../src/storage/keys.js";
+import { partitionLayout, type Layout } from "../../src/storage/layout.js";
+import type { Manifest } from "../../src/storage/manifest.js";
+import { createGraph, forgetLayouts, query, status, transact } from "../../src/storage/operations.js";
+import type { PartitionDO } from "../../src/storage/partition.js";
+import type { GraphRootDO } from "../../src/storage/root.js";
+import { avePrefix, blocksFor, encodeSegment, entriesUnder, type SegmentRef } from "../../src/storage/segment.js";
+import type { IndexShardDO } from "../../src/storage/shard.js";
+import { refuseOnce, type Refusal } from "./support/refuse.js";
+
+const testEnv = env as unknown as StorageEnv;
+let nextGraph = 0;
+
+async function freshGraph(partitions = 1, shards = 1): Promise<string> {
+  forgetLayouts();
+  const graph = `inv-${nextGraph++}-${Date.now()}`;
+  await createGraph(testEnv, graph, { partitions, shards });
+  return graph;
+}
+
+const fact = (entity: string, value: string, field = "app:task:status", retraction = false) => ({
+  source: "app:api", entity, field, value: { type: "text" as const, value }, retraction,
+});
+
+async function waitForWatermark(graph: string, target: number, timeoutMs = 20_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const s = await status(testEnv, graph);
+    if (s.root.watermark >= target) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`watermark of ${graph} did not reach ${target}`);
+}
+
+describe("storage invariants", () => {
+  it("persists shard reports before taking them in root memory", async () => {
+    const graph = await freshGraph(1, 1);
+    const first = await transact(testEnv, graph, { facts: [fact("app:task:1", "open")] });
+    await waitForWatermark(graph, epochOf(first.key.ts));
+    const root = rootStub(testEnv, graph);
+    const before = await status(testEnv, graph);
+    const priorWm = before.root.shardWatermarks["0"]!;
+    const layout = before.root.layout!;
+    let refusal: Refusal = { refused: 0 };
+    await runInDurableObject(root, async (r: GraphRootDO) => {
+      refusal = refuseOnce(r, (q) => q.startsWith("INSERT INTO shard_reports"));
+      await expect(r.report({
+        graph, leaf: layout.shards[0]!, watermark: priorWm + 100, facts: 99, buckets: {},
+      })).rejects.toThrow("storage refused");
+    });
+    expect(refusal.refused).toBe(1);
+    const after = await status(testEnv, graph);
+    expect(after.root.shardWatermarks["0"]).toBe(priorWm);
+  });
+
+  it("never overwrites R2's manifest with a lower watermark after UPDATE root fails and a split starts", async () => {
+    const graph = await freshGraph(1, 1);
+    const first = await transact(testEnv, graph, { facts: [fact("app:task:1", "open")] });
+    await waitForWatermark(graph, epochOf(first.key.ts));
+    const root = rootStub(testEnv, graph);
+    const second = await transact(testEnv, graph, { facts: [fact("app:task:2", "open")] });
+    const targetWm = epochOf(second.key.ts) + 10;
+
+    let refusal: Refusal = { refused: 0 };
+    await runInDurableObject(root, async (r: GraphRootDO) => {
+      const layout = (await r.status()).layout!;
+      await r.report({ graph, leaf: layout.shards[0]!, watermark: targetWm, facts: 2, buckets: {} });
+      refusal = refuseOnce(r, (q) => q.startsWith("UPDATE root SET published"));
+      // Alarm writes targetWm to R2, then fails UPDATE root SET published!
+      await r.alarm();
+      // Now split shard 0 before shard 1 reports, and run alarm again.
+      await r.split({ graph, prefix: 0 });
+      await r.alarm();
+    });
+    expect(refusal.refused).toBe(1);
+    const obj = await testEnv.INDEX.get(manifestKey(graph));
+    expect(obj).not.toBeNull();
+    const manifest = (await obj!.json()) as Manifest;
+    expect(manifest.watermark).toBeGreaterThanOrEqual(targetWm);
+  });
+
+  it("never deletes retired compacted segments from R2 before the manifest stops naming them", async () => {
+    const graph = await freshGraph(1, 1);
+    const field = "app:task:status";
+    const bucket = bucketOf(field, BUCKETS);
+    const ref1: SegmentRef = { name: `graphs/${graph}/segments/${bucket}/00000000000001-0-1-flush.seg`, facts: 1, bytes: 100, headerBytes: 50, minEpoch: 1, maxEpoch: 1 };
+    const ref2: SegmentRef = { name: `graphs/${graph}/segments/${bucket}/00000000000002-0-2-flush.seg`, facts: 1, bytes: 100, headerBytes: 50, minEpoch: 2, maxEpoch: 2 };
+    const seg1 = encodeSegment([{ ts: 65536, partition: 0, offset: 0, index: 0, source: "app:a", entity: "app:e:1", field, value: { type: "text", value: "a" }, retraction: false }], 1);
+    const seg2 = encodeSegment([{ ts: 131072, partition: 0, offset: 1, index: 0, source: "app:a", entity: "app:e:2", field, value: { type: "text", value: "b" }, retraction: false }], 2);
+    await testEnv.INDEX.put(ref1.name, seg1.bytes);
+    await testEnv.INDEX.put(ref2.name, seg2.bytes);
+    const r1: SegmentRef = { name: ref1.name, ...seg1.ref };
+    const r2: SegmentRef = { name: ref2.name, ...seg2.ref };
+
+    const layout = await rootStub(testEnv, graph).layout({ graph });
+    const shard = shardStub(testEnv, graph, 0);
+    await runInDurableObject(shard, async (s: IndexShardDO) => {
+      await s.start({ graph, leaf: { depth: 0, prefix: 0 }, layout });
+      const sh = s as unknown as {
+        meta: { watermark: number; seq: number; facts: number };
+        buckets: Map<number, SegmentRef[]>;
+        positions: Map<string, number>;
+        graphWatermark: number;
+        sql: SqlStorage;
+        compactOnce(): Promise<void>;
+        deleteRetired(): Promise<void>;
+        report(): Promise<void>;
+      };
+      sh.meta.watermark = 5;
+      sh.meta.seq = 2;
+      sh.meta.facts = 2;
+      sh.graphWatermark = 5;
+      sh.sql.exec("UPDATE shard SET watermark = 5, seq = 2, facts = 2 WHERE id = 1");
+      sh.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, 1, 1, ?)", r1.name, bucket, JSON.stringify(r1));
+      sh.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, 2, 2, ?)", r2.name, bucket, JSON.stringify(r2));
+      sh.buckets.set(bucket, [r1, r2]);
+      sh.positions.set(r1.name, 1);
+      sh.positions.set(r2.name, 2);
+
+      // Stub report so it fails during compaction (manifest still names r1, r2!).
+      const origReport = sh.report.bind(s);
+      sh.report = () => Promise.reject(new Error("root unreachable (test)"));
+      await expect(sh.compactOnce()).rejects.toThrow("root unreachable");
+
+      // Simulate > 60 s elapsed while the manifest has STILL not moved past compaction!
+      sh.sql.exec("UPDATE segments SET retired_at = retired_at - 120000 WHERE retired_at IS NOT NULL");
+      await sh.deleteRetired();
+      // Both segments MUST still exist in R2!
+      expect(await testEnv.INDEX.head(r1.name), "retired segment 1 deleted before manifest dropped it").not.toBeNull();
+      expect(await testEnv.INDEX.head(r2.name), "retired segment 2 deleted before manifest dropped it").not.toBeNull();
+
+      // Now let report succeed, root publish manifest, and shard report again to learn manifest confirmed.
+      sh.report = origReport;
+      await sh.report();
+      await runInDurableObject(rootStub(testEnv, graph), (root: GraphRootDO) => root.alarm());
+      await sh.report();
+      // Now backdate retired_at past grace period and deleteRetired: segments MUST be reclaimed!
+      sh.sql.exec("UPDATE segments SET retired_at = retired_at - 120000 WHERE retired_at IS NOT NULL");
+      await sh.deleteRetired();
+      expect(await testEnv.INDEX.head(r1.name), "retired segment 1 not reclaimed after manifest + grace").toBeNull();
+      expect(await testEnv.INDEX.head(r2.name), "retired segment 2 not reclaimed after manifest + grace").toBeNull();
+    });
+  });
+
+  it("never resurrects a compacted-empty bucket from a pre-split shard report", async () => {
+    const graph = await freshGraph(1, 1);
+    const root = rootStub(testEnv, graph);
+    const layout = await root.layout({ graph });
+    // Pick a bucket owned by shard 1 after splitting shard 0 (any odd bucket, e.g. bucket 1).
+    const staleRef: SegmentRef = { name: `graphs/${graph}/segments/1/stale.seg`, facts: 1, bytes: 100, headerBytes: 50, minEpoch: 1, maxEpoch: 1 };
+    await runInDurableObject(root, async (r: GraphRootDO) => {
+      // Shard 0 reports depth 0 with bucket 1 = [staleRef].
+      await r.report({ graph, leaf: { depth: 0, prefix: 0 }, watermark: 10, facts: 1, buckets: { "1": [staleRef] } });
+      // Split shard 0 into (1, 0) and (1, 1).
+      const splitLayout: Layout = await r.split({ graph, prefix: 0 });
+      // Shard 1 adopts, then compacts bucket 1 to empty and restarts, so its report omits bucket "1"!
+      // Shard 0's post-split report has NOT arrived yet (still holds stale bucket "1" in root.shards).
+      await r.report({ graph, leaf: { depth: 1, prefix: 1 }, watermark: 12, facts: 0, buckets: {} });
+      const mb = (r as unknown as { manifestBuckets(l: Layout): Record<string, readonly SegmentRef[]> }).manifestBuckets(splitLayout);
+      expect(mb["1"], "manifestBuckets resurrected stale segment from pre-split shard 0").toBeUndefined();
+    });
+  });
+
+  it("commits multi-row partition group commits atomically when SQL fails on the second row", async () => {
+    const graph = await freshGraph(1, 1);
+    const layout = partitionLayout(await rootStub(testEnv, graph).layout({ graph }));
+    const stub = partitionStub(testEnv, graph, 0);
+    const bigText = "x".repeat(900_000);
+    const makeDraft = (e: string) => {
+      const parsed = parseFactDrafts([fact(e, bigText)]);
+      expect(parsed.ok).toBe(true);
+      return parsed.ok ? parsed.value : [];
+    };
+    const f1 = makeDraft("app:big:1");
+    const f2 = makeDraft("app:big:2");
+
+    await runInDurableObject(stub, async (p: PartitionDO) => {
+      // Refuse the 3rd INSERT INTO log: insert 1 is a tiny warmup batch (holds flushing=true so f1
+      // and f2 queue into ONE 2-row group commit batch); insert 2 is row 1 (f1); insert 3 is row 2 (f2).
+      let inserts = 0;
+      const sql = (p as unknown as { sql: SqlStorage }).sql;
+      const origExec = sql.exec.bind(sql);
+      sql.exec = ((q: string, ...args: unknown[]) => {
+        if (q.startsWith("INSERT INTO log") && ++inserts === 3) throw new Error("storage refused row 2 (test)");
+        return origExec(q, ...args);
+      }) as SqlStorage["exec"];
+
+      const warmup = makeDraft("app:warm:0");
+      const [w, r1, r2] = await Promise.allSettled([
+        p.append({ graph, partition: 0, layout, facts: warmup, tokenHash: "tok0", payloadHash: "p0", session: "sess1234", after: 0, bytes: 100 }),
+        p.append({ graph, partition: 0, layout, facts: f1, tokenHash: "tok1", payloadHash: "p1", session: "sess1234", after: 0, bytes: 900_100 }),
+        p.append({ graph, partition: 0, layout, facts: f2, tokenHash: "tok2", payloadHash: "p2", session: "sess1234", after: 0, bytes: 900_100 }),
+      ]);
+      expect(inserts).toBe(3);
+      expect(w.status).toBe("fulfilled");
+      expect(r1.status).toBe("rejected");
+      expect(r2.status).toBe("rejected");
+      const dbCount = origExec<{ n: number }>("SELECT COUNT(*) AS n FROM log").one().n;
+      const st = await p.stats();
+      expect(dbCount, "row 1 stayed committed in SQLite after row 2 failed").toBe(1);
+      expect(st.rows, "row 1 stayed in memory rows after batch failed").toBe(1);
+      expect(st.tokens, "tok1 stayed in memory tokens after batch failed").toBe(1);
+    });
+  });
+
+  it("finds text values containing NUL (\\u0000) in segment AVE binary search", () => {
+    const field = "app:text";
+    const mk = (entity: string, value: string, offset: number): IndexedFact => ({
+      ts: 65536, partition: 0, offset, index: 0, source: "app:s", entity, field, value: { type: "text", value }, retraction: false,
+    });
+    const facts = [
+      mk("app:e:1", "a", 0),
+      mk("app:e:2", "a\u0000a", 1),
+      mk("app:e:3", "a\u0000f", 2),
+      mk("app:e:4", "a\u0001b", 3),
+    ];
+    const { bytes, ref } = encodeSegment(facts, 1);
+    const header = JSON.parse(new TextDecoder().decode(bytes.subarray(10, 10 + ref.headerBytes))) as { ave: { lo: string; hi: string; offset: number; length: number; entries: number }[] };
+    const bodyStart = 10 + ref.headerBytes;
+    const lookup = (v: string) => {
+      const prefix = avePrefix(field, stringValue(v));
+      const matched: unknown[] = [];
+      for (const b of blocksFor(header.ave, prefix)) {
+        const entries = JSON.parse(new TextDecoder().decode(bytes.subarray(bodyStart + b.offset, bodyStart + b.offset + b.length))) as unknown[];
+        matched.push(...entriesUnder("ave", entries, prefix));
+      }
+      return matched;
+    };
+    expect(lookup("a\u0000a")).toHaveLength(1);
+    expect(lookup("a\u0000f")).toHaveLength(1);
+    expect(lookup("a\u0001b")).toHaveLength(1);
+    expect(lookup("a")).toHaveLength(1);
+  });
+});

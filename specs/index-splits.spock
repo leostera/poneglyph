@@ -1,0 +1,275 @@
+// Index shard splits, adoption, root reports, and bucket selection in the manifest
+// (packages/poneglyph/src/storage/shard.ts, IndexShardDO.split & adopt; root.ts,
+// GraphRootDO.report & manifestBuckets).
+//
+// Bucket 1 holds segment 1 (an active fact at watermark 1) on shard 0 (depth 0). The root splits
+// shard 0 into leaves (depth 1, prefix 0) and (depth 1, prefix 1), transferring bucket 1 to shard
+// 1. Shard 0 calls shard 1's adopt, drops bucket 1, and reports depth 1 to the root. Once shard 1
+// owns bucket 1, a retraction and compaction can leave bucket 1 empty; after a restart, shard 1's
+// report omits bucket 1 (no live rows in SQLite). Meanwhile, SQL writes on root.report may fail
+// and the root may restart.
+//
+// Three invariants must hold:
+//   1. root_memory_follows_storage: the root's in-memory shard reports match its SQLite table.
+//   2. manifest_matches_truth: once the manifest advances, bucket 1 in the manifest never drops
+//      segment 1 while it is still active, and never resurrects segment 1 after shard 1 compacted
+//      bucket 1 to empty and reported it.
+//   3. split_converges (liveness): shard 0 finishes splitting and the manifest reflects shard 1.
+
+// True: root.report writes SQLite before updating in-memory shards.
+const ROOT_STORES_BEFORE_MEMORY: Bool;
+// True: manifestBuckets falls back to another shard only when the owning shard has never reported,
+// not when the owning shard reported an empty bucket.
+const FALLBACK_ONLY_IF_OWNER_MISSING: Bool;
+// True: a repeated adopt still reports to the root before answering.
+const REPEATED_ADOPT_REPORTS: Bool;
+const FAULTS: Int;
+
+// Bucket representation: -1 = key absent from report, 0 = empty [], 1 = holds segment 1.
+struct State {
+    // Ground truth for bucket 1: true while segment 1 is active, false after compacted to empty.
+    bucket1_active: Bool,
+    // Shard 0 state: depth (0 before split completes, 1 after), bucket 1 held (1 or -1).
+    s0_depth: Int,
+    s0_bucket1: Int,
+    // Shard 1 state: adopted yet, bucket 1 held (-1 if absent/restarted empty, 0 if empty in mem, 1 if holds seg 1).
+    s1_adopted: Bool,
+    s1_bucket1: Int,
+    // Root SQLite shard_reports: reported flag, depth, bucket 1 value (-1, 0, 1).
+    db_s0_depth: Int,
+    db_s0_bucket1: Int,
+    db_s1_reported: Bool,
+    db_s1_bucket1: Int,
+    // Root in-memory shards map.
+    mem_s0_depth: Int,
+    mem_s0_bucket1: Int,
+    mem_s1_reported: Bool,
+    mem_s1_bucket1: Int,
+    // Published manifest bucket 1: 0 = empty/absent, 1 = holds segment 1.
+    manifest_bucket1: Int,
+    manifest_from_s1: Bool,
+    faults: Int,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            bucket1_active: true,
+            s0_depth: 0,
+            s0_bucket1: 1,
+            s1_adopted: false,
+            s1_bucket1: -1,
+            db_s0_depth: 0,
+            db_s0_bucket1: 1,
+            db_s1_reported: false,
+            db_s1_bucket1: -1,
+            mem_s0_depth: 0,
+            mem_s0_bucket1: 1,
+            mem_s1_reported: false,
+            mem_s1_bucket1: -1,
+            manifest_bucket1: 1,
+            manifest_from_s1: false,
+            faults: 0,
+        }
+    }
+
+    // Shard 0 calls shard 1.adopt; shard 1 persists bucket 1, but its report to root fails.
+    action adopt_fail_report(self) -> State {
+        require self.s0_depth == 0 && !self.s1_adopted && self.faults < FAULTS;
+        Self {
+            ..self,
+            s1_adopted: true,
+            s1_bucket1: self.s0_bucket1,
+            faults: self.faults + 1,
+        }
+    }
+
+    // Shard 0 calls shard 1.adopt and it succeeds; shard 0 then drops bucket 1 and bumps depth to 1.
+    action adopt_and_drop(self) -> State {
+        require self.s0_depth == 0;
+        let already = self.s1_adopted;
+        let s1_b = if already { self.s1_bucket1 } else { self.s0_bucket1 };
+        let does_report = !already || REPEATED_ADOPT_REPORTS;
+        Self {
+            ..self,
+            s0_depth: 1,
+            s0_bucket1: -1,
+            s1_adopted: true,
+            s1_bucket1: s1_b,
+            db_s1_reported: if does_report { true } else { self.db_s1_reported },
+            db_s1_bucket1: if does_report { s1_b } else { self.db_s1_bucket1 },
+            mem_s1_reported: if does_report { true } else { self.mem_s1_reported },
+            mem_s1_bucket1: if does_report { s1_b } else { self.mem_s1_bucket1 },
+        }
+    }
+
+    // Shard 0 reports its post-split state (depth 1, no bucket 1) to root; SQL succeeds.
+    action s0_report(self) -> State {
+        require self.s0_depth == 1 && self.mem_s0_depth < 1;
+        Self {
+            ..self,
+            db_s0_depth: 1,
+            db_s0_bucket1: -1,
+            mem_s0_depth: 1,
+            mem_s0_bucket1: -1,
+        }
+    }
+
+    // Shard 0 reports to root, but root's SQL write fails.
+    action s0_report_sql_fail(self) -> State {
+        require self.s0_depth == 1 && self.mem_s0_depth < 1 && self.faults < FAULTS;
+        let s = Self { ..self, faults: self.faults + 1 };
+        if ROOT_STORES_BEFORE_MEMORY { s } else { Self { ..s, mem_s0_depth: 1, mem_s0_bucket1: -1 } }
+    }
+
+    // Shard 1 compacts bucket 1 to empty (e.g. all facts retracted) and restarts, so bucket 1 has
+    // no live rows in SQLite and is absent (-1) from its reported buckets map.
+    action s1_compact_empty_and_restart(self) -> State {
+        require self.s1_adopted && self.bucket1_active && self.s1_bucket1 == 1;
+        Self {
+            ..self,
+            bucket1_active: false,
+            s1_bucket1: -1,
+        }
+    }
+
+    // Shard 1 reports its current state to root; SQL succeeds.
+    action s1_report(self) -> State {
+        require self.s1_adopted && (!self.mem_s1_reported || self.mem_s1_bucket1 != self.s1_bucket1);
+        Self {
+            ..self,
+            db_s1_reported: true,
+            db_s1_bucket1: self.s1_bucket1,
+            mem_s1_reported: true,
+            mem_s1_bucket1: self.s1_bucket1,
+        }
+    }
+
+    // Shard 1 reports to root, but root's SQL write fails.
+    action s1_report_sql_fail(self) -> State {
+        require self.s1_adopted && (!self.mem_s1_reported || self.mem_s1_bucket1 != self.s1_bucket1) && self.faults < FAULTS;
+        let s = Self { ..self, faults: self.faults + 1 };
+        if ROOT_STORES_BEFORE_MEMORY { s } else { Self { ..s, mem_s1_reported: true, mem_s1_bucket1: self.s1_bucket1 } }
+    }
+
+    // Root restarts and reloads its in-memory shards map from SQLite.
+    action root_restart(self) -> State {
+        require self.faults < FAULTS;
+        Self {
+            ..self,
+            mem_s0_depth: self.db_s0_depth,
+            mem_s0_bucket1: self.db_s0_bucket1,
+            mem_s1_reported: self.db_s1_reported,
+            mem_s1_bucket1: self.db_s1_bucket1,
+            faults: self.faults + 1,
+        }
+    }
+
+    // Root publishes a manifest using manifestBuckets(layout) where ownerOf(bucket 1) is shard 1.
+    action publish_manifest(self) -> State {
+        let owner_val = if self.mem_s1_reported { self.mem_s1_bucket1 } else { -1 };
+        let use_fallback = if FALLBACK_ONLY_IF_OWNER_MISSING {
+            !self.mem_s1_reported
+        } else {
+            owner_val == -1
+        };
+        let chosen = if use_fallback {
+            if self.mem_s0_bucket1 == 1 { 1 } else { 0 }
+        } else {
+            if owner_val == 1 { 1 } else { 0 }
+        };
+        Self {
+            ..self,
+            manifest_bucket1: chosen,
+            manifest_from_s1: self.mem_s1_reported && !self.bucket1_active && self.mem_s1_bucket1 == -1,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.adopt_fail_report(),
+            self.adopt_and_drop(),
+            self.s0_report(),
+            self.s0_report_sql_fail(),
+            self.s1_compact_empty_and_restart(),
+            self.s1_report(),
+            self.s1_report_sql_fail(),
+            self.root_restart(),
+            self.publish_manifest(),
+        }
+    }
+
+    // Root's in-memory shard reports never diverge from SQLite.
+    fn root_memory_follows_storage(self) -> Bool {
+        self.mem_s0_depth == self.db_s0_depth
+            && self.mem_s0_bucket1 == self.db_s0_bucket1
+            && self.mem_s1_reported == self.db_s1_reported
+            && self.mem_s1_bucket1 == self.db_s1_bucket1
+    }
+
+    // While bucket 1 is active, the manifest must never lose segment 1.
+    fn active_bucket_never_lost(self) -> Bool {
+        !self.bucket1_active || self.manifest_bucket1 == 1
+    }
+
+    // Once shard 1 has compacted bucket 1 to empty and reported it, a published manifest must not
+    // resurrect segment 1 from shard 0's stale pre-split report.
+    fn empty_bucket_never_resurrected(self) -> Bool {
+        !self.manifest_from_s1 || self.manifest_bucket1 == 0
+    }
+
+    // The split eventually completes and shard 1 reports to root.
+    fn split_converges() -> Temporal {
+        leads_to(|s: State| s.s0_depth == 0, |s: State| s.s0_depth == 1 && s.mem_s1_reported)
+    }
+}
+
+model fixed {
+    const ROOT_STORES_BEFORE_MEMORY = true;
+    const FALLBACK_ONLY_IF_OWNER_MISSING = true;
+    const REPEATED_ADOPT_REPORTS = true;
+    const FAULTS = 2;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::root_memory_follows_storage,
+        State::active_bucket_never_lost,
+        State::empty_bucket_never_resurrected,
+    ];
+    properties = [State::split_converges];
+    fairness = [weakly_fair(State::adopt_and_drop), weakly_fair(State::s1_report)];
+}
+
+// Bug 1: root.report mutates in-memory shards before SQLite succeeds.
+model root_mutates_before_sql {
+    const ROOT_STORES_BEFORE_MEMORY = false;
+    const FALLBACK_ONLY_IF_OWNER_MISSING = true;
+    const REPEATED_ADOPT_REPORTS = true;
+    const FAULTS = 1;
+    init = State::init;
+    next = State::next;
+    invariants = [State::root_memory_follows_storage];
+}
+
+// Bug 2: manifestBuckets falls back on missing bucket key instead of missing owning shard,
+// resurrecting stale segments from shard 0 after shard 1 compacts bucket 1 to empty and restarts.
+model fallback_on_empty_bucket {
+    const ROOT_STORES_BEFORE_MEMORY = true;
+    const FALLBACK_ONLY_IF_OWNER_MISSING = false;
+    const REPEATED_ADOPT_REPORTS = true;
+    const FAULTS = 0;
+    init = State::init;
+    next = State::next;
+    invariants = [State::empty_bucket_never_resurrected];
+}
+
+// Bug 3: repeated adopt skips reporting to root, so shard 0 drops bucket 1 before root hears from shard 1.
+model repeated_adopt_skips_report {
+    const ROOT_STORES_BEFORE_MEMORY = true;
+    const FALLBACK_ONLY_IF_OWNER_MISSING = true;
+    const REPEATED_ADOPT_REPORTS = false;
+    const FAULTS = 1;
+    init = State::init;
+    next = State::next;
+    invariants = [State::active_bucket_never_lost];
+}

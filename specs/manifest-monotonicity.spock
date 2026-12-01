@@ -1,0 +1,154 @@
+// Monotonicity of the published manifest watermark in R2 across SQL failures, restarts, and splits
+// (packages/poneglyph/src/storage/root.ts, GraphRootDO.report, alarm, split).
+//
+// In GraphRootDO.alarm, the root writes the manifest to R2 (putManifest) and then persists the new
+// published watermark in SQLite (UPDATE root SET published = ?). If the SQLite write fails (e.g.
+// output gate broken / storage fault) after R2 already holds the higher watermark, and the root
+// restarts or splits before another shard reports, graphWatermark(layout) falls back to the older
+// SQLite `published` value and the next alarm overwrites R2's manifest with a LOWER watermark.
+// Observers then see the watermark move backwards and lose facts they already saw.
+//
+// Fix: before writing the first manifest after boot (or whenever published < R2), sync `published`
+// from the existing manifest in R2 and never overwrite R2 with a watermark below what R2 already
+// holds.
+
+const SYNC_R2_ON_BOOT: Bool;
+const FAULTS: Int;
+
+struct State {
+    // Shard 0 watermark (advances 0 -> 1 -> 2), persisted in shard_reports.
+    s0_wm: Int,
+    // Whether shard 0 has split into (0, 1) and whether shard 1 has reported yet.
+    split: Bool,
+    s1_reported: Bool,
+    // Root SQLite `published` watermark.
+    db_published: Int,
+    // Root in-memory `published` watermark and whether root has synced with R2 since last boot.
+    mem_published: Int,
+    r2_synced: Bool,
+    // Current manifest watermark in R2, and highest watermark ever observed in R2.
+    r2_wm: Int,
+    max_observed_wm: Int,
+    faults: Int,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            s0_wm: 0,
+            split: false,
+            s1_reported: false,
+            db_published: 0,
+            mem_published: 0,
+            r2_synced: true,
+            r2_wm: 0,
+            max_observed_wm: 0,
+            faults: 0,
+        }
+    }
+
+    // Shard 0 flushes and reports a higher watermark to root.
+    action s0_advance(self) -> State {
+        require self.s0_wm < 2;
+        Self { ..self, s0_wm: self.s0_wm + 1 }
+    }
+
+    // Root splits shard 0 into shards 0 and 1 (shard 1 has not reported yet).
+    action start_split(self) -> State {
+        require !self.split && self.s0_wm > 0;
+        Self { ..self, split: true }
+    }
+
+    // Shard 1 adopts and reports at shard 0's watermark.
+    action s1_report(self) -> State {
+        require self.split && !self.s1_reported;
+        Self { ..self, s1_reported: true }
+    }
+
+    // Root alarm writes manifest to R2 and persists published in SQLite (happy path).
+    action alarm_ok(self) -> State {
+        let base_pub = if SYNC_R2_ON_BOOT && !self.r2_synced && self.r2_wm > self.mem_published {
+            self.r2_wm
+        } else {
+            self.mem_published
+        };
+        let raw_wm = if self.split && !self.s1_reported { base_pub } else { self.s0_wm };
+        let wm = if raw_wm > base_pub { raw_wm } else { base_pub };
+        let next_r2 = if SYNC_R2_ON_BOOT && wm < self.r2_wm { self.r2_wm } else { wm };
+        let next_max = if next_r2 > self.max_observed_wm { next_r2 } else { self.max_observed_wm };
+        Self {
+            ..self,
+            db_published: if next_r2 > self.db_published { next_r2 } else { self.db_published },
+            mem_published: if next_r2 > base_pub { next_r2 } else { base_pub },
+            r2_synced: true,
+            r2_wm: next_r2,
+            max_observed_wm: next_max,
+        }
+    }
+
+    // Root alarm writes manifest to R2, then UPDATE root SET published fails (SQLite rollback)!
+    action alarm_sql_fail(self) -> State {
+        require self.faults < FAULTS;
+        let base_pub = if SYNC_R2_ON_BOOT && !self.r2_synced && self.r2_wm > self.mem_published {
+            self.r2_wm
+        } else {
+            self.mem_published
+        };
+        let raw_wm = if self.split && !self.s1_reported { base_pub } else { self.s0_wm };
+        let wm = if raw_wm > base_pub { raw_wm } else { base_pub };
+        require wm > self.db_published;
+        let next_r2 = if SYNC_R2_ON_BOOT && wm < self.r2_wm { self.r2_wm } else { wm };
+        let next_max = if next_r2 > self.max_observed_wm { next_r2 } else { self.max_observed_wm };
+        Self {
+            ..self,
+            r2_wm: next_r2,
+            max_observed_wm: next_max,
+            // SQL failed, so db_published stays old and root may restart unsynced.
+            r2_synced: false,
+            faults: self.faults + 1,
+        }
+    }
+
+    // Root restarts and reloads `published` from SQLite.
+    action root_restart(self) -> State {
+        require self.faults < FAULTS;
+        Self {
+            ..self,
+            mem_published: self.db_published,
+            r2_synced: false,
+            faults: self.faults + 1,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.s0_advance(),
+            self.start_split(),
+            self.s1_report(),
+            self.alarm_ok(),
+            self.alarm_sql_fail(),
+            self.root_restart(),
+        }
+    }
+
+    // The manifest watermark in R2 never moves backwards.
+    fn r2_watermark_monotonic(self) -> Bool {
+        self.r2_wm >= self.max_observed_wm
+    }
+}
+
+model fixed {
+    const SYNC_R2_ON_BOOT = true;
+    const FAULTS = 2;
+    init = State::init;
+    next = State::next;
+    invariants = [State::r2_watermark_monotonic];
+}
+
+model overwrites_r2_watermark {
+    const SYNC_R2_ON_BOOT = false;
+    const FAULTS = 1;
+    init = State::init;
+    next = State::next;
+    invariants = [State::r2_watermark_monotonic];
+}

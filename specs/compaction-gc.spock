@@ -1,0 +1,195 @@
+// Shard compaction and R2 segment garbage collection (packages/poneglyph/src/storage/shard.ts,
+// IndexShardDO.compactOnce & deleteRetired; root.ts, GraphRootDO.report & alarm).
+//
+// A shard starts with two live segments {1, 2} in R2 and in the published manifest. Compaction
+// merges them into segment 3, writes 3 to R2, retires {1, 2}, and reports the new bucket list to
+// the root. The root publishes a new manifest on its alarm. Readers may hold a manifest read at
+// an earlier tick for up to READER_TTL ticks. A retired segment is deleted from R2 after GRACE
+// ticks. The question is whether any segment in the current manifest, or held by an active reader,
+// can be deleted from R2 while still needed, and whether retired segments are still reclaimed.
+
+const GRACE: Int;
+const READER_TTL: Int;
+// True: the grace timer for retired segments starts only once the root confirms a manifest
+// including the compaction's seq has been written to R2, and the shard keeps reporting until
+// confirmed.
+// False: as before the fix, the grace timer starts at compaction time, before the manifest stops
+// naming the retired segments.
+const WAIT_FOR_MANIFEST: Bool;
+
+struct State {
+    r2: Set<Int>,
+    // Shard state: live segments, monotonic seq, and retired segments {1, 2}.
+    shard_live: Set<Int>,
+    shard_seq: Int,
+    compacted: Bool,
+    retired_seq: Int,
+    // -1 means the grace timer has not started yet; 0..GRACE counts ticks elapsed since arming.
+    retired_age: Int,
+    // Root state: latest reported live set and seq, and what the published manifest holds.
+    root_reported: Set<Int>,
+    root_reported_seq: Int,
+    manifest: Set<Int>,
+    manifest_seq: Int,
+    // One reader that captured a manifest (-1 if idle; 0..READER_TTL counts ticks elapsed).
+    reader_segments: Set<Int>,
+    reader_age: Int,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            r2: {1, 2},
+            shard_live: {1, 2},
+            shard_seq: 1,
+            compacted: false,
+            retired_seq: 0,
+            retired_age: -1,
+            root_reported: {1, 2},
+            root_reported_seq: 1,
+            manifest: {1, 2},
+            manifest_seq: 1,
+            reader_segments: {},
+            reader_age: -1,
+        }
+    }
+
+    // Shard compacts {1, 2} into segment 3 in R2 and retires {1, 2}.
+    action compact(self) -> State {
+        require !self.compacted;
+        let next_seq = self.shard_seq + 1;
+        Self {
+            ..self,
+            r2: self.r2 | {3},
+            shard_live: {3},
+            shard_seq: next_seq,
+            compacted: true,
+            retired_seq: next_seq,
+            retired_age: if WAIT_FOR_MANIFEST { -1 } else { 0 },
+        }
+    }
+
+    // Shard reports to the root (while its report is pending or retired segments await manifest
+    // confirmation) and learns which of its seqs the published manifest covers.
+    action report(self) -> State {
+        require self.compacted && (self.root_reported_seq < self.shard_seq || (WAIT_FOR_MANIFEST && self.retired_age == -1));
+        let armed = if WAIT_FOR_MANIFEST && self.retired_age == -1 && self.manifest_seq >= self.retired_seq {
+            0
+        } else {
+            self.retired_age
+        };
+        Self {
+            ..self,
+            root_reported: self.shard_live,
+            root_reported_seq: self.shard_seq,
+            retired_age: armed,
+        }
+    }
+
+    // Root's alarm writes the published manifest to R2 from the latest report.
+    action publish_manifest(self) -> State {
+        require self.root_reported_seq > self.manifest_seq;
+        Self {
+            ..self,
+            manifest: self.root_reported,
+            manifest_seq: self.root_reported_seq,
+        }
+    }
+
+    // Shard deletes retired segments whose grace period has elapsed.
+    action delete_retired(self) -> State {
+        require self.compacted && (1 in self.r2) && self.retired_age >= GRACE;
+        Self {
+            ..self,
+            r2: self.r2 - {1, 2},
+        }
+    }
+
+    // A reader captures the current published manifest (if no reader is active).
+    action start_reader(self) -> State {
+        require self.reader_age == -1;
+        Self {
+            ..self,
+            reader_segments: self.manifest,
+            reader_age: 0,
+        }
+    }
+
+    // The active reader finishes early.
+    action finish_reader(self) -> State {
+        require self.reader_age != -1;
+        Self {
+            ..self,
+            reader_segments: {},
+            reader_age: -1,
+        }
+    }
+
+    // One unit of time passes: active readers age out past READER_TTL, and an armed retirement
+    // timer advances up to GRACE.
+    action tick(self) -> State {
+        require self.reader_age != -1 || (self.retired_age >= 0 && self.retired_age < GRACE);
+        let expired = self.reader_age != -1 && self.reader_age + 1 > READER_TTL;
+        let next_reader_age = if self.reader_age == -1 || expired { -1 } else { self.reader_age + 1 };
+        let next_retired_age = if self.retired_age >= 0 && self.retired_age < GRACE { self.retired_age + 1 } else { self.retired_age };
+        Self {
+            ..self,
+            reader_segments: if expired { {} } else { self.reader_segments },
+            reader_age: next_reader_age,
+            retired_age: next_retired_age,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.compact(),
+            self.report(),
+            self.publish_manifest(),
+            self.delete_retired(),
+            self.start_reader(),
+            self.finish_reader(),
+            self.tick(),
+        }
+    }
+
+    // Every segment named by the published manifest still exists in R2.
+    fn manifest_segments_exist(self) -> Bool {
+        self.manifest <= self.r2
+    }
+
+    // Every segment held by an active reader still exists in R2.
+    fn reader_segments_exist(self) -> Bool {
+        self.reader_segments <= self.r2
+    }
+
+    // Once compacted, the retired segments are eventually reclaimed from R2.
+    fn retired_eventually_deleted() -> Temporal {
+        leads_to(|s: State| s.compacted, |s: State| !(1 in s.r2) && !(2 in s.r2))
+    }
+}
+
+model fixed {
+    const GRACE = 2;
+    const READER_TTL = 1;
+    const WAIT_FOR_MANIFEST = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::manifest_segments_exist, State::reader_segments_exist];
+    properties = [State::retired_eventually_deleted];
+    fairness = [
+        weakly_fair(State::report),
+        weakly_fair(State::publish_manifest),
+        weakly_fair(State::delete_retired),
+        weakly_fair(State::tick),
+    ];
+}
+
+// As before the fix: the grace clock starts at compaction, before the manifest drops the segments.
+model deletes_before_manifest {
+    const GRACE = 2;
+    const READER_TTL = 1;
+    const WAIT_FOR_MANIFEST = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::manifest_segments_exist, State::reader_segments_exist];
+}

@@ -1,0 +1,123 @@
+// Client request token claims across partition growth when growth publication is delayed
+// (packages/poneglyph/src/storage/root.ts, GraphRootDO.grow & publishGrowth; partition.ts,
+// PartitionDO.append & claimThenStore; layout.ts, earlierHomes).
+//
+// A graph starts in era 0 (token T's home is P0). At clock = 0, root starts a growth to era 1
+// (token T's new home is P1), creating a pending layout. If publishGrowth fails and retries later
+// (e.g. at clock = 2), workers continued writing to P0 up through clock = 2. A write stored on P0
+// at clock = 2 is still inside the token window (WINDOW = 2) at clock = 3.
+//
+// If era 1 stamped `at` when `pending` was created (STAMP_AT_PUBLISH = false, old code), then at
+// clock = 3, `clock - era1.at = 3 > WINDOW` causes P1's earlierHomes() to skip claiming from P0,
+// storing a duplicate transaction inside the token window!
+// When publishGrowth stamps `at` when era 1 is actually published (STAMP_AT_PUBLISH = true),
+// earlierHomes() still claims from P0 and replays instead of duplicating.
+
+const WINDOW: Int;
+const MAX_CLOCK: Int;
+const STAMP_AT_PUBLISH: Bool;
+
+struct State {
+    clock: Int,
+    // 0 = era 0 only, 1 = pending growth created (not published), 2 = era 1 published.
+    growth: Int,
+    // Timestamp recorded on era 1 (`era.at`).
+    era1_at: Int,
+    // Whether T was stored on P0 (and at what clock, -1 if not stored) and on P1.
+    p0_stored_at: Int,
+    p1_stored: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            clock: 0,
+            growth: 0,
+            era1_at: 0,
+            p0_stored_at: -1,
+            p1_stored: false,
+        }
+    }
+
+    // Root creates pending growth at current clock.
+    action start_growth(self) -> State {
+        require self.growth == 0;
+        Self { ..self, growth: 1, era1_at: self.clock }
+    }
+
+    // Root finishes publishGrowth at current clock.
+    action publish_growth(self) -> State {
+        require self.growth == 1;
+        Self {
+            ..self,
+            growth: 2,
+            era1_at: if STAMP_AT_PUBLISH { self.clock } else { self.era1_at },
+        }
+    }
+
+    // Before era 1 is published, a client writes T to P0 (its home in era 0).
+    action write_p0(self) -> State {
+        require self.growth < 2 && self.p0_stored_at == -1;
+        Self { ..self, p0_stored_at: self.clock }
+    }
+
+    // After era 1 is published, a client retries T on P1 while P0's write is still within WINDOW.
+    action retry_p1(self) -> State {
+        require self.growth == 2 && self.p0_stored_at != -1 && !self.p1_stored;
+        require self.clock - self.p0_stored_at <= WINDOW;
+        // earlierHomes checks whether `clock - era1_at <= WINDOW`.
+        let claims_p0 = self.clock - self.era1_at <= WINDOW;
+        if claims_p0 {
+            // Claim finds P0's record and replays without storing on P1.
+            self
+        } else {
+            // earlierHomes skipped P0 -> P1 stores a duplicate!
+            Self { ..self, p1_stored: true }
+        }
+    }
+
+    action tick(self) -> State {
+        require self.clock < MAX_CLOCK;
+        Self { ..self, clock: self.clock + 1 }
+    }
+
+    action done(self) -> State {
+        require self.clock == MAX_CLOCK;
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.start_growth(),
+            self.publish_growth(),
+            self.write_p0(),
+            self.retry_p1(),
+            self.tick(),
+            self.done(),
+        }
+    }
+
+    // Inside the token window, T is never stored on both P0 and P1.
+    fn no_duplicate_within_window(self) -> Bool {
+        !(self.p0_stored_at != -1 && self.p1_stored)
+    }
+}
+
+model fixed {
+    const WINDOW = 2;
+    const MAX_CLOCK = 4;
+    const STAMP_AT_PUBLISH = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_duplicate_within_window];
+}
+
+// Old code: era.at was stamped when pending was created, not when published.
+model stale_era_at_skips_claim {
+    const WINDOW = 2;
+    const MAX_CLOCK = 4;
+    const STAMP_AT_PUBLISH = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_duplicate_within_window];
+}

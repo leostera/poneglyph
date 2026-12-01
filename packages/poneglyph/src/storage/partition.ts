@@ -34,8 +34,8 @@ const TRIM_EVERY_MS = 10_000;
 const START_INDEXER_EVERY_MS = 60_000;
 /** How far back the calls a partition reports for its graph's growth reach. */
 const LOAD_WINDOW_MS = 5_000;
-/** Clocks of the root and the partitions differ a little: an era that ended this much past the token window is still claimed from. */
-const CLOCK_SLACK_MS = 30_000;
+/** Clocks of the root and the partitions differ a little, and Workers cache layouts for 10 s: an era that ended this much past the token window is still claimed from. */
+const CLOCK_SLACK_MS = 45_000;
 /** Durable Objects in one isolate share its thread; partitions report this to show how they were packed. */
 let isolate: string | undefined;
 // Random values are not allowed at global scope, so the id is made on first use, inside a handler.
@@ -313,6 +313,9 @@ export class PartitionDO extends DurableObject<StorageEnv> {
       this.claimed.set(hash, { record: found, at: Date.now() });
       return this.replay(found, input);
     }
+    // If this partition learned a newer layout while awaiting claims, defer to the new home.
+    const layout = this.known!;
+    if (homeOf(hash32(hash), partitionCount(layout)) !== this.partition) return { kind: "moved", layout };
     return this.enqueue(input, arrived);
   }
 
@@ -336,7 +339,7 @@ export class PartitionDO extends DurableObject<StorageEnv> {
    * is past that epoch, since every shard reads this partition on every flush. Called again with
    * the same version, as a root that restarted does, it answers the epoch it chose.
    */
-  async install(input: Readonly<{ graph: string; partition: number; layout: PartitionLayout }>): Promise<Readonly<{ since: number }>> {
+  async install(input: Readonly<{ graph: string; partition: number; layout: PartitionLayout }>): Promise<Readonly<{ since: number; at: number }>> {
     this.remember(input.partition);
     this.rememberGraph(input.graph);
     if (this.partition !== 0) throw new Error(`partition ${this.partition} was asked to install a layout; only partition 0 is`);
@@ -344,11 +347,11 @@ export class PartitionDO extends DurableObject<StorageEnv> {
     if (this.known !== null && this.known.version >= input.layout.version) {
       const held = this.known.eras.find((e) => e.version === era.version);
       if (held === undefined) throw new Error(`partition 0 knows layout ${this.known.version} and has no era of version ${era.version}`);
-      return { since: held.since };
+      return { since: held.since, at: held.at };
     }
     const since = this.closed + 1;
     this.learn({ version: input.layout.version, eras: input.layout.eras.map((e) => (e === era ? { ...e, since } : e)) });
-    return { since };
+    return { since, at: era.at };
   }
 
   /** The answer to a write whose client request token is already stored: the first write, or a conflict. */
@@ -365,20 +368,39 @@ export class PartitionDO extends DurableObject<StorageEnv> {
     this.tokens.set(hash, { txId, key: { ts, partition, offset }, payloadHash, session });
   }
 
-  /** Commits what is pending as one batch, waits until it is durable, then takes what arrived meanwhile. */
+  /** Commits what is pending as one atomic SQLite transaction, waits until durable, then takes what arrived meanwhile. */
   private async flush(): Promise<void> {
     this.flushing = true;
     try {
       while (this.pending.length > 0) {
         const batch = this.pending.splice(0, this.pending.length);
         const now = Date.now();
+        let lastTs = this.lastTs;
+        let nextOffset = this.nextOffset;
         const entries: StoredEntry[] = batch.map(({ input }) => {
-          const ts = stampTs({ lastTs: this.lastTs, nowMs: now, after: input.after, closedEpoch: this.closed });
-          this.lastTs = ts;
-          return { txId: newTransactionId(), key: { ts, partition: this.partition, offset: this.nextOffset++ }, session: input.session, facts: input.facts, tokenHash: input.tokenHash, payloadHash: input.payloadHash, bytes: input.bytes };
+          const ts = stampTs({ lastTs, nowMs: now, after: input.after, closedEpoch: this.closed });
+          lastTs = ts;
+          return { txId: newTransactionId(), key: { ts, partition: this.partition, offset: nextOffset++ }, session: input.session, facts: input.facts, tokenHash: input.tokenHash, payloadHash: input.payloadHash, bytes: input.bytes };
         });
+        const inserted: { seq: number; batch: readonly StoredTx[]; meta: RowMeta; tokens: TokenEntry[] }[] = [];
         try {
-          for (const group of byRowSize(entries)) this.insertRow(group, now);
+          // Commit every row of the batch together, and adopt into memory only after commit
+          // (specs/partition-commit.spock).
+          this.ctx.storage.transactionSync(() => {
+            for (const group of byRowSize(entries)) inserted.push(this.insertRow(group, now));
+          });
+        } catch (error) {
+          for (const w of batch) w.reject(error);
+          continue;
+        }
+        this.lastTs = lastTs;
+        this.nextOffset = nextOffset;
+        for (const row of inserted) {
+          this.rememberParsed(row.seq, row.batch);
+          this.rows.push(row.meta);
+          for (const entry of row.tokens) this.rememberToken(entry);
+        }
+        try {
           await this.ctx.storage.sync();
         } catch (error) {
           for (const w of batch) w.reject(error);
@@ -394,7 +416,7 @@ export class PartitionDO extends DurableObject<StorageEnv> {
     }
   }
 
-  private insertRow(group: StoredEntry[], now: number): void {
+  private insertRow(group: StoredEntry[], now: number): { seq: number; batch: readonly StoredTx[]; meta: RowMeta; tokens: TokenEntry[] } {
     const last = group[group.length - 1]!;
     const tokens = group.filter((e) => e.tokenHash !== null).map((e): TokenEntry => [e.tokenHash!, e.txId, e.key.ts, e.key.partition, e.key.offset, e.payloadHash, e.session]);
     const batch = group.map(({ txId, key, session, facts }) => ({ txId, key, session, facts }));
@@ -404,9 +426,7 @@ export class PartitionDO extends DurableObject<StorageEnv> {
       "INSERT INTO log (epoch_max, ts_max, offset_max, created_at, tokens, batch) VALUES (?, ?, ?, ?, ?, ?) RETURNING seq",
       epochMax, last.key.ts, last.key.offset, now, JSON.stringify(tokens), text);
     const seq = cursor.one().seq;
-    this.rememberParsed(seq, batch);
-    this.rows.push({ seq, epochMax, createdAt: now, bytes: text.length, tokens: tokens.map((t) => [t[0], t[1]]) });
-    for (const entry of tokens) this.rememberToken(entry);
+    return { seq, batch, meta: { seq, epochMax, createdAt: now, bytes: text.length, tokens: tokens.map((t) => [t[0], t[1]]) }, tokens };
   }
 
   /**

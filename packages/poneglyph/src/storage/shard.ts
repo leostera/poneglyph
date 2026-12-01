@@ -96,11 +96,13 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS shard (id INTEGER PRIMARY KEY CHECK (id = 1), graph TEXT NOT NULL, depth INTEGER NOT NULL,
       prefix INTEGER NOT NULL, layout TEXT NOT NULL, watermark INTEGER NOT NULL, seq INTEGER NOT NULL, facts INTEGER NOT NULL)`);
     this.sql.exec(`CREATE TABLE IF NOT EXISTS segments (name TEXT PRIMARY KEY, bucket INTEGER NOT NULL, seq INTEGER NOT NULL, position REAL NOT NULL,
-      ref TEXT NOT NULL, retired_at INTEGER)`);
+      ref TEXT NOT NULL, retired_at INTEGER, retired_seq INTEGER)`);
+    const segCols = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(segments)").toArray().map((c) => c.name));
+    if (!segCols.has("retired_seq")) this.sql.exec("ALTER TABLE segments ADD COLUMN retired_seq INTEGER");
     this.adoptFixedLayout();
     const row = this.sql.exec<Omit<Meta, "layout"> & { layout: string }>("SELECT graph, depth, prefix, layout, watermark, seq, facts FROM shard").toArray()[0];
     this.meta = row === undefined ? null : { ...row, layout: JSON.parse(row.layout) as PartitionLayout };
-    for (const row of this.sql.exec<{ bucket: number; ref: string; position: number }>("SELECT bucket, ref, position FROM segments WHERE retired_at IS NULL ORDER BY bucket, position")) {
+    for (const row of this.sql.exec<{ bucket: number; ref: string; position: number }>("SELECT bucket, ref, position FROM segments WHERE retired_at IS NULL AND retired_seq IS NULL ORDER BY bucket, position")) {
       const list = this.buckets.get(row.bucket) ?? [];
       const ref = JSON.parse(row.ref) as SegmentRef;
       list.push(ref);
@@ -214,7 +216,7 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
       });
       const next = { ...meta, depth: meta.depth + 1, facts: Math.max(0, meta.facts - movedFacts) };
       this.ctx.storage.transactionSync(() => {
-        for (const [bucket] of moved) this.sql.exec("DELETE FROM segments WHERE bucket = ? AND retired_at IS NULL", bucket);
+        for (const [bucket] of moved) this.sql.exec("DELETE FROM segments WHERE bucket = ? AND retired_at IS NULL AND retired_seq IS NULL", bucket);
         this.writeMeta(next);
       });
       this.meta = next;
@@ -243,7 +245,7 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
       if (this.errors.length > 20) this.errors.shift();
       console.error(JSON.stringify({ event: "shard.flush_failed", shard: this.meta?.prefix, error: String(error) }));
     }
-    if (!behind && Date.now() - this.lastActivity > IDLE_STOP_MS) return;
+    if (!behind && !this.hasRetired() && Date.now() - this.lastActivity > IDLE_STOP_MS) return;
     await this.ctx.storage.setAlarm(Math.max(Date.now() + 50, behind ? 0 : started + FLUSH_MS));
   }
 
@@ -272,7 +274,8 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
     const learned = handoffs.reduce<PartitionLayout>((l, h) => newer(l, h.layout), meta.layout);
     if (next <= meta.watermark) {
       if (learned !== meta.layout) this.storeMeta({ ...meta, layout: learned });
-      if (this.reportPending || this.partitionLoad !== null) await this.report();
+      if (this.reportPending || this.partitionLoad !== null || this.hasUnconfirmedRetired()) await this.report();
+      if (this.hasRetired()) await this.deleteRetired();
       return behind;
     }
 
@@ -356,11 +359,12 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
     }
     const retired = inputs.map((r) => r.name);
     const position = this.positions.get(inputs[0]!.name) ?? s;
-    const now = Date.now();
     const compacted: Meta = { ...this.meta!, seq: s };
     this.ctx.storage.transactionSync(() => {
       if (ref) this.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, ?, ?, ?)", ref.name, bucket, s, position, JSON.stringify(ref));
-      for (const name of retired) this.sql.exec("UPDATE segments SET retired_at = ? WHERE name = ?", now, name);
+      // Record retired_seq without arming retired_at yet: the grace timer starts only once the
+      // root confirms a manifest at seq >= s has been written to R2 (specs/compaction-gc.spock).
+      for (const name of retired) this.sql.exec("UPDATE segments SET retired_seq = ?, retired_at = NULL WHERE name = ?", s, name);
       this.writeMeta(compacted);
     });
     this.meta = compacted;
@@ -391,16 +395,27 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
     try {
       const answer = await rootStub(this.env, meta.graph).report({
         graph: meta.graph, leaf: { depth: meta.depth, prefix: meta.prefix },
-        watermark: meta.watermark, facts: meta.facts, buckets: Object.fromEntries([...this.buckets].map(([b, refs]) => [String(b), refs])),
+        watermark: meta.watermark, facts: meta.facts, seq: meta.seq, buckets: Object.fromEntries([...this.buckets].map(([b, refs]) => [String(b), refs])),
         ...(this.partitionLoad === null ? {} : { load: this.partitionLoad }), ...(wantsSplit ? { split: true } : {}),
       });
       this.graphWatermark = Math.max(this.graphWatermark, answer.watermark);
       this.takeLayout(answer.layout);
+      if (answer.publishedSeq > 0) {
+        this.sql.exec("UPDATE segments SET retired_at = ? WHERE retired_seq IS NOT NULL AND retired_seq <= ? AND retired_at IS NULL", Date.now(), answer.publishedSeq);
+      }
       this.reportPending = false;
     } catch (error) {
       this.reportPending = true;
       throw error;
     }
+  }
+
+  private hasUnconfirmedRetired(): boolean {
+    return this.sql.exec<{ n: number }>("SELECT 1 AS n FROM segments WHERE retired_seq IS NOT NULL AND retired_at IS NULL LIMIT 1").toArray().length > 0;
+  }
+
+  private hasRetired(): boolean {
+    return this.sql.exec<{ n: number }>("SELECT 1 AS n FROM segments WHERE retired_seq IS NOT NULL OR retired_at IS NOT NULL LIMIT 1").toArray().length > 0;
   }
 
   private async deleteRetired(): Promise<void> {

@@ -18,7 +18,7 @@ import { manifestKey, MAX_PARTITIONS, partitionStub, settings, shardStub, type S
 import { BUCKETS } from "./facts.js";
 import { epochEndMs } from "./keys.js";
 import {
-  initialLayout, isShardCount, isLeaf, MAX_DEPTH, ownerOf, partitionCount, partitionLayout, withEra, withSplit, type Layout, type Leaf,
+  initialLayout, isShardCount, isLeaf, MAX_DEPTH, ownerOf, owns, partitionCount, partitionLayout, withEra, withSplit, type Layout, type Leaf,
 } from "./layout.js";
 import type { SegmentRef } from "./segment.js";
 import type { Manifest } from "./manifest.js";
@@ -44,12 +44,14 @@ export type ShardReport = Readonly<{
   watermark: number;
   facts: number;
   buckets: Readonly<Record<string, readonly SegmentRef[]>>;
+  /** Monotonic sequence of the shard's flush/compaction, so the shard knows when a manifest drops its retired segments. */
+  seq?: number;
   load?: Load;
   /** The shard cannot keep up and asks to be split. */
   split?: boolean;
 }>;
 
-export type ReportAnswer = Readonly<{ watermark: number; layout: Layout }>;
+export type ReportAnswer = Readonly<{ watermark: number; layout: Layout; publishedSeq: number }>;
 
 export type RootStatus = Readonly<{
   graph: string | null;
@@ -71,7 +73,7 @@ export type RootStatus = Readonly<{
   errors: readonly string[];
 }>;
 
-type ShardState = { depth: number; watermark: number; facts: number; buckets: Readonly<Record<string, readonly SegmentRef[]>> };
+type ShardState = { depth: number; watermark: number; facts: number; seq: number; buckets: Readonly<Record<string, readonly SegmentRef[]>> };
 
 /**
  * The partitions a graph should grow to, or null to stay: when its calls average more than
@@ -93,7 +95,11 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
   private pending: Layout | null = null;
   private installing: Promise<Layout> | null = null;
   private readonly shards = new Map<number, ShardState>();
+  /** Highest shard seq included in the last completed manifest PUT in R2, per shard prefix. */
+  private readonly manifestedSeq = new Map<number, number>();
   private published = 0;
+  /** Whether `published` has been synced with the manifest in R2 since boot or a failed SQL update. */
+  private r2Synced = false;
   private notified = 0;
   private lastNotifyAt = 0;
   private manifests = 0;
@@ -125,7 +131,9 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
 
   private load(): void {
     this.sql.exec("CREATE TABLE IF NOT EXISTS root (id INTEGER PRIMARY KEY CHECK (id = 1), graph TEXT NOT NULL, layout TEXT NOT NULL, pending TEXT, published INTEGER NOT NULL)");
-    this.sql.exec("CREATE TABLE IF NOT EXISTS shard_reports (prefix INTEGER PRIMARY KEY, depth INTEGER NOT NULL, watermark INTEGER NOT NULL, facts INTEGER NOT NULL, buckets TEXT NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS shard_reports (prefix INTEGER PRIMARY KEY, depth INTEGER NOT NULL, watermark INTEGER NOT NULL, facts INTEGER NOT NULL, buckets TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0)");
+    const reportCols = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(shard_reports)").toArray().map((c) => c.name));
+    if (!reportCols.has("seq")) this.sql.exec("ALTER TABLE shard_reports ADD COLUMN seq INTEGER NOT NULL DEFAULT 0");
     this.adoptFixedLayout();
     const row = this.sql.exec<{ graph: string; layout: string; pending: string | null; published: number }>("SELECT graph, layout, pending, published FROM root").toArray()[0];
     if (row) {
@@ -134,8 +142,8 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
       this.pending = row.pending === null ? null : (JSON.parse(row.pending) as Layout);
       this.published = row.published;
     }
-    for (const r of this.sql.exec<{ prefix: number; depth: number; watermark: number; facts: number; buckets: string }>("SELECT prefix, depth, watermark, facts, buckets FROM shard_reports")) {
-      this.shards.set(r.prefix, { depth: r.depth, watermark: r.watermark, facts: r.facts, buckets: JSON.parse(r.buckets) });
+    for (const r of this.sql.exec<{ prefix: number; depth: number; watermark: number; facts: number; seq: number; buckets: string }>("SELECT prefix, depth, watermark, facts, seq, buckets FROM shard_reports")) {
+      this.shards.set(r.prefix, { depth: r.depth, watermark: r.watermark, facts: r.facts, seq: r.seq, buckets: JSON.parse(r.buckets) });
     }
   }
 
@@ -220,19 +228,21 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
     const layout = this.current;
     if (layout === null) throw new Error(`root of ${input.graph} was reported to before it had a layout`);
     const prior = this.shards.get(input.leaf.prefix);
+    const seq = input.seq ?? 0;
     // A late report: from before a split, or older than the last.
-    const late = prior !== undefined && (prior.depth > input.leaf.depth || prior.watermark > input.watermark);
+    const late = prior !== undefined && (prior.depth > input.leaf.depth || prior.watermark > input.watermark || (prior.depth === input.leaf.depth && prior.watermark === input.watermark && prior.seq > seq));
     if (!late) {
-      this.shards.set(input.leaf.prefix, { depth: input.leaf.depth, watermark: input.watermark, facts: input.facts, buckets: input.buckets });
-      this.sql.exec("INSERT INTO shard_reports (prefix, depth, watermark, facts, buckets) VALUES (?, ?, ?, ?, ?) ON CONFLICT (prefix) DO UPDATE SET depth = excluded.depth, watermark = excluded.watermark, facts = excluded.facts, buckets = excluded.buckets",
-        input.leaf.prefix, input.leaf.depth, input.watermark, input.facts, JSON.stringify(input.buckets));
+      // Persist before taking in memory so a refused SQL write never leaks unpersisted shard state into manifests.
+      this.sql.exec("INSERT INTO shard_reports (prefix, depth, watermark, facts, seq, buckets) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (prefix) DO UPDATE SET depth = excluded.depth, watermark = excluded.watermark, facts = excluded.facts, seq = excluded.seq, buckets = excluded.buckets",
+        input.leaf.prefix, input.leaf.depth, input.watermark, input.facts, seq, JSON.stringify(input.buckets));
+      this.shards.set(input.leaf.prefix, { depth: input.leaf.depth, watermark: input.watermark, facts: input.facts, seq, buckets: input.buckets });
     }
     this.counters.reports++;
     if (input.load !== undefined) this.considerGrowth(input.load);
     if (input.split === true) this.considerSplit(input.leaf);
     if (this.running !== null) this.running.reported = true;
     else if (!this.scheduled) await this.schedule(Math.max(Date.now(), this.lastManifestAt + MANIFEST_GAP_MS));
-    return { watermark: this.published, layout: this.current! };
+    return { watermark: this.published, layout: this.current!, publishedSeq: this.manifestedSeq.get(input.leaf.prefix) ?? 0 };
   }
 
   /**
@@ -333,8 +343,12 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
   private publishGrowth(): Promise<Layout> {
     this.installing ??= (async () => {
       const next = this.pending!;
-      const { since } = await partitionStub(this.env, this.graph!, 0).install({ graph: this.graph!, partition: 0, layout: partitionLayout(next) });
-      const eras = next.eras.map((era, i) => (i === next.eras.length - 1 ? { ...era, since } : era));
+      // Stamp `at` when installing/publishing, so earlierHomes covers the full token window from publish time
+      // and partition 0 and the root hold the exact same era record.
+      const attemptAt = Date.now();
+      const stamped = { ...next, eras: next.eras.map((era, i) => (i === next.eras.length - 1 ? { ...era, at: attemptAt } : era)) };
+      const { since, at } = await partitionStub(this.env, this.graph!, 0).install({ graph: this.graph!, partition: 0, layout: partitionLayout(stamped) });
+      const eras = next.eras.map((era, i) => (i === next.eras.length - 1 ? { ...era, since, at } : era));
       // A split never lands while a growth is pending, so the shards are the current layout's.
       const grown = this.store({ current: { ...this.current!, version: next.version, eras }, pending: null });
       this.lastGrewAt = Date.now();
@@ -361,16 +375,26 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
     return Math.max(this.published, lowest === Infinity ? 0 : lowest);
   }
 
-  /** Each bucket's segments, from the shard that owns it, or from the one it was split from until that has reported. */
+  /**
+   * Each bucket's segments, from the shard that owns it, or from the deepest ancestor that still
+   * owns it when the new half has never reported yet. Once the owning shard has reported, its
+   * bucket list is authoritative (an omitted bucket was compacted to empty and must not fall back).
+   */
   private manifestBuckets(layout: Layout): Record<string, readonly SegmentRef[]> {
     const buckets: Record<string, readonly SegmentRef[]> = {};
     for (let b = 0; b < BUCKETS; b++) {
       const owner = ownerOf(layout, b);
-      let refs = this.shards.get(owner.prefix)?.buckets[b];
-      if (refs === undefined) {
-        for (const state of this.shards.values()) {
+      const ownerState = this.shards.get(owner.prefix);
+      let refs = ownerState?.buckets[b];
+      if (ownerState === undefined) {
+        let bestDepth = -1;
+        for (const [prefix, state] of this.shards) {
+          if (state.depth <= bestDepth || !owns({ depth: state.depth, prefix }, b)) continue;
           const held = state.buckets[b];
-          if (held !== undefined) refs = held;
+          if (held !== undefined) {
+            bestDepth = state.depth;
+            refs = held;
+          }
         }
       }
       if (refs !== undefined) buckets[b] = refs;
@@ -379,11 +403,36 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
   }
 
   private async putManifest(layout: Layout, watermark: number): Promise<void> {
+    const included = new Map<number, number>();
+    for (const leaf of layout.shards) {
+      const state = this.shards.get(leaf.prefix);
+      if (state !== undefined) included.set(leaf.prefix, state.seq);
+    }
     const manifest: Manifest = {
       graph: this.graph!, partitions: partitionCount(layout), shards: layout.shards.length, watermark,
       buckets: this.manifestBuckets(layout), updatedAt: Date.now(),
     };
     await this.env.INDEX.put(manifestKey(this.graph!), JSON.stringify(manifest), { httpMetadata: { contentType: "application/json" } });
+    for (const [prefix, seq] of included) {
+      this.manifestedSeq.set(prefix, Math.max(this.manifestedSeq.get(prefix) ?? 0, seq));
+    }
+  }
+
+  /**
+   * Syncs `published` from R2 once after boot or a failed SQL update so a restart or split never
+   * overwrites R2's manifest with a lower watermark.
+   */
+  private async syncPublishedFromR2(): Promise<void> {
+    if (this.r2Synced || this.graph === null) return;
+    const object = await this.env.INDEX.get(manifestKey(this.graph));
+    if (object !== null) {
+      const existing = (await object.json()) as { watermark?: unknown };
+      if (typeof existing.watermark === "number" && Number.isSafeInteger(existing.watermark) && existing.watermark > this.published) {
+        this.sql.exec("UPDATE root SET published = ? WHERE id = 1", existing.watermark);
+        this.published = existing.watermark;
+      }
+    }
+    this.r2Synced = true;
   }
 
   override async alarm(): Promise<void> {
@@ -396,9 +445,12 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
     this.counters.alarms++;
     const run = { reported: false };
     this.running = run;
-    const watermark = this.graphWatermark(layout);
+    let putDone = false;
     try {
+      await this.syncPublishedFromR2();
+      const watermark = this.graphWatermark(layout);
       await this.putManifest(layout, watermark);
+      putDone = true;
       this.lastManifestAt = Date.now();
       this.manifests++;
       if (watermark > this.published) {
@@ -406,6 +458,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
         this.published = watermark;
       }
     } catch (error) {
+      if (putDone) this.r2Synced = false;
       this.fail("manifest", error);
       await this.schedule(Date.now() + MANIFEST_GAP_MS);
       return;

@@ -122,7 +122,7 @@ describe("growing", () => {
     await new Promise((resolve) => setTimeout(resolve, 200)); // more epochs close
     await write(graph, [fact("app:task:2", "open")]);
     const asked = partitionLayout({ ...grown, eras: grown.eras.map((e) => (e.version === 2 ? { ...e, since: 0 } : e)) });
-    expect(await p0.install({ graph, partition: 0, layout: asked })).toEqual({ since: grown.eras.at(-1)!.since });
+    expect(await p0.install({ graph, partition: 0, layout: asked })).toEqual({ since: grown.eras.at(-1)!.since, at: grown.eras.at(-1)!.at });
   });
 });
 

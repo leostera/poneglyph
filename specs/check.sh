@@ -25,6 +25,18 @@ manifest-alarm.spock         reports_set_the_running_alarm    12
 manifest-alarm.spock         remembers_refused_alarms         12
 shard-flush.spock            fixed                            0
 shard-flush.spock            takes_the_watermark_first        12
+compaction-gc.spock          fixed                            0
+compaction-gc.spock          deletes_before_manifest          12
+index-splits.spock           fixed                            0
+index-splits.spock           root_mutates_before_sql          12
+index-splits.spock           fallback_on_empty_bucket         12
+index-splits.spock           repeated_adopt_skips_report      12
+manifest-monotonicity.spock  fixed                            0
+manifest-monotonicity.spock  overwrites_r2_watermark          12
+partition-commit.spock       fixed                            0
+partition-commit.spock       partial_group_commit             12
+token-claim-growth.spock     fixed                            0
+token-claim-growth.spock     stale_era_at_skips_claim         12
 MODELS
 rm -f "$out"
 exit $failed

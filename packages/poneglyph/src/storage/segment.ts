@@ -62,8 +62,18 @@ export type Section = "eav" | "ave";
 /** How an AVE entry says what its value matches as. Format 3 had 0 and 1; decimals added 2, so older segments read as they were. */
 const DV_KINDS: readonly DatalogValue["type"][] = ["string", "integer", "decimal"];
 
+/**
+ * Escapes NUL (`\u0000`, the key separator) and `\u0001` so every AVE key component is disjoint
+ * from `SEP` and preserves lexicographic order between `aveKey`, `avePrefix`, and `aveLead`.
+ */
+function escapeValue(value: string): string {
+  return value.includes("\u0000") || value.includes("\u0001")
+    ? value.replaceAll("\u0001", "\u0001\u0002").replaceAll("\u0000", "\u0001\u0001")
+    : value;
+}
+
 export function dvKey(v: DatalogValue): string {
-  return `${v.type === "integer" ? "i" : v.type === "decimal" ? "d" : "s"}:${v.value}`;
+  return `${v.type === "integer" ? "i" : v.type === "decimal" ? "d" : "s"}:${escapeValue(v.value)}`;
 }
 
 export function eavPrefix(field: string, entity?: string): string {

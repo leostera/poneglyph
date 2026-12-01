@@ -1,0 +1,119 @@
+// PartitionDO group commit, SQLite persistence, and visibility to handoff/reads/replays
+// (packages/poneglyph/src/storage/partition.ts, PartitionDO.flush, insertRow, handoff, append).
+//
+// A partition flushes a pending batch of 2 transactions split across 2 SQLite rows (byRowSize).
+// In the current code, each row is inserted without an enclosing transactionSync and mutates
+// in-memory rows/tokens immediately: if the second row's SQL write fails, row 1 is already in
+// SQLite and in memory while the whole batch rejects, or if a single-transaction rollback happens
+// after mutating memory, memory diverges from SQLite and exposes uncommitted rows to handoff,
+// sessionTail, and token replays.
+//
+// When wrapped in one transactionSync that updates memory only after commit, memory always equals
+// SQLite: either the whole batch commits (and becomes visible together), or nothing does.
+
+const ATOMIC_BATCH: Bool;
+const FAULTS: Int;
+
+struct State {
+    // Transactions committed in SQLite (subset of {1, 2}).
+    db_rows: Set<Int>,
+    // Transactions visible in memory (this.rows / this.tokens).
+    mem_rows: Set<Int>,
+    // Transactions that have been handed off to an index shard.
+    handed_off: Set<Int>,
+    // Batch outcome: 0 = pending, 1 = committed, 2 = failed (caller may retry).
+    status: Int,
+    faults: Int,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            db_rows: {},
+            mem_rows: {},
+            handed_off: {},
+            status: 0,
+            faults: 0,
+        }
+    }
+
+    // Group commit succeeds: both rows commit to SQLite and become visible in memory.
+    action commit_ok(self) -> State {
+        require self.status == 0;
+        Self {
+            ..self,
+            db_rows: {1, 2},
+            mem_rows: {1, 2},
+            status: 1,
+        }
+    }
+
+    // Row 2 fails SQLite exec during a 2-row group commit.
+    // With ATOMIC_BATCH = true (single transactionSync, memory updated after commit), SQLite rolls
+    // back row 1 and memory stays unchanged.
+    // With ATOMIC_BATCH = false (current code), row 1 stays committed in SQLite and in memory even
+    // though the whole batch rejects to both callers.
+    action commit_fail_row2(self) -> State {
+        require self.status == 0 && self.faults < FAULTS;
+        if ATOMIC_BATCH {
+            Self { ..self, status: 2, faults: self.faults + 1 }
+        } else {
+            Self { ..self, db_rows: {1}, mem_rows: {1}, status: 2, faults: self.faults + 1 }
+        }
+    }
+
+    // Index shard calls handoff and receives whatever is in mem_rows.
+    action handoff(self) -> State {
+        require self.mem_rows != self.handed_off;
+        Self { ..self, handed_off: self.mem_rows }
+    }
+
+    // Partition restarts and reloads mem_rows from SQLite.
+    action restart(self) -> State {
+        require self.faults < FAULTS;
+        Self { ..self, mem_rows: self.db_rows, faults: self.faults + 1 }
+    }
+
+    // Terminal stutter once the batch reached its final state and handoff caught up.
+    action done(self) -> State {
+        require self.status != 0 && self.mem_rows == self.handed_off;
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.commit_ok(),
+            self.commit_fail_row2(),
+            self.handoff(),
+            self.restart(),
+            self.done(),
+        }
+    }
+
+    // Memory never diverges from SQLite.
+    fn memory_matches_storage(self) -> Bool {
+        self.mem_rows == self.db_rows
+    }
+
+    // A failed group commit leaves no partial subset of the batch in SQLite or handed off.
+    fn batch_is_all_or_nothing(self) -> Bool {
+        (self.db_rows == {} || self.db_rows == {1, 2})
+            && (self.handed_off == {} || self.handed_off == {1, 2})
+    }
+}
+
+model fixed {
+    const ATOMIC_BATCH = true;
+    const FAULTS = 2;
+    init = State::init;
+    next = State::next;
+    invariants = [State::memory_matches_storage, State::batch_is_all_or_nothing];
+}
+
+model partial_group_commit {
+    const ATOMIC_BATCH = false;
+    const FAULTS = 1;
+    init = State::init;
+    next = State::next;
+    invariants = [State::batch_is_all_or_nothing];
+}
