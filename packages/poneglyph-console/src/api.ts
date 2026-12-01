@@ -36,7 +36,7 @@ export type GraphDetail = GraphSummary & Readonly<{
   layout: Readonly<{ version: number; eras: readonly Era[]; shards: readonly Readonly<{ depth: number; prefix: number }>[] }> | null;
   growth: Readonly<{ installing: boolean; lastGrewAt: number; callsPerSecond: number | null }>;
   shardStatus: readonly Readonly<{ shard: number; depth: number; watermark: number; lagMs: number | null; facts: number; segments: number; errors: number }>[];
-  partitionStatus: readonly Readonly<{ partition: number; rows: number; calls: number; layoutVersion: number; closed: number; commits: number; restarts: number }>[];
+  partitionStatus: readonly Readonly<{ partition: number; rows: number; calls: number; layoutVersion: number; closed: number; commits: number }>[];
 }>;
 
 export type Field = Readonly<{ field: string; valueTags: readonly string[] }>;

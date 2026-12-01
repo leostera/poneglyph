@@ -246,4 +246,23 @@ describe("the console's hostname, behind Access", () => {
     expect(script.headers.get("cache-control")).toContain("immutable");
     expect((await onConsole("/api/nope")).status).toBe(404);
   });
+
+  test("a working index lags by how far its watermark trails; one that stopped is caught up", async () => {
+    // Manifests as a root publishes them: one a moment ago, 3 s behind; one a minute old, once the index stopped.
+    const bucket = await runtime.getR2Bucket("INDEX", "service");
+    const now = Date.now();
+    const manifest = (graph: string, updatedAt: number, indexedTo: number) =>
+      JSON.stringify({ graph, partitions: 2, shards: 1, watermark: Math.floor(indexedTo / 50), buckets: {}, updatedAt });
+    await bucket.put("graphs/working/manifest.json", manifest("working", now, now - 3_000));
+    await bucket.put("graphs/stopped/manifest.json", manifest("stopped", now - 60_000, now - 63_000));
+    try {
+      const graphs = await (await onConsole("/api/graphs")).json() as { id: string; lagMs: number | null }[];
+      const lag = (id: string) => graphs.find((g) => g.id === id)?.lagMs;
+      expect(lag("working")).toBeGreaterThan(2_500);
+      expect(lag("working")).toBeLessThanOrEqual(3_000);
+      expect(lag("stopped")).toBe(0);
+    } finally {
+      await bucket.delete(["graphs/working/manifest.json", "graphs/stopped/manifest.json"]);
+    }
+  });
 });

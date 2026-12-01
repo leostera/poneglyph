@@ -110,7 +110,7 @@ function Overview({ graphId, graph }: { graphId: string; graph: GraphDetail | un
                 <Table.Row>
                   <Table.Head>Shard</Table.Head>
                   <Table.Head>Buckets</Table.Head>
-                  <Table.Head>Behind</Table.Head>
+                  <Table.Head>Lag</Table.Head>
                   <Table.Head>Facts</Table.Head>
                   <Table.Head>Segments</Table.Head>
                   <Table.Head>Errors</Table.Head>
@@ -143,18 +143,16 @@ function Overview({ graphId, graph }: { graphId: string; graph: GraphDetail | un
                   <Table.Head>Writes, last 5 s</Table.Head>
                   <Table.Head>Rows in its log</Table.Head>
                   <Table.Head>Layout it knows</Table.Head>
-                  <Table.Head>Restarts</Table.Head>
                 </Table.Row>
               </Table.Header>
               <Table.Body>
-                {graph === undefined && <LoadingRows columns={5} rows={4} />}
+                {graph === undefined && <LoadingRows columns={4} rows={4} />}
                 {graph?.partitionStatus.map((p) => (
                   <Table.Row key={p.partition}>
                     <Table.Cell className="font-mono text-sm">{p.partition}</Table.Cell>
                     <Table.Cell>{p.calls === 0 ? <None /> : whole(p.calls)}</Table.Cell>
                     <Table.Cell title={whole(p.rows)}>{compact(p.rows)}</Table.Cell>
                     <Table.Cell className="text-kumo-subtle">version {p.layoutVersion}</Table.Cell>
-                    <Table.Cell>{p.restarts === 0 ? <None /> : whole(p.restarts)}</Table.Cell>
                   </Table.Row>
                 ))}
               </Table.Body>

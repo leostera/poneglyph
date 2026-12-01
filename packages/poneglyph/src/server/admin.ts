@@ -21,8 +21,9 @@ export type GraphSummary = Readonly<{
   segments: number;
   watermark: number;
   /**
-   * How far the index trailed the writes: in a list, when it last published; for one graph, now,
-   * and 0 once no write is newer than it. Null before it holds anything.
+   * How far the index trails the writes: while it works, how far its watermark trailed real time
+   * when it last published; 0 once it has stopped, with nothing left to index. Null before it
+   * holds anything.
    */
   lagMs: number | null;
   updatedAt: number;
@@ -37,7 +38,7 @@ export type GraphDetail = GraphSummary & Readonly<{
   }> | null;
   growth: Readonly<{ installing: boolean; lastGrewAt: number; callsPerSecond: number | null }>;
   shardStatus: readonly Readonly<{ shard: number; depth: number; watermark: number; lagMs: number | null; facts: number; segments: number; errors: number }>[];
-  partitionStatus: readonly Readonly<{ partition: number; rows: number; calls: number; layoutVersion: number; closed: number; commits: number; restarts: number }>[];
+  partitionStatus: readonly Readonly<{ partition: number; rows: number; calls: number; layoutVersion: number; closed: number; commits: number }>[];
 }>;
 
 export type EntityFacts = Readonly<{
@@ -52,6 +53,12 @@ export type EntityFacts = Readonly<{
 }>;
 
 const MAX_GRAPHS = 1_000;
+/**
+ * While a graph's index works, its root publishes a manifest about once a second; the index stops
+ * once it has had nothing to index for a while (IDLE_STOP_MS in storage/shard.ts). A manifest older
+ * than this is an index that has stopped.
+ */
+const WORKING_MS = 10_000;
 const DEFAULT_LIMIT = 1_000;
 
 async function permissions(env: AdminEnv, clientId: string, graphId: string): Promise<readonly GraphPermission[]> {
@@ -90,7 +97,8 @@ async function summaryOf(env: AdminEnv, id: string, granted: readonly GraphPermi
   }
   return {
     id, partitions: manifest.partitions, shards: manifest.shards, facts, segments, watermark: manifest.watermark,
-    lagMs: manifest.watermark === 0 ? null : Math.max(0, manifest.updatedAt - epochEndMs(manifest.watermark)), updatedAt: manifest.updatedAt,
+    lagMs: manifest.watermark === 0 ? null : Date.now() - manifest.updatedAt > WORKING_MS ? 0 : Math.max(0, manifest.updatedAt - epochEndMs(manifest.watermark)),
+    updatedAt: manifest.updatedAt,
     permissions: [...granted],
   };
 }
@@ -101,21 +109,23 @@ export async function graphDetail(env: AdminEnv, clientId: string, graphId: stri
   const [summary, s] = await Promise.all([summaryOf(env, graphId, granted), status(env, graphId)]);
   const root = s.root;
   const now = Date.now();
-  // Behind the writes: 0 once no partition holds a write newer than the watermark.
+  // While the index works, a watermark's lag is how far it trails real time. Once the index has
+  // stopped, it is caught up, unless a partition holds a write newer than the watermark.
+  const working = summary !== null && now - summary.updatedAt <= WORKING_MS;
   const lastWrite = Math.max(0, ...s.partitions.map((p) => p.lastEpoch));
-  const behind = (watermark: number): number | null => (watermark === 0 && lastWrite === 0 ? null : lastWrite <= watermark ? 0 : Math.max(0, now - epochEndMs(watermark)));
+  const behind = (watermark: number): number | null => (watermark === 0 ? null : !working && lastWrite <= watermark ? 0 : Math.max(0, now - epochEndMs(watermark)));
   const base: GraphSummary = summary ?? {
     id: graphId, partitions: root.partitions, shards: root.shards, facts: 0, segments: 0, watermark: root.watermark, lagMs: null, updatedAt: 0, permissions: [...granted],
   };
   return {
     ...base,
-    lagMs: behind(base.watermark),
+    lagMs: working ? base.lagMs : behind(base.watermark),
     layout: root.layout === null ? null : { version: root.layout.version, eras: root.layout.eras, shards: root.layout.shards },
     growth: { installing: root.growth.installing, lastGrewAt: root.growth.lastGrewAt, callsPerSecond: root.growth.callsPerSecond },
     shardStatus: s.shards.map((sh) => ({
       shard: sh.shard, depth: sh.depth, watermark: sh.watermark, lagMs: behind(sh.watermark), facts: sh.facts, segments: sh.segments, errors: sh.errors.length,
     })),
-    partitionStatus: s.partitions.map((p) => ({ partition: p.partition, rows: p.rows, calls: p.calls, layoutVersion: p.layoutVersion, closed: p.closed, commits: p.commits, restarts: Math.max(0, p.boots - 1) })),
+    partitionStatus: s.partitions.map((p) => ({ partition: p.partition, rows: p.rows, calls: p.calls, layoutVersion: p.layoutVersion, closed: p.closed, commits: p.commits })),
   };
 }
 
