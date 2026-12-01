@@ -18,7 +18,7 @@ import { handleGraphRequest, jsonResponse } from "../storage/http.js";
 import { GraphError } from "../storage/operations.js";
 import { COMPATIBILITY_DATE, VERSION } from "../version.js";
 import { authenticate, consoleConfig, isCrossSiteWrite, isRefusal } from "./access.js";
-import { describeEntity, graphDetail, graphSchema, listGraphs, runQuery } from "./admin.js";
+import { describeEntity, graphDetail, listGraphs, observedSchema, runQuery } from "./admin.js";
 import { authorizeGraph, GraphAuthorizationError, parseGraphRequest, parseIdentity, staticAuthorizer } from "./authorization.js";
 import { handleConsoleApi, serveConsole } from "./console.js";
 import { handleMcp, normalizeCode, sandboxModule, type RunResult } from "./mcp.js";
@@ -209,7 +209,7 @@ export class CodemodeApi extends WorkerEntrypoint<ServiceEnv> {
     });
   }
   schema(graphId: unknown) {
-    return forAgents(() => graphSchema(this.env, this.#client(), String(graphId)));
+    return forAgents(() => observedSchema(this.env, this.#client(), String(graphId)));
   }
   status(graphId: unknown) {
     return forAgents(() => graphDetail(this.env, this.#client(), String(graphId)));

@@ -1,5 +1,6 @@
 // The schema a graph shows: the fields its active facts use, and the tags of their values, at one
-// read. It is observed, not declared: a graph registers nothing.
+// read. It is observed: a graph registers nothing. What a graph declares of its fields and classes
+// is facts in the schema:* vocabulary (vocabulary.ts), read apart from this.
 
 import type { FactValue } from "./fact-value.js";
 import { parseUri } from "./identifiers.js";

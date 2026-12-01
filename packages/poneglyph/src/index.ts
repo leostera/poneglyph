@@ -5,6 +5,7 @@ export * from "./domain/identifiers.js";
 export * from "./domain/query-metrics.js";
 export * from "./domain/read-token.js";
 export * from "./domain/schema-observation.js";
+export { SCHEMA, valueType, type SchemaTerm, type TermKind } from "./domain/vocabulary.js";
 export * from "./datalog/ast.js";
 export * from "./datalog/evaluator.js";
 export * from "./datalog/fact-source.js";

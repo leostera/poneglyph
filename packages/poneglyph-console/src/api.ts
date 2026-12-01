@@ -39,8 +39,37 @@ export type GraphDetail = GraphSummary & Readonly<{
   partitionStatus: readonly Readonly<{ partition: number; rows: number; calls: number; layoutVersion: number; closed: number; commits: number }>[];
 }>;
 
-export type Field = Readonly<{ field: string; valueTags: readonly string[] }>;
-export type Schema = Readonly<{ fields: readonly Field[]; watermark: number }>;
+import type { SchemaTerm } from "../../poneglyph/src/domain/vocabulary.ts";
+export type { SchemaTerm, TermKind } from "../../poneglyph/src/domain/vocabulary.ts";
+
+/** The graph's classes, fields and value types: what its schema declares, and the fields its facts use. */
+export type Schema = Readonly<{ watermark: number; terms: readonly SchemaTerm[] }>;
+
+/** How a field's facts fit its domain or range, by the classes their entities name. */
+export type Fit = Readonly<{
+  checked: number;
+  truncated: boolean;
+  fits: number;
+  untyped: number;
+  outside: readonly Readonly<{ class: string; facts: number; sample: readonly string[] }>[];
+}>;
+
+export type Repeats = Readonly<{ count: number; sample: readonly string[] }>;
+
+/** A class's instances, or a field's facts and how they fit its declarations. */
+export type TermUsage = Readonly<{
+  id: string;
+  watermark: number;
+  count: number;
+  direct: number;
+  truncated: boolean;
+  sample: readonly Readonly<{ entity: string; value: Value | null }>[];
+  names: Readonly<Record<string, string>>;
+  domainFit: Fit | null;
+  rangeFit: Fit | null;
+  repeated: Repeats | null;
+  shared: Repeats | null;
+}>;
 
 export type QueryAnswer = Readonly<{
   rows: readonly Row[];
@@ -158,3 +187,7 @@ export function invalidate(prefix: string): void {
 
 export const useInstance = () => useResource<Instance>("/api/instance", 60_000);
 export const useGraphs = () => useResource<readonly GraphSummary[]>("/api/graphs");
+export const useSchema = (graphId: string) => useResource<Schema>(graphUrl(graphId, "schema"), 30_000);
+
+/** The fields the graph's active facts use, by id. */
+export const usedFields = (schema: Schema | undefined): string[] => (schema?.terms ?? []).filter((t) => t.observed.length > 0).map((t) => t.id);

@@ -106,6 +106,31 @@ The instance checks the Access token on every request, and refuses all of them w
 
 Agents connect to `https://db.example.com/mcp`, with an Access service token's `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers. It has one tool, `execute`: the agent writes JavaScript against a typed, read-only API (`poneglyph.graphs()`, and per graph `query`, `schema`, `status` and `entity`), and the instance runs it in a sandbox with no network ([Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/)) and returns what it returns. A Worker in the account reaches the same endpoint through its binding, as its own client id, with no console: `env.PONEGLYPH.fetch("https://poneglyph/mcp", { method: "POST", body })`.
 
+## Describe your graph
+
+A graph's schema is facts too: its classes, fields and value types are entities, and facts in the `schema:*` fields say what they are, in the style of RDF Schema and OWL ([RFD0013](../../docs/rfds/RFD0013-schemas.md)). Write them with `transact`, like any facts; writing them again changes nothing.
+
+```ts
+import { SCHEMA, valueType } from "@leostera/poneglyph";
+
+const source = "todo:schema:v1";
+const ref = (value: string) => ({ type: "reference", value }) as const;
+const text = (value: string) => ({ type: "text", value }) as const;
+await graph.transact([
+  { source, entity: "todo:kind:task", field: SCHEMA.type, value: ref(SCHEMA.class) },
+  { source, entity: "todo:kind:task", field: SCHEMA.label, value: text("Task") },
+  { source, entity: "todo:task:title", field: SCHEMA.type, value: ref(SCHEMA.field) },
+  { source, entity: "todo:task:title", field: SCHEMA.label, value: text("Title") },
+  { source, entity: "todo:task:title", field: SCHEMA.doc, value: text("What the task is.") },
+  { source, entity: "todo:task:title", field: SCHEMA.domain, value: ref("todo:kind:task") },
+  { source, entity: "todo:task:title", field: SCHEMA.range, value: ref(valueType("text")) },
+  { source, entity: "todo:task:title", field: SCHEMA.subfieldOf, value: ref(SCHEMA.label) },
+  { source, entity: "todo:task:title", field: SCHEMA.functional, value: { type: "boolean", value: true } },
+]);
+```
+
+The vocabulary covers labels and docs, a class's superclasses (`subclassOf`), a field's `domain`, `range`, `subfieldOf` and `inverseOf`, and whether it is `functional`, `inverseFunctional`, `transitive` or `symmetric`. An entity names its classes in `SCHEMA.type`, or in a field of yours that is a subfield of it. A schema describes and never refuses a write: the console's Schema tab shows each class and field, and checks the facts against what the schema declares.
+
 ## Upgrading
 
 ```sh
@@ -131,7 +156,7 @@ The instance mints a transaction ID for each submission and returns it only in t
 
 ## API and architecture limits
 
-`query` accepts the supported Datalog **source string**. Query objects/builders are not currently a public request format. `getSchema()` is a read-only observation of active fields and root FactValue tags at one watermark, plus the caller's own writes; it is not schema enforcement or a completeness claim. A graph needs no registration or schema: its first write creates it.
+`query` accepts the supported Datalog **source string**. Query objects/builders are not currently a public request format. `getSchema()` is a read-only observation of active fields and root FactValue tags at one watermark, plus the caller's own writes; it is not schema enforcement or a completeness claim. A graph needs no registration or schema: its first write creates it. To say what its fields and kinds of entities mean, see [Describe your graph](#describe-your-graph).
 
 The instance stores each graph in partitioned logs ([RFD0008](../../docs/rfds/RFD0008-fast-state-facts.md)). A write is one row in one of the graph's partitions, picked by the write's client request token, or at random without one. Index shards move each closed 50 ms epoch of every partition into immutable segments in R2, and the watermark is the newest epoch all of them hold. A graph starts with 16 partitions and one index shard, and grows as it is written: past about 300 calls a second a partition it at least doubles its partitions, up to 512, and an index shard that falls behind splits in two ([RFD0011](../../docs/rfds/RFD0011-growing-graphs.md)). Writes are ordered by their keys, (epoch, partition, offset) on a hybrid clock, not by one graph-wide sequence; a fact is active when its last write in that order asserts it. Retracting an inactive fact is stored and changes nothing. A transaction holds at most 1,000 facts and 1,000,000 bytes; a query returns at most 10,000 rows, reads at most 50,000 facts and answers within 10 seconds.
 

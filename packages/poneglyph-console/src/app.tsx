@@ -4,6 +4,7 @@ import { useGraphs } from "./api.ts";
 import { Divider, Page, PageHeader } from "./layout.tsx";
 import { AgentsPage } from "./pages/agents.tsx";
 import { EntityPage } from "./pages/entity.tsx";
+import { TermPage } from "./pages/term.tsx";
 import { GrantsPage } from "./pages/grants.tsx";
 import { GraphPage, type GraphTab } from "./pages/graph.tsx";
 import { GraphsPage } from "./pages/graphs.tsx";
@@ -17,6 +18,7 @@ type Route =
   | { page: "new-graph" }
   | { page: "graph"; graph: string; tab: GraphTab }
   | { page: "entity"; graph: string; entity: string }
+  | { page: "term"; graph: string; term: string }
   | { page: "query" }
   | { page: "grants" }
   | { page: "agents" }
@@ -30,6 +32,7 @@ function route(url: URL): Route {
   if (first === "graphs" && !graph) return { page: "graphs" };
   if (first === "graphs" && graph === "new" && parts.length === 2) return { page: "new-graph" };
   if (first === "graphs" && graph && tab === "entities" && entity) return { page: "entity", graph, entity };
+  if (first === "graphs" && graph && tab === "schema" && entity) return { page: "term", graph, term: entity };
   if (first === "graphs" && graph && parts.length <= 3) {
     const t = (tab ?? "overview") as GraphTab;
     if (["overview", "schema", "entities", "query", "settings"].includes(t)) return { page: "graph", graph, tab: t };
@@ -42,7 +45,8 @@ function sectionOf(current: Route): Section | undefined {
   switch (current.page) {
     case "graphs":
     case "new-graph":
-    case "entity": return "graphs";
+    case "entity":
+    case "term": return "graphs";
     case "graph": return current.tab === "query" ? "query" : "graphs";
     case "query":
     case "grants":
@@ -64,7 +68,7 @@ export function App() {
     if (current.page === "query" && first !== undefined) navigate(graphPath(first, "query"), { replace: true });
   }, [current.page, first]);
 
-  const graph = current.page === "graph" || current.page === "entity" ? current.graph : undefined;
+  const graph = current.page === "graph" || current.page === "entity" || current.page === "term" ? current.graph : undefined;
   return (
     <Shell section={sectionOf(current)} graph={graph}>
       <Content current={current} url={url} />
@@ -78,6 +82,7 @@ function Content({ current, url }: { current: Route; url: URL }) {
     case "new-graph": return <NewGraphPage />;
     case "graph": return <GraphPage graphId={current.graph} tab={current.tab} url={url} />;
     case "entity": return <EntityPage graphId={current.graph} entityId={current.entity} />;
+    case "term": return <TermPage graphId={current.graph} termId={current.term} />;
     case "grants": return <GrantsPage />;
     case "agents": return <AgentsPage />;
     case "settings": return <SettingsPage />;

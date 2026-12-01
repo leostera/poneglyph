@@ -1,12 +1,13 @@
 import { Badge, Breadcrumbs, Button, Empty, LayerCard, Link, LinkButton, Select, SkeletonLine, Table } from "@cloudflare/kumo";
 import { GraphIcon, PlayIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, graphUrl, usePost, useResource, type GraphDetail, type QueryAnswer, type Schema } from "../api.ts";
+import { api, graphUrl, usedFields, usePost, useResource, useSchema, type GraphDetail, type QueryAnswer } from "../api.ts";
 import { compact, duration, since, whole } from "../format.ts";
 import { AsideSection, CopyButton, Crumbs, Divider, Figure, Figures, Page, PageHeader, SearchRow, TabBar, TableCard, WithAside } from "../layout.tsx";
 import { graphPath, navigate } from "../router.ts";
-import { Code, CodeEditor, Datalog, EntityLink, LoadingRows, NameLink, Problem, RFD, TAG_BADGE, Value, predicate, variablesOf } from "../ui.tsx";
+import { Code, CodeEditor, Datalog, EntityLink, LoadingRows, Problem, RFD, Value, predicate, variablesOf } from "../ui.tsx";
 import { ConnectDialog, Lag, None } from "./graphs.tsx";
+import { SchemaTab } from "./schema.tsx";
 
 export type GraphTab = "overview" | "schema" | "entities" | "query" | "settings";
 
@@ -14,7 +15,6 @@ export type GraphTab = "overview" | "schema" | "entities" | "query" | "settings"
 const WRITES_PER_PARTITION = 500;
 
 export const useGraph = (graphId: string) => useResource<GraphDetail>(graphUrl(graphId), 5_000);
-export const useSchema = (graphId: string) => useResource<Schema>(graphUrl(graphId, "schema"), 30_000);
 
 export function GraphPage({ graphId, tab, url }: { graphId: string; tab: GraphTab; url: URL }) {
   const graph = useGraph(graphId);
@@ -32,7 +32,7 @@ export function GraphPage({ graphId, tab, url }: { graphId: string; tab: GraphTa
       <GraphCrumbs graphId={graphId} />
       <GraphTabs graphId={graphId} tab={tab} />
       {tab === "overview" && <Overview graphId={graphId} graph={graph.data} />}
-      {tab === "schema" && <SchemaTab graphId={graphId} />}
+      {tab === "schema" && <SchemaTab graphId={graphId} url={url} />}
       {tab === "entities" && <Entities graphId={graphId} url={url} />}
       {tab === "query" && <Query graphId={graphId} url={url} />}
       {tab === "settings" && <Settings graph={graph.data} graphId={graphId} />}
@@ -96,7 +96,7 @@ function Overview({ graphId, graph }: { graphId: string; graph: GraphDetail | un
         <LayerCard className="p-0">
           <div className="grid grid-cols-2 divide-kumo-line md:grid-cols-4 md:divide-x">
             <Stat label="Indexed facts" value={graph ? whole(graph.facts) : undefined} note="retractions included, until compaction" />
-            <Stat label="Fields" value={schema.data ? whole(schema.data.fields.length) : undefined} note="that hold active facts" />
+            <Stat label="Fields" value={schema.data ? whole(usedFields(schema.data).length) : undefined} note="that hold active facts" />
             <Stat label="Partitions" value={graph ? whole(graph.partitions) : undefined} note={graph ? `${graph.shards} index ${graph.shards === 1 ? "shard" : "shards"}` : undefined} />
             <Stat label="Index lag" value={graph ? (graph.lagMs === null ? "—" : graph.lagMs === 0 ? "Caught up" : duration(graph.lagMs)) : undefined} note={graph && graph.updatedAt > 0 ? `index updated ${since(graph.updatedAt)}` : undefined} />
           </div>
@@ -231,48 +231,6 @@ function GraphAside({ graph }: { graph: GraphDetail | undefined }) {
   );
 }
 
-function SchemaTab({ graphId }: { graphId: string }) {
-  const schema = useSchema(graphId);
-  const [search, setSearch] = useState("");
-  const rows = (schema.data?.fields ?? []).filter((f) => f.field.includes(search.trim()));
-  return (
-    <Page>
-      <p className="-mb-2 max-w-[80ch] text-kumo-subtle">
-        The fields the graph's active facts use, and the types of their values. Poneglyph has no schema to declare: this is what your apps have written.
-      </p>
-      <SearchRow value={search} onChange={setSearch} placeholder="Search fields" onRefresh={schema.reload} />
-      {schema.error && <Problem error={schema.error} onRetry={schema.reload} />}
-      <TableCard footer={schema.data && <div className="border-t border-kumo-line px-4 py-2.5 text-sm text-kumo-subtle">{whole(rows.length)} of {whole(schema.data.fields.length)} fields</div>}>
-        <Table className="whitespace-nowrap">
-          <Table.Header>
-            <Table.Row>
-              <Table.Head>Field</Table.Head>
-              <Table.Head>Values</Table.Head>
-              <Table.Head className="w-40"><span className="sr-only">Actions</span></Table.Head>
-            </Table.Row>
-          </Table.Header>
-          <Table.Body>
-            {schema.data === undefined && !schema.error && <LoadingRows columns={3} rows={6} />}
-            {rows.map((f) => (
-              <Table.Row key={f.field}>
-                <Table.Cell><NameLink href={graphPath(graphId, "entities") + `?field=${encodeURIComponent(f.field)}`}><span className="font-mono text-sm">{f.field}</span></NameLink></Table.Cell>
-                <Table.Cell>
-                  <span className="inline-flex gap-1">
-                    {f.valueTags.map((t) => <Badge key={t} variant={TAG_BADGE[t as keyof typeof TAG_BADGE] ?? "neutral"}>{t}</Badge>)}
-                  </span>
-                </Table.Cell>
-                <Table.Cell className="text-right">
-                  {predicate(f.field) && <Link href={graphPath(graphId, "query") + `?q=${encodeURIComponent(`${predicate(f.field)}(Entity, Value)`)}`}>Query</Link>}
-                </Table.Cell>
-              </Table.Row>
-            ))}
-          </Table.Body>
-        </Table>
-      </TableCard>
-    </Page>
-  );
-}
-
 const PAGE = 500;
 
 /** The field an entity is best known by: its name or title, if it has one. */
@@ -282,7 +240,7 @@ export function nameField(fields: readonly string[]): string | undefined {
 
 function Entities({ graphId, url }: { graphId: string; url: URL }) {
   const schema = useSchema(graphId);
-  const fields = (schema.data?.fields ?? []).map((f) => f.field).filter((f) => predicate(f) !== null);
+  const fields = usedFields(schema.data).filter((f) => predicate(f) !== null);
   const field = url.searchParams.get("field") ?? nameField(fields) ?? fields[0];
   const contains = url.searchParams.get("contains") ?? "";
   const [search, setSearch] = useState(contains);
@@ -362,7 +320,8 @@ function Query({ graphId, url }: { graphId: string; url: URL }) {
   // Without a query in the URL, start from the graph's name field.
   useEffect(() => {
     if (initial !== null || text !== "" || !schema.data) return;
-    const field = nameField(schema.data.fields.map((f) => f.field)) ?? schema.data.fields[0]?.field;
+    const used = usedFields(schema.data);
+    const field = nameField(used) ?? used[0];
     const p = field === undefined ? null : predicate(field);
     if (p) setText(`${p}(Entity, Value)`);
   }, [schema.data, initial, text]);

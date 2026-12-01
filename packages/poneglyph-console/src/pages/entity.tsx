@@ -1,11 +1,13 @@
 import { Badge, Breadcrumbs, LayerCard, Link, SkeletonLine, Table } from "@cloudflare/kumo";
 import { GraphIcon } from "@phosphor-icons/react";
-import { graphUrl, useResource, type EntityFacts, type Value as DatalogValue } from "../api.ts";
+import { graphUrl, useResource, useSchema, type EntityFacts, type Value as DatalogValue } from "../api.ts";
+import { typeFields } from "../../../poneglyph/src/domain/vocabulary.ts";
 import { whole } from "../format.ts";
 import { AsideSection, CopyButton, Crumbs, Figure, Figures, Page, WithAside } from "../layout.tsx";
 import { graphPath } from "../router.ts";
 import { EntityLink, LoadingRows, Problem, Value, predicate } from "../ui.tsx";
 import { GraphTabs, nameField } from "./graph.tsx";
+import { indexOf, termPath, type TermIndex } from "./schema.tsx";
 
 export function EntityPage({ graphId, entityId }: { graphId: string; entityId: string }) {
   const entity = useResource<EntityFacts>(graphUrl(graphId, "entities", entityId), 5_000);
@@ -15,8 +17,13 @@ export function EntityPage({ graphId, entityId }: { graphId: string; entityId: s
   const byField = group(facts);
   const named = nameField(byField.map(([field]) => field));
   const name = named === undefined ? undefined : byField.find(([field]) => field === named)?.[1][0]?.value;
-  const kindField = byField.find(([field]) => /(^|[:/._-])(kind|type)$/i.test(field));
-  const kind = kindField?.[1][0]?.value.value;
+  const schema = useSchema(graphId);
+  const index = indexOf(schema.data?.terms ?? []);
+  // Its classes, by the graph's type fields; without any, a field that reads as a kind.
+  const types = new Set(typeFields(schema.data?.terms ?? []));
+  const declared = facts.filter((f) => types.has(f.field)).map((f) => f.value.value);
+  const guessed = byField.find(([field]) => /(^|[:/._-])(kind|type)$/i.test(field))?.[1][0]?.value.value;
+  const classes = declared.length > 0 ? [...new Set(declared)] : guessed === undefined ? [] : [guessed];
   const firstField = byField[0]?.[0];
   const ask = firstField && predicate(firstField) ? `${predicate(firstField)}(${JSON.stringify(entityId)}, Value)` : undefined;
 
@@ -57,7 +64,9 @@ export function EntityPage({ graphId, entityId }: { graphId: string; entityId: s
               {entity.data === undefined && !entity.error ? <SkeletonLine minWidth={30} maxWidth={45} /> : (
                 <h1 className="text-[20px] leading-7 font-semibold text-kumo-default">{name?.value ?? entityId}</h1>
               )}
-              {kind && <Badge variant="secondary">{kind.replace(/^.*[:/]/, "")}</Badge>}
+              {classes.map((c) => (
+                <a key={c} href={termPath(graphId, c)} title={c} className="no-underline"><Badge variant="secondary">{index.get(c)?.label ?? c.replace(/^.*[:/]/, "")}</Badge></a>
+              ))}
             </div>
             {name && <span className="truncate font-mono text-sm text-kumo-subtle" title={entityId}>{entityId}</span>}
           </header>
@@ -81,7 +90,7 @@ export function EntityPage({ graphId, entityId }: { graphId: string; entityId: s
                     {entity.data === undefined && <LoadingRows columns={2} rows={6} />}
                     {byField.map(([field, values]) => (
                       <Table.Row key={field}>
-                        <Table.Cell className="align-top font-mono text-sm">{field}</Table.Cell>
+                        <Table.Cell className="align-top"><FieldName graph={graphId} field={field} index={index} /></Table.Cell>
                         <Table.Cell className="align-top">
                           {values.length === 1 ? <Value graph={graphId} value={values[0]!.value} names={names} /> : (
                             <ul className="flex flex-wrap gap-x-1.5 gap-y-1">
@@ -117,7 +126,7 @@ export function EntityPage({ graphId, entityId }: { graphId: string; entityId: s
                     {[...incoming].sort((a, b) => a.field.localeCompare(b.field) || (names[a.entity] ?? a.entity).localeCompare(names[b.entity] ?? b.entity)).map((f, i) => (
                       <Table.Row key={i}>
                         <Table.Cell><EntityLink graph={graphId} id={f.entity}>{names[f.entity]}</EntityLink></Table.Cell>
-                        <Table.Cell className="font-mono text-sm text-kumo-subtle">{f.field}</Table.Cell>
+                        <Table.Cell><FieldName graph={graphId} field={f.field} index={index} /></Table.Cell>
                       </Table.Row>
                     ))}
                   </Table.Body>
@@ -128,6 +137,16 @@ export function EntityPage({ graphId, entityId }: { graphId: string; entityId: s
         </Page>
       </WithAside>
     </>
+  );
+}
+
+/** A field, linking to its definition: by its label when the schema declares one. */
+function FieldName({ graph, field, index }: { graph: string; field: string; index: TermIndex }) {
+  const label = index.get(field)?.label;
+  return (
+    <a href={termPath(graph, field)} title={field} className="grid min-w-0 text-inherit no-underline hover:underline">
+      {label ? <><span>{label}</span><span className="truncate font-mono text-xs text-kumo-subtle">{field}</span></> : <span className="truncate font-mono text-sm">{field}</span>}
+    </a>
   );
 }
 

@@ -156,6 +156,9 @@ describe("/mcp through a binding", () => {
       return { graphs, blocked: rows.map((r) => r.Title.value) };
     `);
     expect(answer).toEqual({ graphs: ["tasks"], blocked: ["Write the RFD"] });
+    // schema() is what its types say: the fields in use, and their values' tags.
+    const schema = await execute(`return (await poneglyph.graph("tasks").schema()).fields`);
+    expect(schema.structuredContent?.result).toEqual([{ field: "app:blocks", valueTags: ["reference"] }, { field: "app:title", valueTags: ["text"] }]);
     const entity = await execute(`return await poneglyph.graph("tasks").entity("tasks:task:1")`);
     expect(entity.structuredContent?.result).toMatchObject({
       id: "tasks:task:1", facts: [{ field: "app:title", value: { type: "string", value: "Write the RFD" } }], referencedBy: [{ field: "app:blocks", entity: "tasks:task:2" }],
@@ -213,8 +216,9 @@ describe("the console's hostname, behind Access", () => {
     const detail = await (await onConsole("/api/graphs/tasks")).json() as { partitions: number; partitionStatus: unknown[]; layout: { version: number } };
     expect(detail.partitions).toBe(2);
     expect(detail.partitionStatus).toHaveLength(2);
-    const schema = await (await onConsole("/api/graphs/tasks/schema")).json() as { fields: { field: string; valueTags: string[] }[] };
-    expect(schema.fields.map((f) => f.field)).toEqual(["app:blocks", "app:title"]);
+    const schema = await (await onConsole("/api/graphs/tasks/schema")).json() as { terms: { id: string; declared: boolean; builtIn: boolean; observed: string[] }[] };
+    // Nothing declares these fields: the facts use them, and the schema says nothing of them.
+    expect(schema.terms.filter((t) => !t.builtIn).map((t) => [t.id, t.declared, t.observed])).toEqual([["app:blocks", false, ["reference"]], ["app:title", false, ["text"]]]);
     const query = await onConsole("/api/graphs/tasks/query", { method: "POST", body: JSON.stringify({ query: "'app:title'(T, Title)" }) });
     expect(((await query.json()) as { rows: unknown[] }).rows).toHaveLength(2);
     const entity = await (await onConsole(`/api/graphs/tasks/entities/${encodeURIComponent("tasks:task:2")}`)).json() as { facts: unknown[] };
@@ -245,6 +249,67 @@ describe("the console's hostname, behind Access", () => {
     const script = await onConsole("/assets/app-1a2b3c.js");
     expect(script.headers.get("cache-control")).toContain("immutable");
     expect((await onConsole("/api/nope")).status).toBe(404);
+  });
+
+  test("a schema declared in schema:* facts is read back, and the facts are checked against it", async () => {
+    const ref = (value: string) => ({ type: "reference", value });
+    const text = (value: string) => ({ type: "text", value });
+    const yes = { type: "boolean", value: true };
+    const schema = (entity: string, field: string, value: unknown) => ({ source: "lib:schema:v1", entity, field, value });
+    const fact = (entity: string, field: string, value: unknown) => ({ source: "test:seed", entity, field, value });
+    const response = await driver("/transact?as=writer", { graphId: "library", facts: [
+      schema("lib:kind:work", "schema:entity:type", ref("schema:kind:class")),
+      schema("lib:kind:book", "schema:entity:type", ref("schema:kind:class")),
+      schema("lib:kind:book", "schema:entity:label", text("Book")),
+      schema("lib:kind:book", "schema:class:subclass_of", ref("lib:kind:work")),
+      schema("lib:kind:person", "schema:entity:type", ref("schema:kind:class")),
+      schema("lib:book:title", "schema:entity:type", ref("schema:kind:field")),
+      schema("lib:book:title", "schema:entity:label", text("Title")),
+      schema("lib:book:title", "schema:field:domain", ref("lib:kind:book")),
+      schema("lib:book:title", "schema:field:range", ref("schema:value:text")),
+      schema("lib:book:title", "schema:field:functional", yes),
+      schema("lib:book:title", "schema:field:subfield_of", ref("schema:entity:label")),
+      schema("lib:book:author", "schema:entity:type", ref("schema:kind:field")),
+      schema("lib:book:author", "schema:field:domain", ref("lib:kind:book")),
+      schema("lib:book:author", "schema:field:range", ref("lib:kind:person")),
+      fact("lib:book:1", "schema:entity:type", ref("lib:kind:book")),
+      fact("lib:book:1", "lib:book:title", text("Dune")),
+      fact("lib:book:1", "lib:book:title", text("Dune, the first")),
+      fact("lib:book:1", "lib:book:author", ref("lib:person:1")),
+      fact("lib:book:2", "schema:entity:type", ref("lib:kind:book")),
+      fact("lib:book:2", "lib:book:title", text("Emma")),
+      fact("lib:book:2", "lib:book:author", ref("lib:book:1")),
+      fact("lib:person:1", "schema:entity:type", ref("lib:kind:person")),
+      fact("lib:person:1", "lib:book:title", text("Frank Herbert")),
+      fact("lib:note:1", "lib:book:title", text("A note")),
+    ] });
+    expect(response.status, await response.clone().text()).toBe(200);
+
+    type Term = { id: string; kind: string; declared: boolean; label: string | null; subclassOf: string[]; domain: string[]; range: string[]; subfieldOf: string[]; functional: boolean; observed: string[] };
+    let terms: Term[] = [];
+    for (const started = Date.now(); !terms.some((t) => t.id === "lib:book:author" && t.observed.length > 0);) {
+      if (Date.now() - started > 30_000) throw new Error("the index never published the library's facts");
+      await new Promise((r) => setTimeout(r, 250));
+      terms = ((await (await onConsole("/api/graphs/library/schema")).json()) as { terms: Term[] }).terms;
+    }
+    const term = (id: string) => terms.find((t) => t.id === id);
+    expect(term("lib:kind:book")).toMatchObject({ kind: "class", declared: true, label: "Book", subclassOf: ["lib:kind:work"] });
+    expect(term("lib:book:title")).toMatchObject({ kind: "field", declared: true, domain: ["lib:kind:book"], range: ["schema:value:text"], subfieldOf: ["schema:entity:label"], functional: true, observed: ["text"] });
+    expect(term("schema:value:text")).toMatchObject({ kind: "value", builtIn: true });
+
+    const usage = async (id: string) => (await onConsole(`/api/graphs/library/schema/${encodeURIComponent(id)}`)).json() as Promise<Record<string, unknown>>;
+    // An instance of a subclass is an instance of the class; names come from the title, a subfield of Label.
+    expect(await usage("lib:kind:work")).toMatchObject({ count: 2, direct: 0 });
+    const books = await usage("lib:kind:book");
+    expect(books).toMatchObject({ count: 2, direct: 2, sample: [{ entity: "lib:book:1" }, { entity: "lib:book:2" }] });
+    expect((books["names"] as Record<string, string>)["lib:book:2"]).toBe("Emma");
+    expect(await usage("lib:book:title")).toMatchObject({
+      count: 5,
+      domainFit: { checked: 5, fits: 3, untyped: 1, outside: [{ class: "lib:kind:person", facts: 1, sample: ["lib:person:1"] }] },
+      rangeFit: null,
+      repeated: { count: 1, sample: ["lib:book:1"] },
+    });
+    expect(await usage("lib:book:author")).toMatchObject({ count: 2, rangeFit: { checked: 2, fits: 1, untyped: 0, outside: [{ class: "lib:kind:book", facts: 1, sample: ["lib:book:1"] }] } });
   });
 
   test("a working index lags by how far its watermark trails; one that stopped is caught up", async () => {

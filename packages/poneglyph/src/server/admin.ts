@@ -4,6 +4,7 @@
 
 import type { DatalogValue } from "../datalog/value.js";
 import { parseGraphId } from "../domain/graph-id.js";
+import { ANNOTATIONS, below, DEFINITIONS, KINDS, labelFields, SCHEMA, schemaTerms, typeFields, type SchemaStatement, type SchemaTerm } from "../domain/vocabulary.js";
 import { epochEndMs } from "../storage/keys.js";
 import type { StorageEnv } from "../storage/environment.js";
 import { readManifest } from "../storage/manifest.js";
@@ -142,10 +143,159 @@ export async function runQuery(env: AdminEnv, clientId: string, graphId: string,
   };
 }
 
-export async function graphSchema(env: AdminEnv, clientId: string, graphId: string) {
+/** The fields a graph's active facts use, and their values' tags: what agents' `schema()` returns. */
+export async function observedSchema(env: AdminEnv, clientId: string, graphId: string) {
   await permissions(env, clientId, graphId);
   const answer = await schema(env, graphId, {});
   return { fields: answer.fields, watermark: answer.watermark };
+}
+
+export type GraphSchema = Readonly<{ watermark: number; terms: readonly SchemaTerm[] }>;
+
+/** The graph's classes, fields and value types: what its schema facts declare, and the fields its facts use. */
+export async function graphSchema(env: AdminEnv, clientId: string, graphId: string): Promise<GraphSchema> {
+  await permissions(env, clientId, graphId);
+  return readSchema(env, graphId);
+}
+
+/** Schema terms one graph declares, at most, and facts one check reads. */
+const MAX_TERMS = 10_000;
+const MAX_CHECKED = 10_000;
+const SAMPLE = 25;
+
+async function readSchema(env: AdminEnv, graphId: string): Promise<GraphSchema> {
+  const rows = async (datalog: string) => (await query(env, graphId, { query: datalog }, { limit: MAX_TERMS })).rows;
+  const typed = (kind: string) => `'${SCHEMA.type}'(T, ${JSON.stringify(kind)})`;
+  const read = async (datalog: string, field: string, value?: string): Promise<SchemaStatement[]> =>
+    (await rows(datalog)).map((row) => ({ entity: row["T"]!.value, field, value: value ?? row["V"]!.value }));
+  // Labels and docs are read on typed terms only: instances may carry labels too, by the million.
+  const kinds = Object.keys(KINDS);
+  const [observed, statements] = await Promise.all([
+    schema(env, graphId, {}),
+    Promise.all([
+      ...kinds.map((kind) => read(typed(kind), SCHEMA.type, kind)),
+      ...kinds.flatMap((kind) => ANNOTATIONS.map((field) => read(`${typed(kind)}, '${field}'(T, V)`, field))),
+      ...DEFINITIONS.map((field) => read(`'${field}'(T, V)`, field)),
+    ]),
+  ]);
+  return { watermark: observed.watermark, terms: schemaTerms(statements.flat(), observed.fields) };
+}
+
+/** How a field's facts fit its domain or its range, by the classes their entities name in type fields. */
+export type Fit = Readonly<{
+  /** Facts checked: the first MAX_CHECKED of the field's. */
+  checked: number;
+  truncated: boolean;
+  fits: number;
+  /** Facts whose entity names no class. */
+  untyped: number;
+  /** Facts outside the domain or range, by the class their entity names instead. */
+  outside: readonly Readonly<{ class: string; facts: number; sample: readonly string[] }>[];
+}>;
+
+export type TermUsage = Readonly<{
+  id: string;
+  watermark: number;
+  /** A class's instances, its subclasses' included, by the graph's type fields; a field's active facts. */
+  count: number;
+  /** A class's instances that name it rather than a class below it; a field's active facts. */
+  direct: number;
+  truncated: boolean;
+  sample: readonly Readonly<{ entity: string; value: DatalogValue | null }>[];
+  names: Readonly<Record<string, string>>;
+  domainFit: Fit | null;
+  rangeFit: Fit | null;
+  /** For a functional field: the entities, among the facts checked, with more than one value. */
+  repeated: Readonly<{ count: number; sample: readonly string[] }> | null;
+  /** For an inverse functional field: the values, among the facts checked, that more than one entity holds. */
+  shared: Readonly<{ count: number; sample: readonly string[] }> | null;
+}>;
+
+/** What a class or field holds: a class's instances, a field's facts, and how they fit its domain and range. */
+export async function describeTerm(env: AdminEnv, clientId: string, graphId: string, termId: string): Promise<TermUsage> {
+  await permissions(env, clientId, graphId);
+  const { watermark, terms } = await readSchema(env, graphId);
+  const term = terms.find((t) => t.id === termId);
+  const read = (datalog: string, limit = MAX_CHECKED) => query(env, graphId, { query: datalog }, { limit });
+  const id = JSON.stringify(termId);
+  const types = typeFields(terms).filter((f) => isUsed(terms, f));
+  const labels = namingFields(terms);
+  const names: Record<string, string> = {};
+  const name = async (pattern: string, variable: string): Promise<void> => {
+    await Promise.all(labels.map(async (label) => {
+      for (const row of (await read(`${pattern}, '${label}'(${variable}, N)`)).rows) names[row[variable]!.value] ??= row["N"]!.value;
+    }));
+  };
+  const none = { id: termId, watermark, count: 0, direct: 0, truncated: false, sample: [], names, domainFit: null, rangeFit: null, repeated: null, shared: null };
+  if (term === undefined || term.kind === "value" || termId.includes("'")) return none;
+
+  if (term.kind === "class") {
+    // An instance of a subclass is an instance of the class too.
+    const patterns = types.flatMap((f) => below(terms, termId, (t) => t.subclassOf).map((c) => ({ c, pattern: `'${f}'(E, ${JSON.stringify(c)})` })));
+    const answers = await Promise.all(patterns.map(async ({ c, pattern }) => ({ c, answer: await read(pattern) })));
+    const of = (list: typeof answers) => new Set(list.flatMap(({ answer }) => answer.rows.map((row) => row["E"]!.value)));
+    const entities = [...of(answers)];
+    await Promise.all(patterns.map(({ pattern }) => name(pattern, "E")));
+    const sample = entities.sort((a, b) => (names[a] ?? `~${a}`).localeCompare(names[b] ?? `~${b}`)).slice(0, SAMPLE);
+    return {
+      ...none, count: entities.length, direct: of(answers.filter((a) => a.c === termId)).size,
+      truncated: answers.some(({ answer }) => answer.truncated === true), sample: sample.map((entity) => ({ entity, value: null })),
+    };
+  }
+
+  const pattern = `'${termId}'(E, V)`;
+  const facts = await read(pattern);
+  const refs = term.observed.includes("reference");
+  await Promise.all([name(pattern, "E"), refs ? name(pattern, "V") : null]);
+  const fit = async (end: "E" | "V", classes: readonly string[]): Promise<Fit | null> => {
+    if (classes.length === 0 || types.length === 0 || classes.includes(SCHEMA.entity) || classes.some((c) => terms.find((t) => t.id === c)?.kind === "value")) return null;
+    const allowed = new Set(classes.flatMap((c) => below(terms, c, (t) => t.subclassOf)));
+    const classesOf = new Map<string, string[]>();
+    let truncated = facts.truncated === true;
+    for (const answer of await Promise.all(types.map((f) => read(`${pattern}, '${f}'(${end}, K)`)))) {
+      truncated ||= answer.truncated === true;
+      for (const row of answer.rows) classesOf.set(row[end]!.value, [...(classesOf.get(row[end]!.value) ?? []), row["K"]!.value]);
+    }
+    let fits = 0, untyped = 0;
+    const outside = new Map<string, { facts: number; sample: Set<string> }>();
+    for (const row of facts.rows) {
+      const at = row[end]!.value;
+      const kinds = classesOf.get(at);
+      if (kinds === undefined) untyped++;
+      else if (kinds.some((k) => allowed.has(k))) fits++;
+      else {
+        const entry = outside.get(kinds[0]!) ?? { facts: 0, sample: new Set<string>() };
+        entry.facts++;
+        if (entry.sample.size < 5) entry.sample.add(at);
+        outside.set(kinds[0]!, entry);
+      }
+    }
+    return { checked: facts.rows.length, truncated, fits, untyped, outside: [...outside].sort(([, a], [, b]) => b.facts - a.facts).map(([c, e]) => ({ class: c, facts: e.facts, sample: [...e.sample] })) };
+  };
+  const [domainFit, rangeFit] = await Promise.all([fit("E", term.domain), refs ? fit("V", term.range) : null]);
+  const many = (key: "E" | "V") => {
+    const seen = new Map<string, number>();
+    for (const row of facts.rows) seen.set(row[key]!.value, (seen.get(row[key]!.value) ?? 0) + 1);
+    const over = [...seen].filter(([, n]) => n > 1).map(([at]) => at);
+    return { count: over.length, sample: over.slice(0, 5) };
+  };
+  return {
+    ...none, count: facts.rows.length, direct: facts.rows.length, truncated: facts.truncated === true,
+    sample: facts.rows.slice(0, SAMPLE).map((row) => ({ entity: row["E"]!.value, value: row["V"]! })),
+    domainFit, rangeFit,
+    repeated: term.functional ? many("E") : null,
+    shared: term.inverseFunctional ? many("V") : null,
+  };
+}
+
+const isUsed = (terms: readonly SchemaTerm[], field: string): boolean => (terms.find((t) => t.id === field)?.observed.length ?? 0) > 0;
+
+/** The fields entities are named by: Label and the graph's fields below it, else a field that reads as a name. */
+function namingFields(terms: readonly SchemaTerm[]): string[] {
+  const declared = labelFields(terms).filter((f) => isUsed(terms, f) && !f.includes("'"));
+  if (declared.length > 0) return declared;
+  const named = nameField(terms.filter((t) => t.kind === "field" && !t.builtIn && t.observed.length > 0).map((t) => t.id));
+  return named === undefined || named.includes("'") ? [] : [named];
 }
 
 /** A field as a Datalog predicate: quoted, since fields are URIs. */

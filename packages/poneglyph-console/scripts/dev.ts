@@ -4,7 +4,12 @@
 //
 //   bun run dev             the console, at http://localhost:5180
 //   bun run dev -- --load   first writes 50,000 One Piece facts into the graph "onepiece": the
-//                           corpus's enrichment, then wiki facts (packages/write-path-bench/.data)
+//                           corpus's enrichment, then wiki facts (packages/write-path-bench/.data),
+//                           then the schema that describes them (scripts/onepiece-schema.ts)
+//   bun run dev -- --schema first writes only that schema
+//
+// Either also writes a few tasks into the graph "tasks", with no schema: a graph as an app first
+// writes one.
 import { createReadStream, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
@@ -14,6 +19,7 @@ import { build } from "esbuild";
 import { Log, LogLevel, Miniflare } from "miniflare";
 import { createServer, type Plugin } from "vite";
 import { accessKeys, personClaims } from "../../poneglyph/tests/node/access-keys.ts";
+import { ONE_PIECE_SCHEMA } from "./onepiece-schema.ts";
 
 const HOSTNAME = "console.localhost";
 const TEAM = "local.cloudflareaccess.com";
@@ -58,6 +64,10 @@ const runtime = new Miniflare({ host: "127.0.0.1", port: 0, resourcePersistenceP
 await runtime.ready;
 
 if (process.argv.includes("--load")) await loadOnePiece();
+if (process.argv.includes("--load") || process.argv.includes("--schema")) {
+  await write("onepiece", ONE_PIECE_SCHEMA, "schema facts");
+  await write("tasks", tasks(), "task facts, with no schema,");
+}
 
 /** Passes the console's API calls to the instance, as Access passes them on: signed, from the console's own origin. */
 const instance: Plugin = {
@@ -129,4 +139,31 @@ async function loadOnePiece(): Promise<void> {
     }
   }));
   console.log(`loaded ${facts.length} facts into onepiece in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+}
+
+function tasks(): unknown[] {
+  const source = "todo:app:web";
+  const ref = (value: string) => ({ type: "reference", value });
+  const lists = { todo: "todo:list:todo", done: "todo:list:done" };
+  const facts: unknown[] = [
+    { source, entity: lists.todo, field: "todo:list:title", value: { type: "text", value: "To do" } },
+    { source, entity: lists.done, field: "todo:list:title", value: { type: "text", value: "Done" } },
+  ];
+  const items = [["rotate-key", "Rotate the signing key", "todo"], ["write-rfd", "Write the schema RFD", "todo"], ["ship-console", "Ship the console", "done"], ["publish", "Publish 0.2 to npm", "todo"]] as const;
+  for (const [id, title, list] of items) {
+    const task = `todo:task:${id}`;
+    facts.push(
+      { source, entity: task, field: "todo:task:title", value: { type: "text", value: title } },
+      { source, entity: task, field: "todo:task-list", value: ref(lists[list]) },
+      { source, entity: lists[list], field: "todo:contains", value: ref(task) },
+    );
+  }
+  return facts;
+}
+
+async function write(graphId: string, facts: readonly unknown[], what: string): Promise<void> {
+  const loader = await runtime.getWorker("loader");
+  const response = await loader.fetch("https://loader.local/", { method: "POST", body: JSON.stringify({ graphId, facts }) });
+  if (!response.ok) throw new Error(`a write failed: ${response.status} ${await response.text()}`);
+  console.log(`wrote ${facts.length} ${what} into ${graphId}`);
 }

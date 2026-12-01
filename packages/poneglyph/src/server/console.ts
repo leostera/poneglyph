@@ -7,14 +7,15 @@
 //   GET  /api/graphs                       the graphs the console may read
 //   PUT  /api/graphs/:id                   { partitions? }: makes a graph, with the write grant
 //   GET  /api/graphs/:id                   its layout, index and partitions
-//   GET  /api/graphs/:id/schema            its fields and their value types
+//   GET  /api/graphs/:id/schema            its classes, fields and value types: declared, and in use
+//   GET  /api/graphs/:id/schema/:term      a class's instances, or a field's facts and how they fit
 //   POST /api/graphs/:id/query             { query, consistency? }
 //   GET  /api/graphs/:id/entities/:entity  an entity's facts, and what references it
 
 import { GraphError } from "../storage/operations.js";
 import { VERSION } from "../version.js";
 import type { ConsoleConfig, Viewer } from "./access.js";
-import { describeEntity, graphDetail, graphSchema, grantsOf, listGraphs, makeGraph, runQuery, type AdminEnv } from "./admin.js";
+import { describeEntity, describeTerm, graphDetail, graphSchema, grantsOf, listGraphs, makeGraph, runQuery, type AdminEnv } from "./admin.js";
 import { GraphAuthorizationError } from "./authorization.js";
 import { CONSOLE_ASSETS } from "./console-assets.js";
 import { API_TYPES, EXAMPLE, EXECUTE } from "./mcp.js";
@@ -93,7 +94,7 @@ export async function handleConsoleApi(request: Request, env: AdminEnv, config: 
       }
       throw new GraphError(405, "GET or PUT");
     }
-    if (action === "schema" && method === "GET" && match[3] === undefined) return graphSchema(env, client, graph);
+    if (action === "schema" && method === "GET") return match[3] === undefined ? graphSchema(env, client, graph) : describeTerm(env, client, graph, decode(match[3]));
     if (action === "query" && method === "POST" && match[3] === undefined) {
       const { query, consistency, limit } = await body(request);
       if (typeof query !== "string") throw new GraphError(400, "query must be a Datalog string");
