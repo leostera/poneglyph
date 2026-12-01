@@ -38,7 +38,7 @@ This is a Bun workspace. Install **Bun 1.4.2** and **Node.js 26**: Bun manages d
 | Package | Purpose |
 | --- | --- |
 | [`packages/poneglyph`](packages/poneglyph/) | The npm package: the instance Worker and its storage, its config helper, `poneglyph create`, the client and the Datalog primitives |
-| [`packages/poneglyph-mcp`](packages/poneglyph-mcp/) | Reusable read-only Agents SDK MCP tools/handler and HTTP composition |
+| [`packages/poneglyph-console`](packages/poneglyph-console/) | The console an instance serves on its hostname ([RFD0012](docs/rfds/RFD0012-console-and-agents.md)); the package's build embeds it. `bun run dev` in it runs it on a local instance |
 | [`packages/poneglyph-bench`](packages/poneglyph-bench/) | Hosted benchmarks: an open-loop load generator, query pools, results and charts |
 | [`packages/write-path-bench`](packages/write-path-bench/) | The pinned One Piece corpus, prepared as facts |
 | [`examples/quickstart`](examples/quickstart/), [`examples/shared-todo`](examples/shared-todo/) | Apps that bind an instance: the smallest one, and a shared TODO list with live updates |

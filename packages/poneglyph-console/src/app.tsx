@@ -1,5 +1,6 @@
+import { LinkButton } from "@cloudflare/kumo";
 import { useEffect } from "react";
-import { graphs } from "./data.ts";
+import { useGraphs } from "./api.ts";
 import { Divider, Page, PageHeader } from "./layout.tsx";
 import { AgentsPage } from "./pages/agents.tsx";
 import { EntityPage } from "./pages/entity.tsx";
@@ -55,11 +56,13 @@ export function App() {
   const url = useLocation();
   const current = route(url);
 
+  const graphs = useGraphs();
   useEffect(() => interceptLinks(), []);
   // The query console has one home per graph; /query opens the first graph's.
+  const first = graphs.data?.[0]?.id;
   useEffect(() => {
-    if (current.page === "query") navigate(graphPath(graphs[0]!.id, "query"), { replace: true });
-  }, [current.page]);
+    if (current.page === "query" && first !== undefined) navigate(graphPath(first, "query"), { replace: true });
+  }, [current.page, first]);
 
   const graph = current.page === "graph" || current.page === "entity" ? current.graph : undefined;
   return (
@@ -78,7 +81,7 @@ function Content({ current, url }: { current: Route; url: URL }) {
     case "grants": return <GrantsPage />;
     case "agents": return <AgentsPage />;
     case "settings": return <SettingsPage />;
-    case "query": return null;
+    case "query": return <NoGraphToQuery />;
     case "missing": return (
       <Page>
         <PageHeader title="Nothing here" subtitle={<>This instance has no page at <span className="font-mono">{url.pathname}</span>. <a className="text-kumo-link underline" href="/graphs">See its graphs</a>.</>} />
@@ -86,4 +89,16 @@ function Content({ current, url }: { current: Route; url: URL }) {
       </Page>
     );
   }
+}
+
+/** /query before the graphs have answered, or on an instance with none. */
+function NoGraphToQuery() {
+  const { data } = useGraphs();
+  if (data === undefined || data.length > 0) return null;
+  return (
+    <Page>
+      <PageHeader title="Query" subtitle="Queries run against one graph, and this instance has none yet." actions={<LinkButton variant="primary" href="/graphs/new">Create graph</LinkButton>} />
+      <Divider />
+    </Page>
+  );
 }

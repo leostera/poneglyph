@@ -1,0 +1,160 @@
+import { useEffect, useSyncExternalStore } from "react";
+
+// The instance's console API (packages/poneglyph/src/server/console.ts), and a small cache over it:
+// a page shows what it last read at once, and reads again in the background when that is old.
+
+export type Permission = "read" | "write";
+export type Value = Readonly<{ type: "string" | "integer"; value: string }>;
+export type Row = Readonly<Record<string, Value>>;
+
+export type Instance = Readonly<{
+  name: string;
+  version: string;
+  hostname: string;
+  bucket: string;
+  clientId: string;
+  grants: Readonly<Record<string, Readonly<Record<string, readonly Permission[]>>>>;
+  access: Readonly<{ teamDomain: string; aud: string }>;
+  locationHint: string | null;
+}>;
+
+export type GraphSummary = Readonly<{
+  id: string;
+  partitions: number;
+  shards: number;
+  facts: number;
+  segments: number;
+  watermark: number;
+  lagMs: number | null;
+  updatedAt: number;
+  permissions: readonly Permission[];
+}>;
+
+export type Era = Readonly<{ version: number; from: number; count: number; since: number; at: number }>;
+
+export type GraphDetail = GraphSummary & Readonly<{
+  layout: Readonly<{ version: number; eras: readonly Era[]; shards: readonly Readonly<{ depth: number; prefix: number }>[] }> | null;
+  growth: Readonly<{ installing: boolean; lastGrewAt: number; callsPerSecond: number | null }>;
+  shardStatus: readonly Readonly<{ shard: number; depth: number; watermark: number; lagMs: number | null; facts: number; segments: number; errors: number }>[];
+  partitionStatus: readonly Readonly<{ partition: number; rows: number; calls: number; layoutVersion: number; closed: number; commits: number; restarts: number }>[];
+}>;
+
+export type Field = Readonly<{ field: string; valueTags: readonly string[] }>;
+export type Schema = Readonly<{ fields: readonly Field[]; watermark: number }>;
+
+export type QueryAnswer = Readonly<{
+  rows: readonly Row[];
+  truncated: boolean;
+  watermark: number;
+  metrics: Readonly<{ totalMs: number; manifestMs: number; tailMs: number; evaluationMs: number; waitedMs: number; restarts: number; segmentsTouched: number }>;
+}>;
+
+export type EntityFacts = Readonly<{
+  id: string;
+  watermark: number;
+  facts: readonly Readonly<{ field: string; value: Value }>[];
+  referencedBy: readonly Readonly<{ field: string; entity: string }>[];
+  truncated: boolean;
+  names: Readonly<Record<string, string>>;
+}>;
+
+export type Agents = Readonly<{ endpoint: string; clientId: string; tool: Readonly<{ name: string; title: string }>; types: string; example: string }>;
+
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+/** Calls the console API; an error carries the instance's message. */
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, { ...init, credentials: "same-origin", headers: { "content-type": "application/json", ...init.headers } });
+  } catch {
+    // Access answers an expired session with a redirect to its sign-in page, which fetch cannot follow.
+    throw new ApiError(0, "The instance did not answer. If your Cloudflare Access session has expired, reload the page to sign in again.");
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    let message = text.trim() || `${response.status} ${response.statusText}`;
+    try {
+      const body = JSON.parse(text) as { error?: string };
+      if (typeof body.error === "string") message = body.error;
+    } catch {
+      // A plain-text refusal, such as Access's.
+    }
+    throw new ApiError(response.status, message);
+  }
+  return JSON.parse(text) as T;
+}
+
+export const graphUrl = (graph: string, ...rest: string[]): string => ["/api/graphs", graph, ...rest].map((p, i) => (i === 0 ? p : encodeURIComponent(p))).join("/");
+
+type Entry = { data?: unknown; error?: Error; loading: boolean; at: number };
+const cache = new Map<string, Entry>();
+const listeners = new Set<() => void>();
+let version = 0;
+
+function emit(): void {
+  version++;
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function load(key: string, path: string, init?: RequestInit): void {
+  const entry = cache.get(key);
+  if (entry?.loading) return;
+  cache.set(key, { ...entry, loading: true, at: entry?.at ?? 0 });
+  emit();
+  api(path, init).then(
+    (data) => cache.set(key, { data, loading: false, at: Date.now() }),
+    (error: Error) => cache.set(key, { ...(entry?.data === undefined ? {} : { data: entry.data }), error, loading: false, at: Date.now() }),
+  ).finally(emit);
+}
+
+export type Resource<T> = Readonly<{ data: T | undefined; error: Error | undefined; loading: boolean; reload: () => void }>;
+
+/** What `path` answered, read again when it is older than `maxAgeMs`. Null reads nothing. */
+export function useResource<T>(path: string | null, maxAgeMs = 10_000): Resource<T> {
+  return useCached<T>(path, path, undefined, maxAgeMs);
+}
+
+/** What POSTing `body` to `path` answered, cached like a read: queries that pages show. */
+export function usePost<T>(path: string, body: unknown, maxAgeMs = 10_000): Resource<T> {
+  const json = body === null ? null : JSON.stringify(body);
+  return useCached<T>(json === null ? null : `POST ${path} ${json}`, path, json === null ? undefined : { method: "POST", body: json }, maxAgeMs);
+}
+
+function useCached<T>(key: string | null, path: string | null, init: RequestInit | undefined, maxAgeMs: number): Resource<T> {
+  useSyncExternalStore(subscribe, () => version);
+  useEffect(() => {
+    if (key === null || path === null) return;
+    const entry = cache.get(key);
+    if (entry === undefined || (!entry.loading && Date.now() - entry.at > maxAgeMs)) load(key, path, init);
+    // init follows from key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, path, maxAgeMs]);
+  const entry = key === null ? undefined : cache.get(key);
+  return {
+    data: entry?.data as T | undefined,
+    error: entry?.error,
+    loading: key !== null && (entry === undefined || entry.loading),
+    reload: () => {
+      if (key !== null && path !== null) load(key, path, init);
+    },
+  };
+}
+
+/** Forgets what paths starting with `prefix` answered, so the next read asks again. */
+export function invalidate(prefix: string): void {
+  for (const key of [...cache.keys()]) if (key.startsWith(prefix) || key.startsWith(`POST ${prefix}`)) cache.delete(key);
+  emit();
+}
+
+export const useInstance = () => useResource<Instance>("/api/instance", 60_000);
+export const useGraphs = () => useResource<readonly GraphSummary[]>("/api/graphs");

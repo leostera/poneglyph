@@ -4,10 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev.ts",
     "typecheck": "tsc --noEmit",
-    "build": "bun run typecheck && vite build",
-    "fixture": "bun scripts/fixture.ts"
+    "build": "bun run typecheck && vite build"
   },
   "dependencies": {
     "@cloudflare/kumo": "2.19.1",
@@ -23,6 +22,8 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261006.1-alpha",
     "tailwindcss": "4",
     "typescript": "5.9.3",
     "vite": "8.3.4"

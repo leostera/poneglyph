@@ -11,7 +11,7 @@ bun install
 bun run deploy
 ```
 
-`my_db/index.ts` re-exports the instance Worker from this package, and `my_db/cloudflare.config.ts` configures it with `poneglyph({ name, entrypoint, grants })` from `@leostera/poneglyph/cloudflare`. The first deploy creates the Worker `my-db`, its Durable Objects and the R2 bucket `my-db-index`. It needs the Workers Paid plan: the instance raises its CPU and subrequest limits for large queries. The instance has no public URL: only Workers in the same account can reach it, through a service binding.
+`my_db/index.ts` re-exports the instance Worker from this package, and `my_db/cloudflare.config.ts` configures it with `poneglyph({ name, entrypoint, grants })` from `@leostera/poneglyph/cloudflare`. The first deploy creates the Worker `my-db`, its Durable Objects and the R2 bucket `my-db-index`. It needs the Workers Paid plan: the instance raises its CPU and subrequest limits for large queries. Without a [console](#the-console-and-agents), the instance has no public URL: only Workers in the same account can reach it, through a service binding.
 
 ## Use it from your Worker
 
@@ -83,6 +83,29 @@ It runs only in dev: the app deploys alone, and binds to the instance its own pr
 
 Any Worker in the account can bind with any client id, so grants keep apps apart; they do not protect a graph from someone who can deploy to the account.
 
+## The console and agents
+
+An instance can serve a console, and an MCP endpoint for agents, on a hostname of a zone in its account ([RFD0012](../../docs/rfds/RFD0012-console-and-agents.md)). The console shows its graphs, their partitions, index shards and lag, schemas, entities and what references them, a query console, and the grants. Put a [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/configure-apps/self-hosted-public-app/) application on the hostname first, then:
+
+```ts
+worker: poneglyph({
+  name: "my-db",
+  entrypoint,
+  grants: {
+    "my-app": { "*": ["read", "write"] },
+    console: { "*": ["read"] },
+  },
+  console: {
+    hostname: "db.example.com",
+    access: { teamDomain: "<team>.cloudflareaccess.com", aud: "<the application's AUD tag>" },
+  },
+}),
+```
+
+The instance checks the Access token on every request, and refuses all of them without one. Everyone Access lets in acts as the client id `console` (or `console.clientId`), so the grants decide what they see; with the write grant, the console can also make graphs.
+
+Agents connect to `https://db.example.com/mcp`, with an Access service token's `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers. It has one tool, `execute`: the agent writes JavaScript against a typed, read-only API (`poneglyph.graphs()`, and per graph `query`, `schema`, `status` and `entity`), and the instance runs it in a sandbox with no network ([Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/)) and returns what it returns. A Worker in the account reaches the same endpoint through its binding, as its own client id, with no console: `env.PONEGLYPH.fetch("https://poneglyph/mcp", { method: "POST", body })`.
+
 ## Upgrading
 
 ```sh
@@ -90,7 +113,7 @@ bun add @leostera/poneglyph@0.2
 bun run deploy
 ```
 
-Releases are MAJOR.minor, and the patch number stays 0: `0.1.0`, `0.2.0`, … Before 1.0 any minor release may break, and `^0.1.0` never upgrades across one, so read the release's notes before you change the version. The instance project needs no other change: `index.ts` re-exports whatever the package's instance Worker exports.
+Releases are MAJOR.minor, and the patch number stays 0: `0.1.0`, `0.2.0`, … Before 1.0 any minor release may break, and `^0.2.0` never upgrades across one, so read the release's notes before you change the version. The instance project needs no other change: `index.ts` re-exports whatever the package's instance Worker exports.
 
 ## Never change once there is data
 
@@ -114,7 +137,7 @@ The instance stores each graph in partitioned logs ([RFD0008](../../docs/rfds/RF
 
 ## The HTTP client
 
-`createDatabase({ url, graphId })` speaks Poneglyph's graph routes over HTTP (`/v1/graphs/:id/transactions`, `query`, `schema`), with the same calls, read tokens and errors as a graph handle, and accepts `headers` and an injectable `fetch`. An instance serves those routes only over RPC in 0.1: the instance Worker runs this client in process. Authenticated HTTP access belongs to the control plane planned for 0.2 ([RFD0009](../../docs/rfds/RFD0009-self-hosted-instances.md)).
+`createDatabase({ url, graphId })` speaks Poneglyph's graph routes over HTTP (`/v1/graphs/:id/transactions`, `query`, `schema`), with the same calls, read tokens and errors as a graph handle, and accepts `headers` and an injectable `fetch`. An instance serves those routes only over RPC: the instance Worker runs this client in process. Its hostname, when it has a console, serves the console's API and `/mcp`, not these routes.
 
 ## Portable fact and query primitives
 

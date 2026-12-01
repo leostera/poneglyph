@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import { COMPATIBILITY_DATE, devInstance, poneglyph } from "../../src/cloudflare.js";
+import { VERSION } from "../../src/version.js";
 
-test("an instance's Worker binds its storage and grants, and has no public URL", () => {
+test("the version the instance reports is the package's", () => {
+  assert.equal(VERSION, JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version);
+});
+
+test("an instance's Worker binds its storage, grants and loader, and has no public URL without a console", () => {
   const worker = poneglyph({ name: "my-db", entrypoint: "./index.ts", grants: { "my-app": { "*": ["read", "write"] } } });
   assert.equal(worker.name, "my-db");
   assert.equal(worker.compatibilityDate, COMPATIBILITY_DATE);
@@ -14,8 +20,27 @@ test("an instance's Worker binds its storage and grants, and has no public URL",
     ROOTS: { type: "durable-object", worker: "my-db", exportName: "GraphRootDO" },
     INDEX: { type: "r2", name: "my-db-index" },
     GRAPH_GRANTS: { type: "json", value: { "my-app": { "*": ["read", "write"] } } },
+    LOADER: { type: "worker-loader" },
   });
+  assert.equal("domains" in worker, false);
   assert.deepEqual(Object.keys(worker.exports ?? {}), ["PartitionDO", "IndexShardDO", "GraphRootDO"]);
+});
+
+test("a console gives the instance its hostname, and binds the Access application to check", () => {
+  const aud = "c".repeat(64);
+  const worker = poneglyph({ name: "my-db", entrypoint: "./index.ts", console: { hostname: "db.example.com", access: { teamDomain: "acme.cloudflareaccess.com", aud } } });
+  assert.deepEqual(worker.domains, ["db.example.com"]);
+  assert.equal(worker.workersDev, false);
+  assert.deepEqual((worker.env as Record<string, unknown>)["CONSOLE"], {
+    type: "json", value: { hostname: "db.example.com", teamDomain: "acme.cloudflareaccess.com", aud, clientId: "console", name: "my-db", bucket: "my-db-index" },
+  });
+  const named = poneglyph({ name: "my-db", entrypoint: "./index.ts", console: { hostname: "db.example.com", access: { teamDomain: "acme.cloudflareaccess.com", aud }, clientId: "ops" } });
+  assert.equal(named.env.CONSOLE?.value.clientId, "ops");
+  const bad = (console: unknown) => () => poneglyph({ name: "db", entrypoint: "./index.ts", console: console as never });
+  assert.throws(bad({ hostname: "https://db.example.com", access: { teamDomain: "acme.cloudflareaccess.com", aud } }), /console\.hostname "https:\/\/db\.example\.com" must be a hostname/);
+  assert.throws(bad({ hostname: "db.example.com", access: { teamDomain: "acme.example.com", aud } }), /console\.access\.teamDomain "acme\.example\.com" must be your Access team's domain/);
+  assert.throws(bad({ hostname: "db.example.com", access: { teamDomain: "acme.cloudflareaccess.com", aud: "nope" } }), /console\.access\.aud must be the Access application's AUD tag/);
+  assert.throws(bad({ hostname: "db.example.com", access: { teamDomain: "acme.cloudflareaccess.com", aud }, clientId: "Ops Team" }), /console\.clientId "Ops Team" is not a client id/);
 });
 
 test("options name the bucket and the location, and no grants deny every call", () => {

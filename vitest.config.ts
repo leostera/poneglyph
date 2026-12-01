@@ -24,7 +24,6 @@ export default defineConfig({
           root,
           environment: "node",
           include: [
-            "packages/poneglyph-mcp/test/**/*.test.ts",
             "packages/poneglyph/tests/node/**/*.test.ts",
             "packages/write-path-bench/tests/**/*.test.ts",
             "examples/*/test/**/*.test.ts",

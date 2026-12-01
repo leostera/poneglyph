@@ -30,11 +30,11 @@
   },
   "scripts": {
     "dev": "bun run --cwd examples/quickstart dev",
-    "build:package": "bun run --cwd packages/poneglyph build:package && bun run --cwd packages/poneglyph-mcp build",
+    "build:package": "bun run --cwd packages/poneglyph build:package",
     "build": "bun run build:package && bun run --cwd packages/poneglyph build && bun run build:examples && bun run build:sites",
     "build:sites": "bun run --filter '@poneglyph/site-*' --sequential build",
     "build:examples": "bun run --filter '@poneglyph/example-*' --sequential build",
-    "typecheck": "bun run --cwd packages/poneglyph workers:types && bun run build:package && bun run --cwd packages/poneglyph typecheck && bun run --cwd packages/poneglyph-mcp typecheck && bun run --cwd packages/poneglyph-bench typecheck && bun run --cwd packages/write-path-bench typecheck && bun run --filter '@poneglyph/example-*' --sequential typecheck && bun run --filter '@poneglyph/site-*' --sequential typecheck",
+    "typecheck": "bun run --cwd packages/poneglyph workers:types && bun run build:package && bun run --cwd packages/poneglyph typecheck && bun run --cwd packages/poneglyph-bench typecheck && bun run --cwd packages/write-path-bench typecheck && bun run --filter '@poneglyph/example-*' --sequential typecheck && bun run --filter '@poneglyph/site-*' --sequential typecheck",
     "test:battery": "bun run typecheck && bun run build:examples && vitest run --config vitest.config.ts",
     "test": "bun run test:battery",
     "check": "bun run test:battery",

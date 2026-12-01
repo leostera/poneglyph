@@ -17,7 +17,7 @@ bun run dev
 open http://localhost:5173
 ```
 
-`vite.config.ts` runs a local instance beside the app, named `my-db` like the one the app binds, with a grant for this app's client id, `todo`. Outside this repository, depend on `@leostera/poneglyph@^0.1.0` instead of `workspace:*`.
+`vite.config.ts` runs a local instance beside the app, named `my-db` like the one the app binds, with a grant for this app's client id, `todo`. Outside this repository, depend on `@leostera/poneglyph@^0.2.0` instead of `workspace:*`.
 
 ## Deploy it
 

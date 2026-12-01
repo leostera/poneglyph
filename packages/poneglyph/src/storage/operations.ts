@@ -166,6 +166,8 @@ export type QueryAnswer = Readonly<{
   consistency: Consistency;
   readToken: ReadToken;
   metrics: ServedQueryMetrics;
+  /** Only with a limit: there were more rows than it. */
+  truncated?: true;
 }>;
 
 type ReadView = Readonly<{
@@ -231,7 +233,11 @@ function nextReadToken(view: ReadView & { consistency: Consistency }): ReadToken
   return encodeReadToken(afterRead(view.token, view.watermark, view.consistency === "snapshot" ? [] : view.stillAbove));
 }
 
-export async function query(env: StorageEnv, graphInput: string, body: QueryBody): Promise<QueryAnswer> {
+/**
+ * Runs a query. With `limit`, the answer is the first `limit` rows and says whether there were
+ * more (`truncated`), instead of failing past MAX_QUERY_RESULTS: the console and agents read so.
+ */
+export async function query(env: StorageEnv, graphInput: string, body: QueryBody, options: Readonly<{ limit?: number }> = {}): Promise<QueryAnswer> {
   const started = Date.now();
   const graph = parseGraph(graphInput);
   if (typeof body.query !== "string") throw new GraphError(400, "query must be a Datalog string");
@@ -248,8 +254,16 @@ export async function query(env: StorageEnv, graphInput: string, body: QueryBody
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new DOMException("query time budget exceeded", "TimeoutError")), QUERY_TIMEOUT_MS);
   const rows: Record<string, DatalogValue>[] = [];
+  const limit = options.limit === undefined ? undefined : Math.min(Math.max(1, Math.floor(options.limit)), MAX_QUERY_RESULTS);
+  let truncated = false;
   try {
-    for await (const binding of evaluateDatalog(parsed.value, source, { maxResults: MAX_QUERY_RESULTS, signal: controller.signal })) rows.push(Object.fromEntries(binding));
+    for await (const binding of evaluateDatalog(parsed.value, source, { maxResults: MAX_QUERY_RESULTS, signal: controller.signal })) {
+      if (rows.length === limit) {
+        truncated = true;
+        break;
+      }
+      rows.push(Object.fromEntries(binding));
+    }
   } catch (error) {
     if (error instanceof QueryResultLimitExceeded || error instanceof TupleBudgetExceeded) throw new GraphError(413, error.message);
     if (controller.signal.aborted) throw new GraphError(504, "query time budget exceeded", true);
@@ -260,7 +274,7 @@ export async function query(env: StorageEnv, graphInput: string, body: QueryBody
   const metrics: ServedQueryMetrics = {
     ...timings, evaluationMs: Date.now() - t2, totalMs: Date.now() - started, source: sourceMetrics, isolate: isolateId(), cache: segmentCacheStats(),
   };
-  const answer: QueryAnswer = { rows, watermark: view.watermark, consistency: view.consistency, readToken: nextReadToken(view), metrics };
+  const answer: QueryAnswer = { rows, watermark: view.watermark, consistency: view.consistency, readToken: nextReadToken(view), metrics, ...(truncated ? { truncated } : {}) };
   if (JSON.stringify(answer).length > MAX_QUERY_RESPONSE_BYTES) throw new GraphError(413, "query response byte budget exceeded");
   return answer;
 }

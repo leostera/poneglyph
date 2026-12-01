@@ -1,13 +1,13 @@
-import { Badge, Button, CommandPalette, DropdownMenu, LinkButton, Sidebar, Tooltip, TooltipProvider } from "@cloudflare/kumo";
+import { Button, CommandPalette, DropdownMenu, LinkButton, Sidebar, SkeletonLine, Tooltip, TooltipProvider } from "@cloudflare/kumo";
 import {
-  ArrowSquareOutIcon, CaretUpDownIcon, CopyIcon, DatabaseIcon, GearIcon, GraphIcon, MagnifyingGlassIcon, QuestionIcon,
-  RobotIcon, ShieldCheckIcon, SignOutIcon, TerminalWindowIcon, UserIcon,
+  ArrowSquareOutIcon, CaretUpDownIcon, CopyIcon, CubeIcon, GearIcon, GraphIcon, MagnifyingGlassIcon, QuestionIcon,
+  RobotIcon, ShieldCheckIcon, TerminalWindowIcon,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { entities, graphs, instance } from "./data.ts";
+import { useGraphs, useInstance } from "./api.ts";
 import { HeaderTarget } from "./layout.tsx";
 import { graphPath, navigate } from "./router.ts";
-import { DOCS } from "./ui.tsx";
+import { DOCS, Highlighting, isEntityId } from "./ui.tsx";
 
 // The console's frame, in the style of the Cloudflare dashboard: a sidebar of Poneglyph's own pages
 // and a top bar. It is the instance's own console, so nothing in it poses as part of Cloudflare's.
@@ -29,24 +29,26 @@ export function Shell({ section, graph, children }: { section?: Section; graph?:
   }, []);
 
   return (
-    <TooltipProvider>
-      <HeaderTarget.Provider value={crumbs}>
-        <Sidebar.Provider defaultOpen collapsible="icon" peekable className="h-full">
-          <div className="flex h-full w-full">
-            <Navigation section={section} graph={graph} onSearch={() => setSearching(true)} />
-            <div className="flex min-w-0 flex-1 flex-col">
-              <header className="z-20 flex h-[58px] shrink-0 items-center gap-2 border-b border-kumo-line bg-kumo-canvas px-4">
-                <Sidebar.Trigger className="md:hidden" />
-                <div ref={setCrumbs} className="flex min-w-0 flex-1 items-center" />
-                <HeaderActions />
-              </header>
-              <main className="flex min-h-0 flex-1 flex-col overflow-y-auto">{children}</main>
+    <Highlighting>
+      <TooltipProvider>
+        <HeaderTarget.Provider value={crumbs}>
+          <Sidebar.Provider defaultOpen collapsible="icon" peekable className="h-full">
+            <div className="flex h-full w-full">
+              <Navigation section={section} graph={graph} onSearch={() => setSearching(true)} />
+              <div className="flex min-w-0 flex-1 flex-col">
+                <header className="z-20 flex h-[58px] shrink-0 items-center gap-2 border-b border-kumo-line bg-kumo-canvas px-4">
+                  <Sidebar.Trigger className="md:hidden" />
+                  <div ref={setCrumbs} className="flex min-w-0 flex-1 items-center" />
+                  <HeaderActions />
+                </header>
+                <main className="flex min-h-0 flex-1 flex-col overflow-y-auto">{children}</main>
+              </div>
             </div>
-          </div>
-        </Sidebar.Provider>
-        <Palette open={searching} onOpenChange={setSearching} />
-      </HeaderTarget.Provider>
-    </TooltipProvider>
+          </Sidebar.Provider>
+          <Palette open={searching} onOpenChange={setSearching} graph={graph} />
+        </HeaderTarget.Provider>
+      </TooltipProvider>
+    </Highlighting>
   );
 }
 
@@ -80,7 +82,7 @@ function Navigation({ section, graph, onSearch }: { section?: Section; graph?: s
         <Sidebar.Group>
           <Sidebar.Menu>
             <Sidebar.MenuButton icon={GraphIcon} href="/graphs" active={section === "graphs"}>Graphs</Sidebar.MenuButton>
-            <Sidebar.MenuButton icon={TerminalWindowIcon} href={graphPath(graph ?? graphs[0]!.id, "query")} active={section === "query"}>
+            <Sidebar.MenuButton icon={TerminalWindowIcon} href={graph ? graphPath(graph, "query") : "/query"} active={section === "query"}>
               Query
             </Sidebar.MenuButton>
           </Sidebar.Menu>
@@ -111,14 +113,15 @@ function Navigation({ section, graph, onSearch }: { section?: Section; graph?: s
 
 /** Which instance this console belongs to, and what to do with it. */
 function InstanceMenu() {
+  const { data: instance } = useInstance();
   return (
     <DropdownMenu>
       <DropdownMenu.Trigger
         render={
           <button type="button" aria-label="Instance menu" className="flex w-full min-w-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-kumo-tint">
-            <span className="flex min-w-0 flex-col overflow-hidden">
-              <span className="truncate text-xs leading-tight text-kumo-subtle">Poneglyph {instance.version}</span>
-              <span className="truncate text-sm leading-snug font-medium text-kumo-default">{instance.name}</span>
+            <span className="flex min-w-0 grow flex-col overflow-hidden">
+              <span className="truncate text-xs leading-tight text-kumo-subtle">Poneglyph {instance?.version}</span>
+              {instance ? <span className="truncate text-sm leading-snug font-medium text-kumo-default">{instance.name}</span> : <SkeletonLine minWidth={50} maxWidth={70} />}
             </span>
             <CaretUpDownIcon size={14} className="shrink-0 text-kumo-subtle" />
           </button>
@@ -126,11 +129,11 @@ function InstanceMenu() {
       />
       <DropdownMenu.Content align="start">
         <DropdownMenu.Item icon={GearIcon} onClick={() => navigate("/settings")}>Instance settings</DropdownMenu.Item>
-        <DropdownMenu.Item icon={CopyIcon} onClick={() => void navigator.clipboard.writeText(`PONEGLYPH: bindings.worker({ worker: "${instance.name}", props: { clientId: "my-app" } })`)}>
+        <DropdownMenu.Item icon={CopyIcon} onClick={() => void navigator.clipboard.writeText(`PONEGLYPH: bindings.worker({ worker: "${instance?.name ?? "my-db"}", props: { clientId: "my-app" } })`)}>
           Copy the binding for an app
         </DropdownMenu.Item>
         <DropdownMenu.Separator />
-        <DropdownMenu.Item icon={ArrowSquareOutIcon} onClick={() => window.open(`https://dash.cloudflare.com/?to=/:account/workers/services/view/${instance.name}/production`, "_blank", "noopener")}>
+        <DropdownMenu.Item icon={ArrowSquareOutIcon} onClick={() => window.open(`https://dash.cloudflare.com/?to=/:account/workers/services/view/${instance?.name ?? ""}/production`, "_blank", "noopener")}>
           Open its Worker in the Cloudflare dashboard
         </DropdownMenu.Item>
       </DropdownMenu.Content>
@@ -141,56 +144,45 @@ function InstanceMenu() {
 function HeaderActions() {
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1">
-      <Tooltip
-        content={<span className="block max-w-72">One Piece counts, schema and entities are real, from the corpus. The other graphs, index lag, shards and segments are illustrative until the console API exists.</span>}
-        render={<span className="mr-2 inline-flex"><Badge variant="outline">Sample data</Badge></span>}
-      />
       <LinkButton variant="ghost" href="/agents" className="group h-8 text-sm" icon={<RobotIcon size={16} className="opacity-50 group-hover:opacity-100" />}>
         Connect an agent
       </LinkButton>
       <LinkButton variant="ghost" href={DOCS} external className="group h-8 text-sm" icon={<QuestionIcon size={16} className="opacity-50 group-hover:opacity-100" />}>
         Docs
       </LinkButton>
-      <UserMenu />
     </div>
-  );
-}
-
-function UserMenu() {
-  return (
-    <DropdownMenu>
-      <DropdownMenu.Trigger
-        render={<Button variant="ghost" shape="square" aria-label="Your account" className="group size-8" icon={<UserIcon size={17} className="opacity-50 group-hover:opacity-100" />} />}
-      />
-      <DropdownMenu.Content align="end">
-        <div className="max-w-56 truncate px-2 py-1.5 text-xs text-kumo-subtle">{instance.access.user}</div>
-        <DropdownMenu.Separator />
-        <DropdownMenu.Item icon={GearIcon} onClick={() => navigate("/settings")}>Instance settings</DropdownMenu.Item>
-        <DropdownMenu.Item icon={SignOutIcon} onClick={() => window.location.assign("/cdn-cgi/access/logout")}>Sign out</DropdownMenu.Item>
-      </DropdownMenu.Content>
-    </DropdownMenu>
   );
 }
 
 type PaletteItem = Readonly<{ id: string; title: string; breadcrumbs?: string[]; href: string; icon: ReactNode }>;
 type PaletteGroup = Readonly<{ id: string; label: string; items: PaletteItem[] }>;
 
-function Palette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+function Palette({ open, onOpenChange, graph }: { open: boolean; onOpenChange: (open: boolean) => void; graph?: string }) {
   const [query, setQuery] = useState("");
-  const all = useMemo<PaletteGroup[]>(() => [
-    { id: "graphs", label: "Graphs", items: graphs.map((g) => ({ id: `g:${g.id}`, title: g.id, href: graphPath(g.id), icon: <GraphIcon size={16} /> })) },
-    { id: "entities", label: "Entities", items: entities.map((e) => ({ id: `e:${e.id}`, title: e.name, breadcrumbs: [graphs[0]!.id, e.kind], href: graphPath(graphs[0]!.id, "entities", e.id), icon: <DatabaseIcon size={16} /> })) },
-    { id: "pages", label: "Pages", items: [
-      { id: "p:query", title: "Query console", href: graphPath(graphs[0]!.id, "query"), icon: <TerminalWindowIcon size={16} /> },
-      { id: "p:grants", title: "Grants", href: "/grants", icon: <ShieldCheckIcon size={16} /> },
-      { id: "p:agents", title: "Connect an agent (MCP)", href: "/agents", icon: <RobotIcon size={16} /> },
-      { id: "p:settings", title: "Instance settings", href: "/settings", icon: <GearIcon size={16} /> },
-    ] },
-  ], []);
-  const needle = query.trim().toLowerCase();
-  const groups = all
-    .map((g) => ({ ...g, items: g.items.filter((i) => !needle || i.title.toLowerCase().includes(needle) || i.breadcrumbs?.some((b) => b.includes(needle))) }))
-    .filter((g) => g.items.length > 0);
+  const { data: graphs } = useGraphs();
+  const needle = query.trim();
+  const groups = useMemo<PaletteGroup[]>(() => {
+    const all: PaletteGroup[] = [
+      { id: "graphs", label: "Graphs", items: (graphs ?? []).map((g) => ({ id: `g:${g.id}`, title: g.id, href: graphPath(g.id), icon: <GraphIcon size={16} /> })) },
+      { id: "pages", label: "Pages", items: [
+        { id: "p:graphs", title: "Graphs", href: "/graphs", icon: <GraphIcon size={16} /> },
+        { id: "p:new", title: "Create a graph", href: "/graphs/new", icon: <GraphIcon size={16} /> },
+        { id: "p:query", title: "Query console", href: graph ? graphPath(graph, "query") : "/query", icon: <TerminalWindowIcon size={16} /> },
+        { id: "p:grants", title: "Grants", href: "/grants", icon: <ShieldCheckIcon size={16} /> },
+        { id: "p:agents", title: "Connect an agent (MCP)", href: "/agents", icon: <RobotIcon size={16} /> },
+        { id: "p:settings", title: "Instance settings", href: "/settings", icon: <GearIcon size={16} /> },
+      ] },
+    ];
+    const lower = needle.toLowerCase();
+    const matching = all
+      .map((g) => ({ ...g, items: g.items.filter((i) => !lower || i.title.toLowerCase().includes(lower)) }))
+      .filter((g) => g.items.length > 0);
+    // A pasted entity id opens that entity in the graph you are in.
+    if (graph && isEntityId(needle)) {
+      matching.unshift({ id: "entity", label: "Entity", items: [{ id: `e:${needle}`, title: needle, breadcrumbs: [graph], href: graphPath(graph, "entities", needle), icon: <CubeIcon size={16} /> }] });
+    }
+    return matching;
+  }, [graphs, graph, needle]);
   const go = (item: PaletteItem, newTab = false): void => {
     onOpenChange(false);
     setQuery("");
@@ -208,7 +200,7 @@ function Palette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: b
       getSelectableItems={(gs) => gs.flatMap((g) => g.items)}
       onSelect={(item, { newTab }) => go(item, newTab)}
     >
-      <CommandPalette.Input placeholder="Jump to a graph, an entity or a page…" />
+      <CommandPalette.Input placeholder={graph ? "Jump to a graph or a page, or paste an entity id…" : "Jump to a graph or a page…"} />
       <CommandPalette.List>
         <CommandPalette.Results>
           {(group: PaletteGroup) => (

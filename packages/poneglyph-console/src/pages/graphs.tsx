@@ -1,68 +1,91 @@
-import { Badge, Button, CodeBlock, Dialog, DropdownMenu, LayerCard, LinkButton, Table } from "@cloudflare/kumo";
-import { ArrowRightIcon, CopyIcon, DotsThreeIcon, TerminalWindowIcon } from "@phosphor-icons/react";
+import { Badge, Button, Dialog, DropdownMenu, Empty, LayerCard, LinkButton, Table } from "@cloudflare/kumo";
+import { ArrowRightIcon, CopyIcon, DotsThreeIcon, GraphIcon, TerminalWindowIcon } from "@phosphor-icons/react";
 import { useState } from "react";
-import { graphs, instance, releases, type GraphRow } from "../data.ts";
-import { ago, compact, duration } from "../format.ts";
+import { useGraphs, useInstance, type GraphSummary } from "../api.ts";
+import { compact, duration, since, whole } from "../format.ts";
 import { AsideSection, Changelog, Figure, Figures, Page, PageHeader, SearchRow, TableCard, WithAside } from "../layout.tsx";
 import { graphPath, navigate } from "../router.ts";
-import { DOCS, NameLink, SortHead, sortBy, type Sort } from "../ui.tsx";
+import { Code, DOCS, LoadingRows, NameLink, Problem, SortHead, sortBy, type Sort } from "../ui.tsx";
 
-type Key = "id" | "facts" | "entities" | "lag" | "write";
-const keyOf = (g: GraphRow, k: Key): string | number =>
-  k === "id" ? g.id : k === "facts" ? g.facts : k === "entities" ? g.entities : k === "lag" ? g.lagMs : g.lastWriteMs;
+type Key = "id" | "facts" | "segments" | "lag" | "updated";
+const keyOf = (g: GraphSummary, k: Key): string | number =>
+  k === "id" ? g.id : k === "facts" ? g.facts : k === "segments" ? g.segments : k === "lag" ? g.lagMs ?? -1 : g.updatedAt;
+
+const RELEASES = [
+  { title: "Poneglyph 0.2: graphs grow on their own, and a console and an MCP endpoint, served by your instance", date: "Dec 1, 2026", href: "https://github.com/leostera/poneglyph/blob/main/docs/rfds/RFD0012-console-and-agents.md", badge: "New" },
+  { title: "Poneglyph 0.1: self-hosted instances. poneglyph create, then bind it from your Workers", date: "Nov 30, 2026", href: "https://github.com/leostera/poneglyph/blob/main/docs/rfds/RFD0009-self-hosted-instances.md" },
+] as const;
 
 export function GraphsPage() {
+  const graphs = useGraphs();
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<Sort<Key>>({ key: "id", dir: 1 });
   const [connecting, setConnecting] = useState(false);
   const needle = search.trim().toLowerCase();
-  const rows = sortBy(graphs.filter((g) => g.id.includes(needle)), sort, keyOf);
+  const rows = sortBy((graphs.data ?? []).filter((g) => g.id.includes(needle)), sort, keyOf);
+  const none = graphs.data !== undefined && graphs.data.length === 0;
 
   return (
-    <WithAside aside={<Aside onConnect={() => setConnecting(true)} />}>
+    <WithAside aside={<Aside graphs={graphs.data} onConnect={() => setConnecting(true)} />}>
       <Page beside>
         <PageHeader
           title="Graphs"
           docs={DOCS}
-          subtitle="Each graph holds the facts your apps state, indexed for Datalog queries. A graph starts with its first write."
+          subtitle="Each graph holds the facts your apps state, indexed for Datalog queries. Graphs grow their partitions and index shards as they are written."
           actions={<LinkButton variant="primary" href="/graphs/new">Create graph</LinkButton>}
         />
-        <SearchRow value={search} onChange={setSearch} placeholder="Search graphs" onRefresh={() => undefined} />
-        <TableCard>
-          <Table className="whitespace-nowrap">
-            <Table.Header>
-              <Table.Row>
-                <SortHead k="id" sort={sort} onSort={setSort}>Name</SortHead>
-                <Table.Head>Layout</Table.Head>
-                <SortHead k="facts" sort={sort} onSort={setSort}>Facts</SortHead>
-                <SortHead k="entities" sort={sort} onSort={setSort}>Entities</SortHead>
-                <SortHead k="lag" sort={sort} onSort={setSort}>Index lag</SortHead>
-                <SortHead k="write" sort={sort} onSort={setSort}>Last write</SortHead>
-                <Table.Head className="w-14"><span className="sr-only">Actions</span></Table.Head>
-              </Table.Row>
-            </Table.Header>
-            <Table.Body>
-              {rows.map((g) => (
-                <Table.Row key={g.id}>
-                  <Table.Cell className="max-w-64"><NameLink href={graphPath(g.id)}>{g.id}</NameLink></Table.Cell>
-                  <Table.Cell className="text-kumo-subtle">{g.partitions} partitions · {g.shards} {g.shards === 1 ? "shard" : "shards"}</Table.Cell>
-                  <Table.Cell title={g.facts.toLocaleString("en")}>{compact(g.facts)}</Table.Cell>
-                  <Table.Cell title={g.entities.toLocaleString("en")}>{compact(g.entities)}</Table.Cell>
-                  <Table.Cell>{g.facts === 0 ? <None /> : <Lag ms={g.lagMs} />}</Table.Cell>
-                  <Table.Cell className="text-kumo-subtle">{g.facts === 0 ? "No writes yet" : ago(g.lastWriteMs)}</Table.Cell>
-                  <Table.Cell className="text-right"><RowMenu graph={g.id} /></Table.Cell>
-                </Table.Row>
-              ))}
-              {rows.length === 0 && (
+        <SearchRow value={search} onChange={setSearch} placeholder="Search graphs" onRefresh={graphs.reload} />
+        {graphs.error && <Problem error={graphs.error} onRetry={graphs.reload} />}
+        {none ? (
+          <LayerCard className="p-6">
+            <Empty
+              icon={<GraphIcon size={48} className="text-kumo-subtle" />}
+              title="No graphs yet"
+              description="Create one here, or let an app make one with its first write."
+              contents={
+                <div className="flex gap-2">
+                  <LinkButton variant="primary" href="/graphs/new">Create graph</LinkButton>
+                  <Button variant="secondary" onClick={() => setConnecting(true)}>Connect an app</Button>
+                </div>
+              }
+            />
+          </LayerCard>
+        ) : (
+          <TableCard>
+            <Table className="whitespace-nowrap">
+              <Table.Header>
                 <Table.Row>
-                  <Table.Cell colSpan={7} className="py-10 text-center text-kumo-subtle">
-                    No graph is named like “{search}”. A graph appears here after an app’s first write to it.
-                  </Table.Cell>
+                  <SortHead k="id" sort={sort} onSort={setSort}>Name</SortHead>
+                  <Table.Head>Layout</Table.Head>
+                  <SortHead k="facts" sort={sort} onSort={setSort}>Facts</SortHead>
+                  <SortHead k="segments" sort={sort} onSort={setSort}>Segments</SortHead>
+                  <SortHead k="lag" sort={sort} onSort={setSort}><span title="How far the index trailed the writes when it last updated">Index lag</span></SortHead>
+                  <SortHead k="updated" sort={sort} onSort={setSort}>Index updated</SortHead>
+                  <Table.Head className="w-14"><span className="sr-only">Actions</span></Table.Head>
                 </Table.Row>
-              )}
-            </Table.Body>
-          </Table>
-        </TableCard>
+              </Table.Header>
+              <Table.Body>
+                {graphs.data === undefined && !graphs.error && <LoadingRows columns={7} />}
+                {rows.map((g) => (
+                  <Table.Row key={g.id}>
+                    <Table.Cell className="max-w-64"><NameLink href={graphPath(g.id)}>{g.id}</NameLink></Table.Cell>
+                    <Table.Cell className="text-kumo-subtle">{g.partitions} {g.partitions === 1 ? "partition" : "partitions"} · {g.shards} {g.shards === 1 ? "shard" : "shards"}</Table.Cell>
+                    <Table.Cell title={whole(g.facts)}>{g.facts === 0 ? <None /> : compact(g.facts)}</Table.Cell>
+                    <Table.Cell>{g.segments === 0 ? <None /> : whole(g.segments)}</Table.Cell>
+                    <Table.Cell>{g.lagMs === null ? <None /> : <Lag ms={g.lagMs} />}</Table.Cell>
+                    <Table.Cell className="text-kumo-subtle">{g.watermark === 0 ? "No writes yet" : since(g.updatedAt)}</Table.Cell>
+                    <Table.Cell className="text-right"><RowMenu graph={g.id} /></Table.Cell>
+                  </Table.Row>
+                ))}
+                {graphs.data !== undefined && graphs.data.length > 0 && rows.length === 0 && (
+                  <Table.Row>
+                    <Table.Cell colSpan={7} className="py-10 text-center text-kumo-subtle">No graph is named like “{search}”.</Table.Cell>
+                  </Table.Row>
+                )}
+              </Table.Body>
+            </Table>
+          </TableCard>
+        )}
       </Page>
       <ConnectDialog open={connecting} onOpenChange={setConnecting} />
     </WithAside>
@@ -75,8 +98,8 @@ export function None() {
 }
 
 export function Lag({ ms }: { ms: number }) {
-  const variant = ms < 2_000 ? "success" : ms < 10_000 ? "warning" : "error";
-  return <Badge variant={variant} appearance="dot">{duration(ms)}</Badge>;
+  const variant = ms < 5_000 ? "success" : ms < 30_000 ? "warning" : "error";
+  return <Badge variant={variant} appearance="dot">{ms === 0 ? "Caught up" : duration(ms)}</Badge>;
 }
 
 function RowMenu({ graph }: { graph: string }) {
@@ -92,19 +115,21 @@ function RowMenu({ graph }: { graph: string }) {
   );
 }
 
-function Aside({ onConnect }: { onConnect: () => void }) {
-  const facts = graphs.reduce((n, g) => n + g.facts, 0);
-  const entities = graphs.reduce((n, g) => n + g.entities, 0);
-  const slowest = Math.max(...graphs.map((g) => g.lagMs));
+function Aside({ graphs, onConnect }: { graphs: readonly GraphSummary[] | undefined; onConnect: () => void }) {
+  const { data: instance } = useInstance();
+  const facts = graphs?.reduce((n, g) => n + g.facts, 0) ?? 0;
+  const lags = graphs?.flatMap((g) => (g.lagMs === null ? [] : [g.lagMs])) ?? [];
   return (
     <>
       <AsideSection>
-        <Figures title="This instance" meta={`${instance.name} · ${instance.locationHint}`}>
-          <Figure label="Graphs">{graphs.length}</Figure>
-          <Figure label="Facts" hint="Every fact stated, including retractions: the log is append-only.">{compact(facts)}</Figure>
-          <Figure label="Entities">{compact(entities)}</Figure>
-          <Figure label="Slowest index" hint="How far the slowest graph's index is behind its newest write. Reads with a read token see your own writes at once regardless.">{duration(slowest)}</Figure>
-          <Figure label="Index bucket"><span className="font-mono text-sm font-normal">{instance.bucket}</span></Figure>
+        <Figures title="This instance" meta={instance?.locationHint ? `${instance.name} · ${instance.locationHint}` : instance?.name}>
+          <Figure label="Graphs">{graphs === undefined ? "…" : graphs.length}</Figure>
+          <Figure label="Indexed facts" hint="Facts in the graphs' index segments, retractions included, until compaction merges them.">{graphs === undefined ? "…" : compact(facts)}</Figure>
+          <Figure label="Slowest index" hint="How far the slowest graph's index trails its newest writes. Apps read their own writes at once regardless, through read tokens.">{lags.length === 0 ? "—" : duration(Math.max(...lags))}</Figure>
+          <Figure label="Index bucket"><span className="font-mono text-sm font-normal">{instance?.bucket ?? "…"}</span></Figure>
+          <Figure label="Console acts as" hint="The client id this console's requests use: the instance's grants decide what it sees.">
+            <span className="font-mono text-sm font-normal">{instance?.clientId ?? "…"}</span>
+          </Figure>
         </Figures>
       </AsideSection>
       <AsideSection>
@@ -115,36 +140,39 @@ function Aside({ onConnect }: { onConnect: () => void }) {
           </LayerCard.Secondary>
           <LayerCard.Primary className="flex flex-col gap-2.5 text-sm">
             <p className="text-kumo-subtle">Bind this instance from any Worker in the account, then grant it a graph.</p>
-            <code className="block overflow-x-auto rounded-md bg-kumo-recessed px-2.5 py-2 font-mono text-xs whitespace-pre text-kumo-default">{`PONEGLYPH: bindings.worker({\n  worker: "${instance.name}",\n  props: { clientId: "my-app" },\n})`}</code>
+            <Code lang="typescript" code={`PONEGLYPH: bindings.worker({\n  worker: "${instance?.name ?? "my-db"}",\n  props: { clientId: "my-app" },\n})`} />
           </LayerCard.Primary>
         </LayerCard>
       </AsideSection>
-      <Changelog entries={releases} />
+      <Changelog entries={RELEASES} />
     </>
   );
 }
 
 export function ConnectDialog({ open, onOpenChange, graph = "tasks" }: { open: boolean; onOpenChange: (open: boolean) => void; graph?: string }) {
+  const { data: instance } = useInstance();
+  const name = instance?.name ?? "my-db";
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog className="w-[560px] max-w-[calc(100vw-2rem)] p-6">
+      <Dialog className="w-[600px] max-w-[calc(100vw-2rem)] p-6">
         <Dialog.Title className="text-lg font-semibold">Connect an app</Dialog.Title>
         <Dialog.Description className="mt-1 text-kumo-subtle">
-          Apps reach this instance through a service binding; it has no public API. Two steps, then a deploy of each.
+          Apps reach this instance through a service binding, in the same account. Two steps, then a deploy of each.
         </Dialog.Description>
         <ol className="mt-5 flex flex-col gap-5">
           <li>
             <p className="mb-2 font-medium">1. In the app’s <span className="font-mono text-sm">cloudflare.config.ts</span>, bind it:</p>
-            <CodeBlock lang="ts" code={`env: {\n  PONEGLYPH: bindings.worker({ worker: "${instance.name}", props: { clientId: "my-app" } }),\n}`} />
+            <Code lang="typescript" code={`env: {\n  PONEGLYPH: bindings.worker({ worker: "${name}", props: { clientId: "my-app" } }),\n}`} />
           </li>
           <li>
             <p className="mb-2 font-medium">2. In this instance’s <span className="font-mono text-sm">cloudflare.config.ts</span>, grant it the graph:</p>
-            <CodeBlock lang="ts" code={`grants: {\n  "my-app": { ${JSON.stringify(graph)}: ["read", "write"] },\n}`} />
+            <Code lang="typescript" code={`grants: {\n  "my-app": { ${JSON.stringify(graph)}: ["read", "write"] },\n}`} />
+          </li>
+          <li>
+            <p className="mb-2 font-medium">3. Open the graph, and state facts:</p>
+            <Code lang="typescript" code={`using graph = await env.PONEGLYPH.getGraph({ graphId: ${JSON.stringify(graph)} });\nconst receipt = await graph.transact([\n  { source: "app:my-app", entity: "tasks:task:1", field: "tasks:title", value: { type: "text", value: "Write the first fact" } },\n]);`} />
           </li>
         </ol>
-        <p className="mt-5 text-sm text-kumo-subtle">
-          Then <span className="font-mono">using graph = await env.PONEGLYPH.getGraph({"{"} graphId: {JSON.stringify(graph)} {"}"})</span>. A graph starts with its first write.
-        </p>
         <div className="mt-6 flex justify-end">
           <Dialog.Close render={<Button variant="secondary">Done</Button>} />
         </div>

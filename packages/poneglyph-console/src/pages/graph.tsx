@@ -1,131 +1,160 @@
-import { Badge, Breadcrumbs, Button, CodeBlock, Empty, InputArea, LayerCard, Link, Meter, Select, Table, Tabs } from "@cloudflare/kumo";
+import { Badge, Breadcrumbs, Button, Empty, InputArea, LayerCard, Link, LinkButton, Select, SkeletonLine, Table } from "@cloudflare/kumo";
 import { GraphIcon, PlayIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { entities, fields, graph as findGraph, hasEntities, kinds, sampleAnswer, sampleQuery, shardsOf, type GraphRow } from "../data.ts";
-import { ago, compact, duration, whole } from "../format.ts";
+import { api, graphUrl, usePost, useResource, type GraphDetail, type QueryAnswer, type Schema } from "../api.ts";
+import { compact, duration, since, whole } from "../format.ts";
 import { AsideSection, CopyButton, Crumbs, Divider, Figure, Figures, Page, PageHeader, SearchRow, TabBar, TableCard, WithAside } from "../layout.tsx";
 import { graphPath, navigate } from "../router.ts";
-import { Datalog, EntityLink, NameLink, SortHead, TAG_BADGE, sortBy, type Sort } from "../ui.tsx";
-import { ConnectDialog, Lag } from "./graphs.tsx";
+import { Code, Datalog, EntityLink, LoadingRows, NameLink, Problem, RFD, TAG_BADGE, Value, predicate, variablesOf } from "../ui.tsx";
+import { ConnectDialog, Lag, None } from "./graphs.tsx";
 
 export type GraphTab = "overview" | "schema" | "entities" | "query" | "settings";
 
+/** Measured in RFD0008: a partition takes about 500 writes a second with p99 under 100 ms. */
+const WRITES_PER_PARTITION = 500;
+
+export const useGraph = (graphId: string) => useResource<GraphDetail>(graphUrl(graphId), 5_000);
+export const useSchema = (graphId: string) => useResource<Schema>(graphUrl(graphId, "schema"), 30_000);
+
 export function GraphPage({ graphId, tab, url }: { graphId: string; tab: GraphTab; url: URL }) {
-  const g = findGraph(graphId);
-  if (!g) {
+  const graph = useGraph(graphId);
+  if (graph.error && graph.data === undefined) {
     return (
       <Page>
-        <PageHeader
-          title={`No graph named ${graphId}`}
-          subtitle={<>A graph starts with its first write, and none has gone to {graphId} yet. <Link href="/graphs">See the graphs that exist</Link>.</>}
-        />
-        <Divider />
+        <PageHeader title={graphId} subtitle="This graph could not be read." />
+        <Problem error={graph.error} onRetry={graph.reload} />
       </Page>
     );
   }
+  if (graph.data && graph.data.layout === null && graph.data.watermark === 0) return <NoSuchGraph graphId={graphId} />;
   return (
     <>
-      <GraphCrumbs g={g} />
-      <GraphTabs g={g} tab={tab} />
-      {tab === "overview" && <Overview g={g} />}
-      {tab === "schema" && <Schema g={g} />}
-      {tab === "entities" && <Entities g={g} url={url} />}
-      {tab === "query" && <Query g={g} url={url} />}
-      {tab === "settings" && <Settings g={g} />}
+      <GraphCrumbs graphId={graphId} />
+      <GraphTabs graphId={graphId} tab={tab} />
+      {tab === "overview" && <Overview graphId={graphId} graph={graph.data} />}
+      {tab === "schema" && <SchemaTab graphId={graphId} />}
+      {tab === "entities" && <Entities graphId={graphId} url={url} />}
+      {tab === "query" && <Query graphId={graphId} url={url} />}
+      {tab === "settings" && <Settings graph={graph.data} graphId={graphId} />}
     </>
   );
 }
 
-function GraphCrumbs({ g }: { g: GraphRow }) {
+function NoSuchGraph({ graphId }: { graphId: string }) {
+  return (
+    <Page>
+      <PageHeader
+        title={`No graph named ${graphId}`}
+        subtitle={<>Nothing has been written to {graphId}, and it was not created. <Link href="/graphs">See the graphs that exist</Link>.</>}
+        actions={<LinkButton variant="primary" href={`/graphs/new?name=${encodeURIComponent(graphId)}`}>Create {graphId}</LinkButton>}
+      />
+      <Divider />
+    </Page>
+  );
+}
+
+function GraphCrumbs({ graphId }: { graphId: string }) {
   return (
     <Crumbs>
       <Breadcrumbs>
         <Breadcrumbs.Link href="/graphs" icon={<GraphIcon size={16} />}>Graphs</Breadcrumbs.Link>
         <Breadcrumbs.Separator />
-        <Breadcrumbs.Current>{g.id}</Breadcrumbs.Current>
+        <Breadcrumbs.Current>{graphId}</Breadcrumbs.Current>
       </Breadcrumbs>
-      <CopyButton text={g.id} label="Copy graph id" />
+      <CopyButton text={graphId} label="Copy graph id" />
     </Crumbs>
   );
 }
 
 /** A graph's tabs, shared by its pages and its entities' pages. */
-export function GraphTabs({ g, tab }: { g: GraphRow; tab: GraphTab }) {
+export function GraphTabs({ graphId, tab }: { graphId: string; tab: GraphTab }) {
   const [connecting, setConnecting] = useState(false);
   return (
     <>
       <TabBar
         value={tab}
         tabs={[
-          { value: "overview", label: "Overview", href: graphPath(g.id) },
-          { value: "schema", label: "Schema", href: graphPath(g.id, "schema") },
-          { value: "entities", label: "Entities", href: graphPath(g.id, "entities") },
-          { value: "query", label: "Query", href: graphPath(g.id, "query") },
-          { value: "settings", label: "Settings", href: graphPath(g.id, "settings") },
+          { value: "overview", label: "Overview", href: graphPath(graphId) },
+          { value: "schema", label: "Schema", href: graphPath(graphId, "schema") },
+          { value: "entities", label: "Entities", href: graphPath(graphId, "entities") },
+          { value: "query", label: "Query", href: graphPath(graphId, "query") },
+          { value: "settings", label: "Settings", href: graphPath(graphId, "settings") },
         ]}
         action={<Button variant="primary" className="h-8" onClick={() => setConnecting(true)}>Connect an app</Button>}
       />
-      <ConnectDialog open={connecting} onOpenChange={setConnecting} graph={g.id} />
+      <ConnectDialog open={connecting} onOpenChange={setConnecting} graph={graphId} />
     </>
   );
 }
 
-function Overview({ g }: { g: GraphRow }) {
-  if (g.facts === 0) return <FirstWrite g={g} />;
-  const shards = shardsOf(g);
-  const top = [...fields].sort((a, b) => b.facts - a.facts).slice(0, 6);
+function Overview({ graphId, graph }: { graphId: string; graph: GraphDetail | undefined }) {
+  const schema = useSchema(graphId);
+  if (graph && graph.watermark === 0 && graph.facts === 0) return <FirstWrite graph={graph} />;
   return (
-    <WithAside aside={<GraphAside g={g} />}>
+    <WithAside aside={<GraphAside graph={graph} />}>
       <Page beside>
         <LayerCard className="p-0">
           <div className="grid grid-cols-2 divide-kumo-line md:grid-cols-4 md:divide-x">
-            <Stat label="Facts" value={whole(g.facts)} />
-            <Stat label="Entities" value={whole(g.entities)} />
-            <Stat label="Fields" value={whole(g.fields)} />
-            <Stat label="Index lag" value={duration(g.lagMs)} note={`last write ${ago(g.lastWriteMs)}`} />
+            <Stat label="Indexed facts" value={graph ? whole(graph.facts) : undefined} note="retractions included, until compaction" />
+            <Stat label="Fields" value={schema.data ? whole(schema.data.fields.length) : undefined} note="that hold active facts" />
+            <Stat label="Partitions" value={graph ? whole(graph.partitions) : undefined} note={graph ? `${graph.shards} index ${graph.shards === 1 ? "shard" : "shards"}` : undefined} />
+            <Stat label="Index lag" value={graph ? (graph.lagMs === null ? "—" : graph.lagMs === 0 ? "Caught up" : duration(graph.lagMs)) : undefined} note={graph && graph.updatedAt > 0 ? `index updated ${since(graph.updatedAt)}` : undefined} />
           </div>
         </LayerCard>
 
-        {hasEntities(g.id) && (
-          <section className="flex flex-col gap-3">
-            <SectionTitle title="Largest fields" action={<Link href={graphPath(g.id, "schema")}>All {fields.length} fields</Link>} />
-            <TableCard>
-              <Table className="whitespace-nowrap">
-                <Table.Body>
-                  {top.map((f) => (
-                    <Table.Row key={f.field}>
-                      <Table.Cell className="w-[45%]"><NameLink href={graphPath(g.id, "entities") + `?field=${encodeURIComponent(f.field)}`}><span className="font-mono text-sm">{f.field}</span></NameLink></Table.Cell>
-                      <Table.Cell className="w-[35%]"><Meter label="" value={(f.facts / g.facts) * 100} showValue={false} /></Table.Cell>
-                      <Table.Cell className="text-right">{compact(f.facts)}</Table.Cell>
-                    </Table.Row>
-                  ))}
-                </Table.Body>
-              </Table>
-            </TableCard>
-          </section>
-        )}
-
         <section className="flex flex-col gap-3">
-          <SectionTitle title="Index shards" note="Each shard indexes some of the graph's entities; the graph's watermark is the lowest shard's." />
+          <SectionTitle title="Index shards" note="Each shard indexes some of the graph's fields. The graph's watermark is the lowest shard's; a shard that falls behind splits in two." />
           <TableCard>
             <Table className="whitespace-nowrap">
               <Table.Header>
                 <Table.Row>
                   <Table.Head>Shard</Table.Head>
+                  <Table.Head>Buckets</Table.Head>
                   <Table.Head>Behind</Table.Head>
                   <Table.Head>Facts</Table.Head>
                   <Table.Head>Segments</Table.Head>
-                  <Table.Head>Last flush</Table.Head>
+                  <Table.Head>Errors</Table.Head>
                 </Table.Row>
               </Table.Header>
               <Table.Body>
-                {shards.map((s) => (
-                  <Table.Row key={s.shard}>
-                    <Table.Cell className="font-mono text-sm">{s.shard}</Table.Cell>
-                    <Table.Cell>{duration(s.behindMs)}</Table.Cell>
-                    <Table.Cell>{compact(s.facts)}</Table.Cell>
-                    <Table.Cell>{s.segments}</Table.Cell>
-                    <Table.Cell className="text-kumo-subtle">{ago(s.lastFlushMs)}</Table.Cell>
+                {graph === undefined && <LoadingRows columns={6} rows={2} />}
+                {graph?.shardStatus.map((s) => (
+                  <Table.Row key={`${s.depth}:${s.shard}`}>
+                    <Table.Cell className="font-mono text-sm">{s.shard < 0 ? "not started" : s.shard}</Table.Cell>
+                    <Table.Cell className="text-kumo-subtle">{64 / 2 ** s.depth} of 64</Table.Cell>
+                    <Table.Cell>{s.lagMs === null ? <None /> : <Lag ms={s.lagMs} />}</Table.Cell>
+                    <Table.Cell title={whole(s.facts)}>{compact(s.facts)}</Table.Cell>
+                    <Table.Cell>{whole(s.segments)}</Table.Cell>
+                    <Table.Cell>{s.errors === 0 ? <None /> : <Badge variant="error">{s.errors}</Badge>}</Table.Cell>
+                  </Table.Row>
+                ))}
+              </Table.Body>
+            </Table>
+          </TableCard>
+        </section>
+
+        <section className="flex flex-col gap-3">
+          <SectionTitle title="Partitions" note="Writes spread across the partitions' logs; the index shards read them. A graph adds partitions when its writes need more." />
+          <TableCard>
+            <Table className="whitespace-nowrap">
+              <Table.Header>
+                <Table.Row>
+                  <Table.Head>Partition</Table.Head>
+                  <Table.Head>Writes, last 5 s</Table.Head>
+                  <Table.Head>Rows in its log</Table.Head>
+                  <Table.Head>Layout it knows</Table.Head>
+                  <Table.Head>Restarts</Table.Head>
+                </Table.Row>
+              </Table.Header>
+              <Table.Body>
+                {graph === undefined && <LoadingRows columns={5} rows={4} />}
+                {graph?.partitionStatus.map((p) => (
+                  <Table.Row key={p.partition}>
+                    <Table.Cell className="font-mono text-sm">{p.partition}</Table.Cell>
+                    <Table.Cell>{p.calls === 0 ? <None /> : whole(p.calls)}</Table.Cell>
+                    <Table.Cell title={whole(p.rows)}>{compact(p.rows)}</Table.Cell>
+                    <Table.Cell className="text-kumo-subtle">version {p.layoutVersion}</Table.Cell>
+                    <Table.Cell>{p.restarts === 0 ? <None /> : whole(p.restarts)}</Table.Cell>
                   </Table.Row>
                 ))}
               </Table.Body>
@@ -138,9 +167,9 @@ function Overview({ g }: { g: GraphRow }) {
 }
 
 /** A graph with no facts yet: how to give it its first. */
-function FirstWrite({ g }: { g: GraphRow }) {
+function FirstWrite({ graph }: { graph: GraphDetail }) {
   return (
-    <WithAside aside={<GraphAside g={g} />}>
+    <WithAside aside={<GraphAside graph={graph} />}>
       <Page beside>
         <LayerCard className="p-6">
           <Empty
@@ -151,11 +180,11 @@ function FirstWrite({ g }: { g: GraphRow }) {
               <ol className="flex w-full max-w-[640px] flex-col gap-5 text-left">
                 <li>
                   <p className="mb-2 font-medium">1. Grant an app the graph, in this instance’s <span className="font-mono text-sm">cloudflare.config.ts</span>, and deploy:</p>
-                  <CodeBlock lang="ts" code={`grants: {\n  "my-app": { ${JSON.stringify(g.id)}: ["read", "write"] },\n}`} />
+                  <Code lang="typescript" code={`grants: {\n  "my-app": { ${JSON.stringify(graph.id)}: ["read", "write"] },\n}`} />
                 </li>
                 <li>
                   <p className="mb-2 font-medium">2. State its first facts, from the app:</p>
-                  <CodeBlock lang="ts" code={`using graph = await env.PONEGLYPH.getGraph({ graphId: ${JSON.stringify(g.id)} });\nawait graph.transact([\n  {\n    source: "app:my-app",\n    entity: "tasks:task:1",\n    field: "tasks:title",\n    value: { type: "text", value: "Write the first fact" },\n  },\n]);`} />
+                  <Code lang="typescript" code={`using graph = await env.PONEGLYPH.getGraph({ graphId: ${JSON.stringify(graph.id)} });\nawait graph.transact([\n  {\n    source: "app:my-app",\n    entity: "tasks:task:1",\n    field: "tasks:title",\n    value: { type: "text", value: "Write the first fact" },\n  },\n]);`} />
                 </li>
               </ol>
             }
@@ -166,66 +195,77 @@ function FirstWrite({ g }: { g: GraphRow }) {
   );
 }
 
-function GraphAside({ g }: { g: GraphRow }) {
+function GraphAside({ graph }: { graph: GraphDetail | undefined }) {
+  const eras = graph?.layout?.eras ?? [];
   return (
     <>
       <AsideSection>
-        <Figures title="Layout" meta="fixed at the first write">
-          <Figure label="Partitions" hint="Writes spread across this many logs.">{g.partitions}</Figure>
-          <Figure label="Index shards">{g.shards}</Figure>
-          <Figure label="Segments">{g.segments}</Figure>
-          <Figure label="Write capacity" hint="About 500 calls a second per partition at p99 under 100 ms, measured in RFD0008.">~{compact(g.partitions * 500)} calls/s</Figure>
+        <Figures title="Layout" meta={graph?.layout ? `version ${graph.layout.version}` : undefined}>
+          <Figure label="Partitions" hint="Writes spread across this many logs. The graph adds more when its writes need them, and never removes any.">{graph?.partitions ?? "…"}</Figure>
+          <Figure label="Index shards" hint="A shard that falls behind the writes splits in two.">{graph?.shards ?? "…"}</Figure>
+          <Figure label="Segments">{graph ? whole(graph.segments) : "…"}</Figure>
+          <Figure label="Writes now" hint="Calls a second over the last few seconds, as the partitions report them.">
+            {graph?.growth.callsPerSecond == null ? "—" : `${whole(Math.round(graph.growth.callsPerSecond))}/s`}
+          </Figure>
+          <Figure label="Capacity now" hint={`About ${WRITES_PER_PARTITION} calls a second per partition with p99 under 100 ms, as measured in RFD0008. It grows with the partitions.`}>
+            {graph ? `~${compact(graph.partitions * WRITES_PER_PARTITION)} calls/s` : "…"}
+          </Figure>
         </Figures>
+        <p className="text-sm text-kumo-subtle">
+          Graphs grow on their own: partitions double when writes stay high or partitions report overload, up to 512. <Link href={RFD("RFD0011-growing-graphs")}>How graphs grow</Link>
+        </p>
       </AsideSection>
-      {hasEntities(g.id) && (
+      {eras.length > 0 && (
         <AsideSection>
-          <Figures title="Kinds" meta={<span className="font-mono text-sm">onepiece:kind</span>}>
-            {kinds.map((k) => (
-              <Figure key={k.id} label={<Link href={graphPath(g.id, "entities") + `?kind=${k.kind}`}>{k.kind}</Link>}>{whole(k.entities)}</Figure>
+          <h2 className="text-lg font-medium text-kumo-default">Growth</h2>
+          <ul className="relative ml-2 flex flex-col border-l border-dashed border-kumo-line">
+            {[...eras].reverse().map((era) => (
+              <li key={era.version} className="relative flex flex-col gap-0.5 pb-3 pl-5 last:pb-0">
+                <span aria-hidden className="absolute top-1.5 -left-1 size-2 rounded-full bg-kumo-interact" />
+                <span className="text-kumo-default">{era.from === 0 ? `Started with ${era.count} ${era.count === 1 ? "partition" : "partitions"}` : `Added partitions ${era.from}–${era.from + era.count - 1}`}</span>
+                <span className="text-kumo-placeholder">{era.at > 0 ? since(era.at) : "with 0.1"} · layout version {era.version}</span>
+              </li>
             ))}
-          </Figures>
+          </ul>
         </AsideSection>
       )}
     </>
   );
 }
 
-type FieldKey = "field" | "facts" | "entities";
-
-function Schema({ g }: { g: GraphRow }) {
+function SchemaTab({ graphId }: { graphId: string }) {
+  const schema = useSchema(graphId);
   const [search, setSearch] = useState("");
-  const [sort, setSort] = useState<Sort<FieldKey>>({ key: "facts", dir: -1 });
-  if (!hasEntities(g.id)) return <NoSample />;
-  const rows = sortBy(fields.filter((f) => f.field.includes(search.trim())), sort, (f, k) => (k === "field" ? f.field : k === "facts" ? f.facts : f.entities));
+  const rows = (schema.data?.fields ?? []).filter((f) => f.field.includes(search.trim()));
   return (
     <Page>
       <p className="-mb-2 max-w-[80ch] text-kumo-subtle">
-        The fields facts use, and the types of their values. Poneglyph has no schema to declare: this is what your apps have written.
+        The fields the graph's active facts use, and the types of their values. Poneglyph has no schema to declare: this is what your apps have written.
       </p>
-      <SearchRow value={search} onChange={setSearch} placeholder="Search fields" />
-      <TableCard>
+      <SearchRow value={search} onChange={setSearch} placeholder="Search fields" onRefresh={schema.reload} />
+      {schema.error && <Problem error={schema.error} onRetry={schema.reload} />}
+      <TableCard footer={schema.data && <div className="border-t border-kumo-line px-4 py-2.5 text-sm text-kumo-subtle">{whole(rows.length)} of {whole(schema.data.fields.length)} fields</div>}>
         <Table className="whitespace-nowrap">
           <Table.Header>
             <Table.Row>
-              <SortHead k="field" sort={sort} onSort={setSort}>Field</SortHead>
+              <Table.Head>Field</Table.Head>
               <Table.Head>Values</Table.Head>
-              <SortHead k="facts" sort={sort} onSort={setSort}>Facts</SortHead>
-              <SortHead k="entities" sort={sort} onSort={setSort}>Entities</SortHead>
-              <Table.Head>Per entity</Table.Head>
+              <Table.Head className="w-40"><span className="sr-only">Actions</span></Table.Head>
             </Table.Row>
           </Table.Header>
           <Table.Body>
+            {schema.data === undefined && !schema.error && <LoadingRows columns={3} rows={6} />}
             {rows.map((f) => (
               <Table.Row key={f.field}>
-                <Table.Cell><NameLink href={graphPath(g.id, "entities") + `?field=${encodeURIComponent(f.field)}`}><span className="font-mono text-sm">{f.field}</span></NameLink></Table.Cell>
+                <Table.Cell><NameLink href={graphPath(graphId, "entities") + `?field=${encodeURIComponent(f.field)}`}><span className="font-mono text-sm">{f.field}</span></NameLink></Table.Cell>
                 <Table.Cell>
                   <span className="inline-flex gap-1">
-                    {f.tags.map((t) => <Badge key={t.tag} variant={TAG_BADGE[t.tag as keyof typeof TAG_BADGE] ?? "neutral"}>{t.tag}</Badge>)}
+                    {f.valueTags.map((t) => <Badge key={t} variant={TAG_BADGE[t as keyof typeof TAG_BADGE] ?? "neutral"}>{t}</Badge>)}
                   </span>
                 </Table.Cell>
-                <Table.Cell title={whole(f.facts)}>{compact(f.facts)}</Table.Cell>
-                <Table.Cell title={whole(f.entities)}>{compact(f.entities)}</Table.Cell>
-                <Table.Cell className="text-kumo-subtle">{(f.facts / f.entities).toFixed(f.facts === f.entities ? 0 : 1)}</Table.Cell>
+                <Table.Cell className="text-right">
+                  {predicate(f.field) && <Link href={graphPath(graphId, "query") + `?q=${encodeURIComponent(`${predicate(f.field)}(Entity, Value)`)}`}>Query</Link>}
+                </Table.Cell>
               </Table.Row>
             ))}
           </Table.Body>
@@ -235,76 +275,119 @@ function Schema({ g }: { g: GraphRow }) {
   );
 }
 
-function Entities({ g, url }: { g: GraphRow; url: URL }) {
-  const kind = url.searchParams.get("kind") ?? "all";
-  const field = url.searchParams.get("field");
-  const [search, setSearch] = useState("");
-  if (!hasEntities(g.id)) return <NoSample />;
-  const needle = search.trim().toLowerCase();
-  const rows = entities.filter((e) => (kind === "all" || e.kind === kind) && (!needle || e.name.toLowerCase().includes(needle) || e.id.includes(needle)));
-  const counts = new Map(kinds.map((k) => [k.kind, k.entities]));
+const PAGE = 500;
+
+/** The field an entity is best known by: its name or title, if it has one. */
+export function nameField(fields: readonly string[]): string | undefined {
+  return fields.find((f) => /(^|[:/._-])name$/i.test(f)) ?? fields.find((f) => /(^|[:/._-])title$/i.test(f));
+}
+
+function Entities({ graphId, url }: { graphId: string; url: URL }) {
+  const schema = useSchema(graphId);
+  const fields = (schema.data?.fields ?? []).map((f) => f.field).filter((f) => predicate(f) !== null);
+  const field = url.searchParams.get("field") ?? nameField(fields) ?? fields[0];
+  const contains = url.searchParams.get("contains") ?? "";
+  const [search, setSearch] = useState(contains);
+  useEffect(() => setSearch(contains), [contains]);
+  // The search runs in the query, so it finds entities beyond the first page.
+  useEffect(() => {
+    if (search === contains) return;
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams(url.search);
+      if (search.trim()) params.set("contains", search.trim());
+      else params.delete("contains");
+      navigate(graphPath(graphId, "entities") + (params.size ? `?${params}` : ""), { replace: true });
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [search, contains, graphId, url.search]);
+  const query = field === undefined ? null : `${predicate(field)}(Entity, Value)${contains ? `, contains(Value, ${JSON.stringify(contains)})` : ""}`;
+  const answer = usePost<QueryAnswer>(graphUrl(graphId, "query"), query === null ? null : { query, limit: PAGE });
+  const choose = (value: string): void => navigate(graphPath(graphId, "entities") + `?field=${encodeURIComponent(value)}`);
   return (
     <Page>
       <div className="-mb-2 flex flex-wrap items-center justify-between gap-3">
-        <Tabs
-          variant="segmented"
-          tabs={[{ value: "all", label: `All ${compact(g.entities)}` }, ...kinds.map((k) => ({ value: k.kind, label: `${k.kind} ${compact(k.entities)}` }))]}
-          value={kind}
-          onValueChange={(value) => navigate(graphPath(g.id, "entities") + (value === "all" ? "" : `?kind=${value}`))}
-        />
-        {field && (
-          <span className="flex items-center gap-2 text-sm text-kumo-subtle">
-            With <span className="font-mono text-kumo-default">{field}</span>
-            <Link href={graphPath(g.id, "entities")}>Clear</Link>
-          </span>
+        <p className="max-w-[70ch] text-kumo-subtle">Entities that hold a field, with its value. Search looks for the text in the value, across the whole graph.</p>
+        {fields.length > 0 && field !== undefined && (
+          <Select aria-label="Field" className="min-w-72 font-mono text-sm" value={field} onValueChange={(v) => choose(String(v))} items={Object.fromEntries(fields.map((f) => [f, f]))} />
         )}
       </div>
-      <SearchRow value={search} onChange={setSearch} placeholder="Search by name or id" />
-      <TableCard
-        footer={
-          <div className="border-t border-kumo-line px-4 py-2.5 text-sm text-kumo-subtle">
-            {rows.length} of {whole(kind === "all" ? g.entities : counts.get(kind) ?? 0)}. The draft carries a sample; the console API pages through the index.
-          </div>
-        }
-      >
-        <Table className="whitespace-nowrap">
-          <Table.Header>
-            <Table.Row>
-              <Table.Head>Name</Table.Head>
-              <Table.Head>Kind</Table.Head>
-              <Table.Head>Id</Table.Head>
-              <Table.Head>Facts</Table.Head>
-              <Table.Head>Referenced by</Table.Head>
-            </Table.Row>
-          </Table.Header>
-          <Table.Body>
-            {rows.map((e) => (
-              <Table.Row key={e.id}>
-                <Table.Cell className="max-w-64"><NameLink href={graphPath(g.id, "entities", e.id)} title={e.id}>{e.name}</NameLink></Table.Cell>
-                <Table.Cell><Badge variant="secondary">{e.kind}</Badge></Table.Cell>
-                <Table.Cell className="max-w-[280px]"><span className="block truncate font-mono text-sm text-kumo-subtle" title={e.id}>{e.id}</span></Table.Cell>
-                <Table.Cell>{e.facts}</Table.Cell>
-                <Table.Cell>{e.referencedBy}</Table.Cell>
+      <SearchRow value={search} onChange={setSearch} placeholder={field ? `Search ${field} values` : "Search values"} onRefresh={answer.reload} />
+      {(schema.error ?? answer.error) && <Problem error={(schema.error ?? answer.error)!} onRetry={schema.error ? schema.reload : answer.reload} />}
+      {schema.data && fields.length === 0 ? (
+        <LayerCard className="px-4 py-8 text-center text-kumo-subtle">This graph has no active facts yet.</LayerCard>
+      ) : (
+        <TableCard
+          footer={answer.data && (
+            <div className="border-t border-kumo-line px-4 py-2.5 text-sm text-kumo-subtle">
+              {answer.data.truncated ? `The first ${whole(PAGE)} rows. Search to narrow them.` : `${whole(answer.data.rows.length)} ${answer.data.rows.length === 1 ? "row" : "rows"}`} · {answer.data.metrics.totalMs} ms
+            </div>
+          )}
+        >
+          <Table className="whitespace-nowrap">
+            <Table.Header>
+              <Table.Row>
+                <Table.Head className="w-[45%]">Entity</Table.Head>
+                <Table.Head><span className="font-mono">{field}</span></Table.Head>
               </Table.Row>
-            ))}
-          </Table.Body>
-        </Table>
-      </TableCard>
+            </Table.Header>
+            <Table.Body>
+              {(answer.data === undefined || answer.loading) && !answer.error && answer.data === undefined && <LoadingRows columns={2} rows={8} />}
+              {answer.data?.rows.map((row, i) => (
+                <Table.Row key={i}>
+                  <Table.Cell className="max-w-[420px] truncate"><EntityLink graph={graphId} id={row["Entity"]!.value} /></Table.Cell>
+                  <Table.Cell className="max-w-[520px] truncate"><Value graph={graphId} value={row["Value"]!} /></Table.Cell>
+                </Table.Row>
+              ))}
+              {answer.data?.rows.length === 0 && (
+                <Table.Row>
+                  <Table.Cell colSpan={2} className="py-10 text-center text-kumo-subtle">{contains ? `No ${field} value contains “${contains}”.` : `No entity holds ${field}.`}</Table.Cell>
+                </Table.Row>
+              )}
+            </Table.Body>
+          </Table>
+        </TableCard>
+      )}
     </Page>
   );
 }
 
-function Query({ g, url }: { g: GraphRow; url: URL }) {
-  const [text, setText] = useState(url.searchParams.get("q") ?? sampleQuery);
-  const [consistency, setConsistency] = useState("own-writes");
-  const [ran, setRan] = useState(hasEntities(g.id));
+type Run = Readonly<{ query: string; answer?: QueryAnswer; error?: Error; running: boolean; startedAt: number }>;
+
+function Query({ graphId, url }: { graphId: string; url: URL }) {
+  const schema = useSchema(graphId);
+  const initial = url.searchParams.get("q");
+  const [text, setText] = useState(initial ?? "");
+  const [consistency, setConsistency] = useState<"own-writes" | "snapshot">("own-writes");
+  const [run, setRun] = useState<Run | null>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   useEffect(() => editor.current?.focus(), []);
-  const run = (): void => {
-    setRan(true);
-    history.replaceState(null, "", graphPath(g.id, "query") + `?q=${encodeURIComponent(text)}`);
+  // Without a query in the URL, start from the graph's name field.
+  useEffect(() => {
+    if (initial !== null || text !== "" || !schema.data) return;
+    const field = nameField(schema.data.fields.map((f) => f.field)) ?? schema.data.fields[0]?.field;
+    const p = field === undefined ? null : predicate(field);
+    if (p) setText(`${p}(Entity, Value)`);
+  }, [schema.data, initial, text]);
+  const execute = (): void => {
+    const query = text.trim();
+    if (!query) return;
+    history.replaceState(null, "", graphPath(graphId, "query") + `?q=${encodeURIComponent(query)}`);
+    const startedAt = Date.now();
+    setRun({ query, running: true, startedAt });
+    api<QueryAnswer>(graphUrl(graphId, "query"), { method: "POST", body: JSON.stringify({ query, consistency, limit: 1_000 }) }).then(
+      (answer) => setRun({ query, answer, running: false, startedAt }),
+      (error: Error) => setRun({ query, error, running: false, startedAt }),
+    );
   };
-  const answer = hasEntities(g.id) && text.trim() === sampleQuery.trim() ? sampleAnswer : undefined;
+  // Run a query that arrives in the URL, once.
+  const ranInitial = useRef(false);
+  useEffect(() => {
+    if (initial !== null && !ranInitial.current) {
+      ranInitial.current = true;
+      execute();
+    }
+  });
+  const columns = run?.answer ? variablesOf(run.query).filter((v) => run.answer!.rows.some((r) => v in r)) : [];
   return (
     <Page>
       <LayerCard className="p-0">
@@ -316,74 +399,80 @@ function Query({ g, url }: { g: GraphRow; url: URL }) {
             aria-label="Datalog query"
             value={text}
             spellCheck={false}
+            placeholder="'app:title'(Task, Title)"
             onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); run(); } }}
+            onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); execute(); } }}
             className="col-start-1 row-start-1 min-h-[120px] resize-y border-0 bg-transparent px-4 py-3 font-mono text-sm text-transparent caret-kumo-default shadow-none ring-0 focus:ring-0"
           />
         </div>
-        <div className="flex items-center justify-between gap-3 border-t border-kumo-line px-3 py-2">
-          <span className="text-sm text-kumo-subtle">Fields are predicates; capitalised words are variables.</span>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-kumo-line px-3 py-2">
+          <span className="text-sm text-kumo-subtle">Fields are predicates, in single quotes; capitalised words are variables; strings are in double quotes.</span>
           <div className="flex items-center gap-2">
-            <Select aria-label="Consistency" value={consistency} onValueChange={(v) => setConsistency(String(v))} items={{ "own-writes": "Own writes", snapshot: "Snapshot" }} />
-            <Button variant="primary" icon={PlayIcon} onClick={run} title="Run (⌘↵)">Run <span className="text-xs opacity-75">⌘↵</span></Button>
+            <Select aria-label="Consistency" value={consistency} onValueChange={(v) => setConsistency(v as "own-writes" | "snapshot")} items={{ "own-writes": "Own writes", snapshot: "Snapshot" }} />
+            <Button variant="primary" icon={PlayIcon} onClick={execute} loading={run?.running ?? false} title="Run (⌘↵)">Run <span className="text-xs opacity-75">⌘↵</span></Button>
           </div>
         </div>
       </LayerCard>
 
-      {ran && answer && (
+      {run?.error && <Problem title="The query failed" error={run.error} />}
+      {run?.answer && (
         <LayerCard className="overflow-clip p-0">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-kumo-line px-4 py-2.5 text-sm">
-            <span className="font-medium">{answer.rows.length} rows</span>
-            <span className="text-kumo-subtle">{answer.metrics.totalMs} ms · manifest {answer.metrics.manifestMs} ms · tail {answer.metrics.tailMs} ms · evaluation {answer.metrics.evaluationMs} ms</span>
-            <span className="ml-auto font-mono text-xs text-kumo-subtle">watermark {answer.watermark}</span>
+            <span className="font-medium">{run.answer.truncated ? `The first ${whole(run.answer.rows.length)} rows` : `${whole(run.answer.rows.length)} ${run.answer.rows.length === 1 ? "row" : "rows"}`}</span>
+            <span className="text-kumo-subtle">
+              {run.answer.metrics.totalMs} ms · manifest {run.answer.metrics.manifestMs} ms · tail {run.answer.metrics.tailMs} ms · evaluation {run.answer.metrics.evaluationMs} ms · {run.answer.metrics.segmentsTouched} segments
+            </span>
+            <span className="ml-auto font-mono text-xs text-kumo-subtle" title="Every write in an epoch at or below this one is in the answer.">watermark {run.answer.watermark}</span>
           </div>
-          <Table>
-            <Table.Header>
-              <Table.Row>{answer.columns.map((c) => <Table.Head key={c}><span className="dl-variable font-mono">{c}</span></Table.Head>)}</Table.Row>
-            </Table.Header>
-            <Table.Body>
-              {answer.rows.map((row) => (
-                <Table.Row key={row[1]}>
-                  <Table.Cell><EntityLink graph={g.id} id={row[0]!} /></Table.Cell>
-                  <Table.Cell><EntityLink graph={g.id} id={row[1]!} /></Table.Cell>
-                  <Table.Cell>{row[2]}</Table.Cell>
-                </Table.Row>
-              ))}
-            </Table.Body>
-          </Table>
-        </LayerCard>
-      )}
-      {ran && !answer && (
-        <LayerCard className="px-4 py-8 text-center text-kumo-subtle">
-          The draft answers one query, the one it opens with. The console API runs any query against the instance, with your read token.
+          {run.answer.rows.length === 0 ? (
+            <div className="px-4 py-8 text-center text-kumo-subtle">No facts match.</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                <Table.Header>
+                  <Table.Row>{columns.map((c) => <Table.Head key={c}><span className="dl-variable font-mono">{c}</span></Table.Head>)}</Table.Row>
+                </Table.Header>
+                <Table.Body>
+                  {run.answer.rows.map((row, i) => (
+                    <Table.Row key={i}>
+                      {columns.map((c) => <Table.Cell key={c} className="max-w-[480px] truncate">{row[c] ? <Value graph={graphId} value={row[c]} /> : <None />}</Table.Cell>)}
+                    </Table.Row>
+                  ))}
+                </Table.Body>
+              </Table>
+            </div>
+          )}
         </LayerCard>
       )}
     </Page>
   );
 }
 
-function Settings({ g }: { g: GraphRow }) {
+function Settings({ graph, graphId }: { graph: GraphDetail | undefined; graphId: string }) {
+  const first = graph?.layout?.eras[0];
   return (
     <Page>
       <LayerCard className="max-w-[760px] px-5 py-3">
-        <Figures title="Layout" meta="fixed at the first write">
-          <Figure label="Graph id"><span className="font-mono text-sm font-normal">{g.id}</span></Figure>
-          <Figure label="Partitions">{g.partitions}</Figure>
-          <Figure label="Index shards">{g.shards}</Figure>
+        <Figures title="Layout" meta="grows by itself">
+          <Figure label="Graph id"><span className="font-mono text-sm font-normal">{graphId}</span></Figure>
+          <Figure label="Partitions">{graph?.partitions ?? "…"}</Figure>
+          <Figure label="Index shards">{graph?.shards ?? "…"}</Figure>
+          <Figure label="Layout version">{graph?.layout?.version ?? "…"}</Figure>
+          <Figure label="Made">{first === undefined ? "…" : first.at > 0 ? since(first.at) : "by Poneglyph 0.1"}</Figure>
         </Figures>
       </LayerCard>
       <p className="max-w-[760px] text-kumo-subtle">
-        A graph keeps the layout of its first write. Growing it is planned (RFD0008, resizing); until then, a graph that needs more write capacity starts under a new id with <span className="font-mono">-p64</span>.
+        There is nothing to size. A graph adds partitions when its writes stay high or its partitions report overload, and an index shard splits when it falls behind. Partitions are never removed. <Link href={RFD("RFD0011-growing-graphs")}>RFD0011</Link> has the details.
       </p>
     </Page>
   );
 }
 
-function Stat({ label, value, note }: { label: string; value: ReactNode; note?: string }) {
+function Stat({ label, value, note }: { label: string; value: ReactNode | undefined; note?: string | undefined }) {
   return (
     <div className="flex flex-col gap-1 px-5 py-4">
       <span className="text-sm text-kumo-subtle">{label}</span>
-      <span className="text-xl font-semibold tabular-nums text-kumo-default">{value}</span>
+      <span className="text-xl font-semibold tabular-nums text-kumo-default">{value ?? <SkeletonLine minWidth={40} maxWidth={60} />}</span>
       {note && <span className="text-xs text-kumo-subtle">{note}</span>}
     </div>
   );
@@ -398,15 +487,5 @@ function SectionTitle({ title, note, action }: { title: string; note?: string; a
       </div>
       {action && <span className="text-sm">{action}</span>}
     </div>
-  );
-}
-
-function NoSample() {
-  return (
-    <Page>
-      <p className="text-kumo-subtle">
-        The draft carries entities for the One Piece graph only. Open <Link href={graphPath("onepiece-wiki-p16-s16", "entities")}>onepiece-wiki-p16-s16</Link>.
-      </p>
-    </Page>
   );
 }

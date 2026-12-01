@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-11-30), at the owner's decision: Poneglyph ships as one npm package, `@leostera/poneglyph`, whose `create` command makes a project that deploys an instance to the user's own Cloudflare account, and apps bind to the instance. Version 0.1 implements it, and was published to npm as `@leostera/poneglyph@0.1.0` on 2026-11-30. The control plane of 0.2 is outlined here and gets its own RFD.
+Accepted (2026-11-30), at the owner's decision: Poneglyph ships as one npm package, `@leostera/poneglyph`, whose `create` command makes a project that deploys an instance to the user's own Cloudflare account, and apps bind to the instance. Version 0.1 implements it, and was published to npm as `@leostera/poneglyph@0.1.0` on 2026-11-30. The control plane of 0.2 is [RFD0012](RFD0012-console-and-agents.md).
 
 ## Summary
 
@@ -23,7 +23,7 @@ Embedding was proposed; the owner chose a scaffolded instance instead, because o
 
 1. **One package, four entries.** `@leostera/poneglyph` is the client, the fact and Datalog primitives and their types, and runs anywhere. `/server` is the instance Worker: `PoneglyphService` (default) and the `PartitionDO`, `IndexShardDO` and `GraphRootDO` classes; only it needs the Workers runtime. `/cloudflare` is the config helper and runs in Node when `cf` loads a config. The `poneglyph` bin is the CLI. `packages/poneglyph-worker` is folded into the package; its evidence moved to [`RFD0004-evidence`](RFD0004-evidence/).
 2. **`create` writes a project, not a template engine.** `index.ts` is `export * from "@leostera/poneglyph/server"` and its default, so an upgrade is a version bump and a deploy, with no change to the project. The Worker's name comes from the directory (`my_db` → `my-db`) or `--name`, and must leave room for the bucket, `<name>-index`. `create` never writes into a directory that has files. It pins the tooling this release is tested with: `cf` 1.0.0-beta.14, `@cloudflare/vite-plugin` 2.0.0-beta.sha-91c870c02, `vite` 8.3.4.
-3. **The instance has no public URL.** `workersDev` and `previewUrls` are off and it has no domains; its `fetch` answers 404. Only a service binding in the same account reaches it. Its limits are those queries need: 30 s of CPU and 100,000 subrequests, which require the Workers Paid plan.
+3. **The instance has no public URL.** `workersDev` and `previewUrls` are off and it has no domains. Only a service binding in the same account reaches it. Its limits are those queries need: 30 s of CPU and 100,000 subrequests, which require the Workers Paid plan. From 0.2 a console gives it one hostname, behind Cloudflare Access ([RFD0012](RFD0012-console-and-agents.md)).
 4. **Grants name apps and graphs.** An app binds with `props: { clientId }`, and the instance's `grants` map client ids to graph ids, or `"*"` for every graph the client has no entry of its own for, to `read` or `read` and `write`. An exact entry wins over `"*"`, so an empty one denies its graph. The helper parses the grants when the config loads and names the first bad entry; at runtime a malformed policy denies everything. Grants keep apps apart: anyone who can deploy to the account can bind with any client id.
 5. **Local development runs the instance in the app's dev session.** A call between two `cf dev` sessions, through the local dev registry, arrives with `ctx.props` empty (measured: `{}`), so the instance denies it. `devInstance({ name, grants })` is an auxiliary Worker for the Vite plugin, dev only, that runs the package's instance Worker in the app's session, where props arrive. The app's production build holds the app alone (measured: 1.45 kB, the binding and its props). The helpers return plain data typed exactly, because `cf`'s `WorkerConfig` does not type-check as the plugin's `InputWorkerConfig` (same `@cloudflare/config` 0.24.1); the plugin takes only a path as an entrypoint, so `devInstance` gives one.
 6. **Versions are MAJOR.minor.** npm needs three numbers; the patch stays 0. Before 1.0 any minor may break, and `^0.1.0` never upgrades across one.
@@ -52,7 +52,7 @@ Not measured: load, latency beyond single calls, and a deploy while writes are i
 
 ## The control plane (0.2)
 
-An instance is the unit a control plane manages, like a Postgres server is to pgAdmin: its graphs and their layouts, their watermarks, index lag and segment counts (the `status` an instance's storage already computes), schemas, a query console, and grants. It needs an authenticated way in that the instance does not have today; Access in front of an admin route of the instance is the first candidate. Its own RFD decides that, and whether the HTTP graph routes are served behind the same authentication.
+An instance is the unit a control plane manages, like a Postgres server is to pgAdmin: its graphs and their layouts, their watermarks, index lag and segment counts (the `status` an instance's storage already computes), schemas, a query console, and grants. [RFD0012](RFD0012-console-and-agents.md) builds it into the instance, on a hostname behind Cloudflare Access, with an MCP endpoint for agents. The HTTP graph routes stay internal.
 
 ## Open
 

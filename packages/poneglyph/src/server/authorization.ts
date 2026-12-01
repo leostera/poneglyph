@@ -20,7 +20,7 @@ export class GraphAuthorizationError extends Error {
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-const CLIENT_ID = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
+export const CLIENT_ID = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
 function clientId(value: unknown): string {
   if (typeof value !== "string" || !CLIENT_ID.test(value)) throw new GraphAuthorizationError();
   return value;

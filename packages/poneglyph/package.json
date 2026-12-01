@@ -1,6 +1,6 @@
 {
   "name": "@leostera/poneglyph",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "description": "A semantic graph database you run in your own Cloudflare account: `poneglyph create`, then bind it from your Workers.",
   "keywords": [
@@ -60,7 +60,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build:package": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+    "build:package": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && bun run --cwd ../poneglyph-console build && node scripts/console-assets.ts",
     "prepack": "bun run build:package",
     "prepublishOnly": "bun run check",
     "test": "bun run --cwd ../.. vitest run --config vitest.config.ts --project=worker packages/poneglyph/tests",

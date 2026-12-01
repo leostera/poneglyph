@@ -23,6 +23,7 @@ export default defineConfig({
       ROOTS: bindings.durableObject({ worker: name, exportName: "GraphRootDO" }),
       INDEX: bindings.r2({ name: `${name}-index` }),
       GRAPH_GRANTS: bindings.json({}),
+      LOADER: bindings.workerLoader(),
     },
     exports: {
       PartitionDO: exports.durableObject({ storage: "sqlite" }),

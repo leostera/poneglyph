@@ -9,7 +9,9 @@
 
 import { fileURLToPath } from "node:url";
 import type { WorkerConfig } from "cf/config";
-import { parseGrants, type GraphGrants } from "./server/authorization.js";
+import { AUD, HOSTNAME, TEAM_DOMAIN } from "./server/access.js";
+import { CLIENT_ID, parseGrants, type GraphGrants } from "./server/authorization.js";
+import { COMPATIBILITY_DATE } from "./version.js";
 
 export type { GraphGrants, GraphPermission } from "./server/authorization.js";
 
@@ -36,6 +38,20 @@ export type PoneglyphOptions<E extends Entrypoint = Entrypoint> = Readonly<{
   /** Where new Durable Objects are placed, such as "weur" or "enam". */
   locationHint?: string;
   observability?: WorkerConfig["observability"];
+  /**
+   * The console, and /mcp for agents outside the account, on a hostname of a zone in the account.
+   * Put a Cloudflare Access application on the hostname first: the instance checks every request
+   * carries its token, and refuses all of them without one. Callers act as `clientId` ("console"
+   * by default), so grant it the graphs it may see. Without a console the instance has no URL.
+   */
+  console?: ConsoleOptions;
+}>;
+
+export type ConsoleOptions = Readonly<{
+  hostname: string;
+  /** The Access application on the hostname: the team's domain (`<team>.cloudflareaccess.com`) and the application's AUD tag. */
+  access: Readonly<{ teamDomain: string; aud: string }>;
+  clientId?: string;
 }>;
 
 /**
@@ -57,8 +73,7 @@ function plainGrants(grants: GraphGrants): Record<string, Record<string, string[
     [client, Object.fromEntries(Object.entries(graphs).map(([graph, permissions]) => [graph, [...permissions]]))]));
 }
 
-/** The compatibility date this version of Poneglyph is tested with. */
-export const COMPATIBILITY_DATE = "2026-10-13";
+export { COMPATIBILITY_DATE } from "./version.js";
 
 type DurableObjectNamespaceBinding = { type: "durable-object"; worker: string; exportName: string };
 type SqliteClass = { type: "durable-object"; storage: "sqlite" };
@@ -71,6 +86,7 @@ export type InstanceWorker<E extends Entrypoint = Entrypoint> = {
   compatibilityFlags: string[];
   workersDev: false;
   previewUrls: false;
+  domains?: string[];
   limits: { cpuMs: number; subrequests: number };
   observability: NonNullable<WorkerConfig["observability"]>;
   env: {
@@ -79,7 +95,9 @@ export type InstanceWorker<E extends Entrypoint = Entrypoint> = {
     ROOTS: DurableObjectNamespaceBinding;
     INDEX: { type: "r2"; name: string };
     GRAPH_GRANTS: { type: "json"; value: Record<string, Record<string, string[]>> };
+    LOADER: { type: "worker-loader" };
     LOCATION_HINT?: { type: "text"; value: string };
+    CONSOLE?: { type: "json"; value: { hostname: string; teamDomain: string; aud: string; clientId: string; name: string; bucket: string } };
   };
   exports: { PartitionDO: SqliteClass; IndexShardDO: SqliteClass; GraphRootDO: SqliteClass };
 };
@@ -102,15 +120,17 @@ export function poneglyph<E extends Entrypoint>(options: PoneglyphOptions<E>): I
   } catch (error) {
     throw new RangeError(`poneglyph: ${(error as Error).message}`);
   }
+  const console = options.console === undefined ? undefined : consoleBinding(options.console, name, bucket);
 
   return {
     name,
     entrypoint,
     compatibilityDate: options.compatibilityDate ?? COMPATIBILITY_DATE,
     compatibilityFlags: ["nodejs_compat"],
-    // Apps reach the instance through service bindings only: no public URL of any kind.
+    // Apps reach the instance through service bindings; only a console gives it a URL, its own hostname.
     workersDev: false,
     previewUrls: false,
+    ...(console === undefined ? {} : { domains: [console.hostname] }),
     // A query reads segments from R2 and the caller's writes from partitions: one subrequest each.
     limits: { cpuMs: 30_000, subrequests: 100_000 },
     observability: options.observability ?? { enabled: true },
@@ -120,7 +140,10 @@ export function poneglyph<E extends Entrypoint>(options: PoneglyphOptions<E>): I
       ROOTS: { type: "durable-object", worker: name, exportName: "GraphRootDO" },
       INDEX: { type: "r2", name: bucket },
       GRAPH_GRANTS: { type: "json", value: plainGrants(grants) },
+      // Runs the code agents send to /mcp, each in a sandbox of its own (Dynamic Workers).
+      LOADER: { type: "worker-loader" },
       ...(options.locationHint === undefined ? {} : { LOCATION_HINT: { type: "text", value: options.locationHint } }),
+      ...(console === undefined ? {} : { CONSOLE: { type: "json", value: console } }),
     },
     exports: {
       PartitionDO: { type: "durable-object", storage: "sqlite" },
@@ -128,4 +151,17 @@ export function poneglyph<E extends Entrypoint>(options: PoneglyphOptions<E>): I
       GraphRootDO: { type: "durable-object", storage: "sqlite" },
     },
   };
+}
+
+
+function consoleBinding(options: ConsoleOptions, name: string, bucket: string) {
+  const { hostname, access } = options;
+  const clientId = options.clientId ?? "console";
+  if (typeof hostname !== "string" || !HOSTNAME.test(hostname)) throw new RangeError(`poneglyph: console.hostname ${JSON.stringify(hostname)} must be a hostname such as db.example.com`);
+  if (typeof access?.teamDomain !== "string" || !TEAM_DOMAIN.test(access.teamDomain)) {
+    throw new RangeError(`poneglyph: console.access.teamDomain ${JSON.stringify(access?.teamDomain)} must be your Access team's domain, <team>.cloudflareaccess.com`);
+  }
+  if (typeof access.aud !== "string" || !AUD.test(access.aud)) throw new RangeError("poneglyph: console.access.aud must be the Access application's AUD tag, 64 hexadecimal characters");
+  if (!CLIENT_ID.test(clientId)) throw new RangeError(`poneglyph: console.clientId ${JSON.stringify(clientId)} is not a client id (${CLIENT_ID.source})`);
+  return { hostname, teamDomain: access.teamDomain, aud: access.aud, clientId, name, bucket };
 }

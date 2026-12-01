@@ -1,0 +1,132 @@
+// The console on a real instance, locally. The instance Worker (packages/poneglyph/src/server) runs
+// in Miniflare beside a stand-in Cloudflare Access team, and Vite serves the console, passing its
+// /api and /mcp requests on signed as Access would sign them. The instance's data stays in .data/.
+//
+//   bun run dev             the console, at http://localhost:5180
+//   bun run dev -- --load   first writes 50,000 One Piece facts into the graph "onepiece": the
+//                           corpus's enrichment, then wiki facts (packages/write-path-bench/.data)
+import { createReadStream, existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import type { IncomingMessage } from "node:http";
+import { resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { build } from "esbuild";
+import { Log, LogLevel, Miniflare } from "miniflare";
+import { createServer, type Plugin } from "vite";
+import { accessKeys, personClaims } from "../../poneglyph/tests/node/access-keys.ts";
+
+const HOSTNAME = "console.localhost";
+const TEAM = "local.cloudflareaccess.com";
+const AUD = "0".repeat(64);
+const LOAD_FACTS = 50_000;
+const BATCH = 500;
+
+const here = resolve(import.meta.dirname, "..");
+const instanceSource = resolve(here, "../poneglyph");
+const corpus = resolve(here, "../write-path-bench/.data");
+const state = resolve(here, ".data");
+const keys = await accessKeys();
+
+await build({
+  absWorkingDir: instanceSource, entryPoints: { service: "src/server/index.ts" }, outdir: resolve(state, "build"), outExtension: { ".js": ".mjs" },
+  bundle: true, format: "esm", platform: "browser", target: "es2024", external: ["cloudflare:*", "node:*"], conditions: ["workerd", "worker", "browser"], logLevel: "warning",
+});
+
+const DRIVER = `export default {
+  async fetch(request, env) {
+    const { graphId, facts } = await request.json();
+    const graph = await env.DB.getGraph({ graphId });
+    try { return Response.json(await graph.transact(facts)); } finally { graph[Symbol.dispose]?.(); }
+  },
+};`;
+const module = (contents: string) => ({ mainModule: "index.mjs", modules: { "index.mjs": { type: "esm" as const, contents } } });
+const durable = (exportName: string) => ({ type: "durable-object" as const, worker: "my-db", exportName });
+const runtime = new Miniflare({ host: "127.0.0.1", port: 0, resourcePersistencePath: resolve(state, "state"), telemetry: { enabled: false }, log: new Log(LogLevel.WARN), workers: [
+  {
+    config: { name: "my-db", manifest: module(await readFile(resolve(state, "build/service.mjs"), "utf8")), compatibilityDate: "2026-10-13", compatibilityFlags: ["nodejs_compat"], env: {
+      PARTITIONS: durable("PartitionDO"), SHARDS: durable("IndexShardDO"), ROOTS: durable("GraphRootDO"), INDEX: { type: "r2" },
+      GRAPH_GRANTS: { type: "json", value: { console: { "*": ["read", "write"] }, loader: { "*": ["read", "write"] } } },
+      LOADER: { type: "worker-loader" },
+      CONSOLE: { type: "json", value: { hostname: HOSTNAME, teamDomain: TEAM, aud: AUD, clientId: "console", name: "my-db", bucket: "my-db-index" } },
+    }, exports: {
+      PartitionDO: { type: "durable-object", storage: "sqlite" }, IndexShardDO: { type: "durable-object", storage: "sqlite" }, GraphRootDO: { type: "durable-object", storage: "sqlite" },
+    } },
+    dev: { outboundService: { type: "fetcher", handler: (request) => (request.url === `https://${TEAM}/cdn-cgi/access/certs` ? Response.json(keys.certs) : new Response("offline", { status: 502 })) as never } },
+  },
+  { config: { name: "loader", manifest: module(DRIVER), compatibilityDate: "2026-10-13", compatibilityFlags: ["nodejs_compat"], env: { DB: { type: "worker", worker: "my-db", props: { clientId: "loader" } } } } },
+] });
+await runtime.ready;
+
+if (process.argv.includes("--load")) await loadOnePiece();
+
+/** Passes the console's API calls to the instance, as Access passes them on: signed, from the console's own origin. */
+const instance: Plugin = {
+  name: "poneglyph-instance",
+  configureServer(server) {
+    server.middlewares.use((req, res, next) => {
+      if (req.url === undefined || !(req.url.startsWith("/api/") || req.url === "/mcp")) return next();
+      void (async () => {
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(req.headers)) if (typeof value === "string" && name !== "host" && name !== "origin") headers.set(name, value);
+        headers.set("cf-access-jwt-assertion", await keys.sign(personClaims(TEAM, AUD, "you@example.com")));
+        const body = req.method === "GET" || req.method === "HEAD" ? undefined : await read(req);
+        const response = await runtime.dispatchFetch(`https://${HOSTNAME}${req.url}`, { method: req.method!, headers, ...(body === undefined ? {} : { body }) } as never);
+        res.statusCode = response.status;
+        response.headers.forEach((value, name) => res.setHeader(name, value));
+        res.end(Buffer.from(await response.arrayBuffer()));
+      })().catch((error: unknown) => {
+        res.statusCode = 502;
+        res.end(String(error));
+      });
+    });
+  },
+};
+
+const vite = await createServer({ root: here, configFile: resolve(here, "vite.config.ts"), plugins: [instance], server: { port: 5180 } });
+await vite.listen();
+vite.printUrls();
+const stop = async (): Promise<void> => {
+  await vite.close();
+  await runtime.dispose();
+  process.exit(0);
+};
+process.on("SIGINT", () => void stop());
+process.on("SIGTERM", () => void stop());
+
+function read(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolveBody, reject) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => resolveBody(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+async function* lines(file: string): AsyncGenerator<string> {
+  for await (const line of createInterface({ input: createReadStream(file), crlfDelay: Infinity })) if (line.trim()) yield line;
+}
+
+async function loadOnePiece(): Promise<void> {
+  const enrichment = resolve(corpus, "onepiece-enrichment-v5-1446ff8fca4b/facts.ndjson");
+  const wiki = resolve(corpus, "facts.ndjson");
+  if (!existsSync(enrichment) || !existsSync(wiki)) throw new Error(`no corpus at ${corpus}: see packages/write-path-bench/README.md`);
+  const facts: unknown[] = [];
+  for (const file of [enrichment, wiki]) {
+    for await (const line of lines(file)) {
+      facts.push(JSON.parse(line));
+      if (facts.length === LOAD_FACTS) break;
+    }
+    if (facts.length === LOAD_FACTS) break;
+  }
+  const started = Date.now();
+  const loader = await runtime.getWorker("loader");
+  let next = 0;
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    while (next < facts.length) {
+      const batch = facts.slice(next, (next += BATCH));
+      const response = await loader.fetch("https://loader.local/", { method: "POST", body: JSON.stringify({ graphId: "onepiece", facts: batch }) });
+      if (!response.ok) throw new Error(`a write failed: ${response.status} ${await response.text()}`);
+    }
+  }));
+  console.log(`loaded ${facts.length} facts into onepiece in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+}

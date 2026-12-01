@@ -18,16 +18,5 @@ export function ago(ms: number): string {
   return `${Math.round(ms / 86_400_000)} d ago`;
 }
 
-/** The part of a fact's source after its last colon-separated run of hashes: what tells two sources apart. */
-export function shortSource(source: string): string {
-  const parts = source.split(":").filter((p) => !/^[0-9a-f]{32,}$/.test(p));
-  return parts.length > 3 ? parts.slice(-3).join(":") : parts.join(":");
-}
-
-export const decodeTitle = (entity: string): string => {
-  try {
-    return decodeURIComponent(entity.replace(/^wiki:onepiece:page:/, ""));
-  } catch {
-    return entity;
-  }
-};
+/** How long ago `at` (ms since the epoch) was. */
+export const since = (at: number): string => ago(Math.max(0, Date.now() - at));

@@ -74,7 +74,15 @@ export default defineConfig({
     // and "*" covers every graph.
     grants: {
       "my-app": { "*": ["read", "write"] },
+      // The console and its agents read as this client id.
+      // console: { "*": ["read"] },
     },
+    // A console, and /mcp for agents, on a hostname of one of your zones. Put a Cloudflare Access
+    // application on the hostname first: the instance refuses every request without its token.
+    // console: {
+    //   hostname: "db.example.com",
+    //   access: { teamDomain: "<team>.cloudflareaccess.com", aud: "<the application's AUD tag>" },
+    // },
   }),
 });
 `,
@@ -133,7 +141,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     using tasks = await env.PONEGLYPH.getGraph({ graphId: "tasks" });
     await tasks.transact([
-      { source: "my-app:api", entity: "my-app:task:1", field: "my-app:task:title", value: { type: "text", value: "Ship 0.1" } },
+      { source: "my-app:api", entity: "my-app:task:1", field: "my-app:task:title", value: { type: "text", value: "Ship it" } },
     ]);
     // A graph handle reads its own writes. To read them in a later request, pass that request
     // the readToken of this one's answers: query(source, { readToken }).
@@ -166,6 +174,15 @@ It runs only in dev: the app deploys alone, and binds to the instance this proje
 \`grants\` in \`cloudflare.config.ts\` says which apps may read or write which graphs, by the
 \`clientId\` each app binds with. \`"*"\` covers every graph the client has no entry of its own for.
 Change them and deploy again.
+
+## Console and agents
+
+With \`console\` set in \`cloudflare.config.ts\`, the instance serves a console on that hostname:
+its graphs, their layout and index, schemas, entities and a query console. Agents connect to
+\`https://<hostname>/mcp\`, where they read the graphs by writing code. Put a Cloudflare Access
+application on the hostname before you deploy, and copy its AUD tag into the config. The console
+and agents read as the client id \`console\`, so grant it the graphs they may see. Apps in the
+account reach /mcp through their binding instead, as their own client id.
 
 ## Upgrade
 

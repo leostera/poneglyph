@@ -1,93 +1,150 @@
-import { ClipboardText, CodeBlock, LayerCard, Table, Tabs } from "@cloudflare/kumo";
-import { useState } from "react";
-import { instance } from "../data.ts";
+import { Button, ClipboardText, InputArea, LayerCard, SkeletonLine, Tabs } from "@cloudflare/kumo";
+import { PlayIcon } from "@phosphor-icons/react";
+import { useEffect, useState } from "react";
+import { ApiError, useResource, type Agents } from "../api.ts";
 import { AsideSection, Divider, Figure, Figures, Page, PageHeader, WithAside } from "../layout.tsx";
-import { DOCS } from "../ui.tsx";
+import { Code, DOCS, Problem, RFD } from "../ui.tsx";
 
-const tools = [
-  { name: "list_graphs", does: "The graphs this client may read, with their size and index lag." },
-  { name: "get_schema", does: "A graph's fields and the types of their values." },
-  { name: "query", does: "Runs a Datalog query and returns rows, the watermark it read at, and a read token." },
-  { name: "describe_entity", does: "An entity's facts, and the facts on other entities that reference it." },
-  { name: "get_status", does: "A graph's layout, watermark and index lag." },
-];
+type Client = "claude" | "json" | "worker";
 
-const url = `https://${instance.hostname}/mcp`;
-
-const snippets = {
-  claude: `claude mcp add --transport http ${instance.name} ${url} \\
+function snippets(agents: Agents, name: string): Record<Client, { code: string; lang: "bash" | "json" | "typescript" }> {
+  return {
+    claude: { lang: "bash", code: `claude mcp add --transport http ${name} ${agents.endpoint} \\
   --header "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \\
-  --header "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET"`,
-  json: JSON.stringify({
-    mcpServers: {
-      [instance.name]: {
-        url,
-        headers: { "CF-Access-Client-Id": "${CF_ACCESS_CLIENT_ID}", "CF-Access-Client-Secret": "${CF_ACCESS_CLIENT_SECRET}" },
-      },
-    },
-  }, null, 2),
-  worker: `// Through the binding: no public URL, and the binding's clientId decides what it may read.
+  --header "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET"` },
+    json: { lang: "json", code: JSON.stringify({
+      mcpServers: { [name]: { url: agents.endpoint, headers: { "CF-Access-Client-Id": "${CF_ACCESS_CLIENT_ID}", "CF-Access-Client-Secret": "${CF_ACCESS_CLIENT_SECRET}" } } },
+    }, null, 2) },
+    worker: { lang: "typescript", code: `// A Worker in the account reaches /mcp through its binding, as the binding's clientId.
 const response = await env.PONEGLYPH.fetch("https://poneglyph/mcp", {
   method: "POST",
-  headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
-  body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
-    params: { name: "query", arguments: { graphId: "tasks", query: 'task:status(Task, "open")' } } }),
-});`,
-};
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "execute", arguments: { code: \`return (await poneglyph.graphs()).map((g) => g.id)\` } },
+  }),
+});` },
+  };
+}
+
+type Outcome = Readonly<{ ok: boolean; text: string; ms: number }>;
+
+/** Calls execute as an agent would, through this hostname's /mcp. */
+async function execute(code: string): Promise<Outcome> {
+  const started = performance.now();
+  let response: Response;
+  try {
+    response = await fetch("/mcp", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "execute", arguments: { code } } }),
+    });
+  } catch {
+    throw new ApiError(0, "The instance did not answer. If your Cloudflare Access session has expired, reload the page to sign in again.");
+  }
+  const body = await response.json().catch(() => null) as { result?: { isError: boolean; content: { text: string }[] }; error?: { message: string } } | null;
+  const ms = Math.round(performance.now() - started);
+  if (!response.ok || body === null) throw new ApiError(response.status, `/mcp answered ${response.status}`);
+  if (body.error) return { ok: false, text: body.error.message, ms };
+  return { ok: !body.result!.isError, text: body.result!.content[0]?.text ?? "", ms };
+}
 
 export function AgentsPage() {
-  const [client, setClient] = useState<keyof typeof snippets>("claude");
+  const agents = useResource<Agents>("/api/agents", 60_000);
+  const instance = useResource<{ name: string }>("/api/instance", 60_000);
+  const [client, setClient] = useState<Client>("claude");
+  const [code, setCode] = useState("");
+  const [running, setRunning] = useState(false);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [failure, setFailure] = useState<Error | null>(null);
+  useEffect(() => {
+    if (agents.data && code === "") setCode(agents.data.example);
+  }, [agents.data, code]);
+  const run = (): void => {
+    setRunning(true);
+    setFailure(null);
+    execute(code).then(setOutcome, setFailure).finally(() => setRunning(false));
+  };
+  const shown = agents.data ? snippets(agents.data, instance.data?.name ?? "poneglyph")[client] : undefined;
   return (
     <WithAside
       aside={
         <AsideSection>
           <Figures title="Endpoint">
+            <Figure label="Tool" hint="One tool: the agent writes code against the API, and gets back what it returns.">
+              <span className="font-mono text-sm font-normal">execute</span>
+            </Figure>
+            <Figure label="Sandbox" hint="Each run is a Dynamic Worker with no network. Its only way out is the API, which is read-only.">No network</Figure>
             <Figure label="Transport">Streamable HTTP</Figure>
-            <Figure label="Sign-in" hint="The hostname sits behind Cloudflare Access; agents use a service token.">Cloudflare Access</Figure>
-            <Figure label="Acts as" hint="Callers on the hostname are this client in the instance's grants.">
-              <span className="font-mono text-sm font-normal">console</span>
+            <Figure label="Sign-in" hint="This hostname sits behind Cloudflare Access. Agents outside the account use an Access service token.">Cloudflare Access</Figure>
+            <Figure label="Acts as" hint="Agents on this hostname are this client id in the instance's grants. Through a binding, they are the binding's.">
+              <span className="font-mono text-sm font-normal">{agents.data?.clientId ?? "…"}</span>
             </Figure>
             <Figure label="Writes">Off</Figure>
           </Figures>
+          <p className="text-sm text-kumo-subtle">
+            Code first: one call can list graphs, read a schema, run several queries and join them, where separate tools take a round trip through the model each.
+          </p>
         </AsideSection>
       }
     >
       <Page beside>
-      <PageHeader
-        title="Connect an agent"
-        docs={DOCS}
-        subtitle="Agents and Workers can read this instance over MCP: list graphs, read schemas, follow entities and run queries. Grants decide what each one sees."
-      />
-      <Divider />
-      <ClipboardText text={url} />
-      <LayerCard className="p-0">
-        <div className="border-b border-kumo-line px-3 pt-2">
-          <Tabs
-            variant="underline"
-            tabs={[{ value: "claude", label: "Claude Code" }, { value: "json", label: "Other MCP clients" }, { value: "worker", label: "A Worker" }]}
-            selectedValue={client}
-            onValueChange={(v) => setClient(v as keyof typeof snippets)}
-          />
-        </div>
-        <div className="p-3">
-          <CodeBlock lang={client === "json" ? "jsonc" : client === "worker" ? "ts" : "bash"} code={snippets[client]} />
-        </div>
-      </LayerCard>
-      <section className="flex flex-col gap-3">
-        <h2 className="text-base font-semibold">Tools</h2>
-        <LayerCard className="overflow-clip p-0">
-          <Table>
-            <Table.Body>
-              {tools.map((t) => (
-                <Table.Row key={t.name}>
-                  <Table.Cell className="w-[200px] font-mono text-sm">{t.name}</Table.Cell>
-                  <Table.Cell className="text-kumo-subtle">{t.does}</Table.Cell>
-                </Table.Row>
-              ))}
-            </Table.Body>
-          </Table>
+        <PageHeader
+          title="Connect an agent"
+          docs={RFD("RFD0012-console-and-agents")}
+          subtitle="Agents read this instance by writing code. /mcp has one tool, execute: the agent sends JavaScript that calls the API below, and Poneglyph runs it in a sandbox and returns what it returns."
+        />
+        <Divider />
+        {agents.error && <Problem error={agents.error} onRetry={agents.reload} />}
+        {agents.data ? <ClipboardText text={agents.data.endpoint} /> : <SkeletonLine minWidth={40} maxWidth={60} />}
+        <LayerCard className="p-0">
+          <div className="border-b border-kumo-line px-3 pt-2">
+            <Tabs
+              variant="underline"
+              tabs={[{ value: "claude", label: "Claude Code" }, { value: "json", label: "Other MCP clients" }, { value: "worker", label: "A Worker" }]}
+              value={client}
+              onValueChange={(v) => setClient(v as Client)}
+            />
+          </div>
+          <div className="p-3">{shown && <Code lang={shown.lang} code={shown.code} />}</div>
         </LayerCard>
-      </section>
+
+        <section className="flex flex-col gap-3">
+          <div>
+            <h2 className="text-base font-semibold">The API the code sees</h2>
+            <p className="mt-0.5 text-sm text-kumo-subtle">The tool's description carries these types, so agents write against them.</p>
+          </div>
+          {agents.data ? <Code lang="typescript" code={agents.data.types} /> : <SkeletonLine />}
+        </section>
+
+        <section className="flex flex-col gap-3">
+          <div>
+            <h2 className="text-base font-semibold">Try it</h2>
+            <p className="mt-0.5 text-sm text-kumo-subtle">Runs through this hostname's /mcp, as an agent's call would, and as the same client id.</p>
+          </div>
+          <LayerCard className="p-0">
+            <InputArea
+              aria-label="Code to run"
+              value={code}
+              spellCheck={false}
+              onChange={(e) => setCode(e.target.value)}
+              onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); run(); } }}
+              className="min-h-[140px] resize-y border-0 bg-transparent px-4 py-3 font-mono text-sm shadow-none ring-0 focus:ring-0"
+            />
+            <div className="flex items-center justify-between gap-3 border-t border-kumo-line px-3 py-2">
+              <span className="text-sm text-kumo-subtle">The body of an async function: <span className="font-mono">return</span> what you want back.</span>
+              <Button variant="primary" icon={PlayIcon} onClick={run} loading={running} title="Run (⌘↵)">Run <span className="text-xs opacity-75">⌘↵</span></Button>
+            </div>
+          </LayerCard>
+          {failure && <Problem title="The call failed" error={failure} />}
+          {outcome && (
+            <div className="flex flex-col gap-2">
+              <span className="text-sm text-kumo-subtle">{outcome.ok ? "Returned" : "Failed"} in {outcome.ms} ms</span>
+              <Code lang="json" code={outcome.text} />
+            </div>
+          )}
+        </section>
       </Page>
     </WithAside>
   );
