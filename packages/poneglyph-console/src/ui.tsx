@@ -1,7 +1,7 @@
-import { Banner, Button, Link, SkeletonLine, Table, cn } from "@cloudflare/kumo";
-import { CodeHighlighted, ShikiProvider } from "@cloudflare/kumo/code";
+import { Banner, Button, InputArea, Link, SkeletonLine, Table, cn } from "@cloudflare/kumo";
+import { CodeHighlighted, ShikiProvider, useShikiHighlighter } from "@cloudflare/kumo/code";
 import { ArrowClockwiseIcon, CaretDownIcon, CaretUpDownIcon, CaretUpIcon, WarningCircleIcon } from "@phosphor-icons/react";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import type { Value as DatalogValue } from "./api.ts";
 import { graphPath } from "./router.ts";
 
@@ -15,6 +15,50 @@ export function Highlighting({ children }: { children: ReactNode }) {
 
 export function Code({ code, lang, className }: { code: string; lang: "typescript" | "bash" | "json"; className?: string }) {
   return <CodeHighlighted code={code} lang={lang} showCopyButton {...(className === undefined ? {} : { className })} />;
+}
+
+/** Code coloured by Shiki, as a run of text for an editor's coloured layer; plain until Shiki has loaded. */
+export function Highlighted({ code, lang }: { code: string; lang: "typescript" | "json" }) {
+  const { highlight, isReady } = useShikiHighlighter();
+  // Only Shiki's line and token spans are kept, so the layer lays out exactly as the textarea does.
+  // Shiki escapes the text it colours.
+  const lines = isReady ? highlight(code, lang)?.match(/<code[^>]*>([\s\S]*)<\/code>/)?.[1] : undefined;
+  return lines === undefined ? <>{code}</> : <span className="kumo-shiki" dangerouslySetInnerHTML={{ __html: lines }} />;
+}
+
+/**
+ * An editor for code: a transparent textarea over a coloured copy of its text, laid out alike, so
+ * typing, selection and undo stay the browser's. It is as wide as its card and grows with its text,
+ * so the two layers never scroll apart.
+ */
+export function CodeEditor({ value, onChange, onRun, label, colour, placeholder, minHeight = 120, ref }: {
+  value: string;
+  onChange: (value: string) => void;
+  /** On ⌘↵ or Ctrl+↵. */
+  onRun: () => void;
+  label: string;
+  colour: (source: string) => ReactNode;
+  placeholder?: string;
+  minHeight?: number;
+  ref?: Ref<HTMLTextAreaElement>;
+}) {
+  const text = "px-4 py-3 font-mono text-sm whitespace-pre-wrap break-words";
+  return (
+    <div className="grid">
+      <div aria-hidden className={cn("pointer-events-none col-start-1 row-start-1", text)}>{colour(value + "\n")}</div>
+      <InputArea
+        ref={ref}
+        aria-label={label}
+        value={value}
+        spellCheck={false}
+        {...(placeholder === undefined ? {} : { placeholder })}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); onRun(); } }}
+        style={{ minHeight }}
+        className={cn("col-start-1 row-start-1 w-full resize-none overflow-hidden border-0 bg-transparent text-transparent caret-kumo-default shadow-none ring-0 focus:ring-0", text)}
+      />
+    </div>
+  );
 }
 
 /** A table's first column: the row's name, a link in the text's own colour. */

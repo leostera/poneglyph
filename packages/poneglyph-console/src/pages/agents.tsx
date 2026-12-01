@@ -1,9 +1,9 @@
-import { Button, ClipboardText, InputArea, LayerCard, SkeletonLine, Tabs } from "@cloudflare/kumo";
+import { Button, ClipboardText, LayerCard, SkeletonLine, Tabs } from "@cloudflare/kumo";
 import { PlayIcon } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { ApiError, useResource, type Agents } from "../api.ts";
 import { AsideSection, Divider, Figure, Figures, Page, PageHeader, WithAside } from "../layout.tsx";
-import { Code, DOCS, Problem, RFD } from "../ui.tsx";
+import { Code, CodeEditor, DOCS, Highlighted, Problem, RFD } from "../ui.tsx";
 
 type Client = "claude" | "json" | "worker";
 
@@ -124,14 +124,7 @@ export function AgentsPage() {
             <p className="mt-0.5 text-sm text-kumo-subtle">Runs through this hostname's /mcp, as an agent's call would, and as the same client id.</p>
           </div>
           <LayerCard className="p-0">
-            <InputArea
-              aria-label="Code to run"
-              value={code}
-              spellCheck={false}
-              onChange={(e) => setCode(e.target.value)}
-              onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); run(); } }}
-              className="min-h-[140px] resize-y border-0 bg-transparent px-4 py-3 font-mono text-sm shadow-none ring-0 focus:ring-0"
-            />
+            <CodeEditor label="Code to run" value={code} onChange={setCode} onRun={run} minHeight={140} colour={(source) => <Highlighted code={source} lang="typescript" />} />
             <div className="flex items-center justify-between gap-3 border-t border-kumo-line px-3 py-2">
               <span className="text-sm text-kumo-subtle">The body of an async function: <span className="font-mono">return</span> what you want back.</span>
               <Button variant="primary" icon={PlayIcon} onClick={run} loading={running} title="Run (⌘↵)">Run <span className="text-xs opacity-75">⌘↵</span></Button>

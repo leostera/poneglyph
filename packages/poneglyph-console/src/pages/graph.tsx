@@ -1,11 +1,11 @@
-import { Badge, Breadcrumbs, Button, Empty, InputArea, LayerCard, Link, LinkButton, Select, SkeletonLine, Table } from "@cloudflare/kumo";
+import { Badge, Breadcrumbs, Button, Empty, LayerCard, Link, LinkButton, Select, SkeletonLine, Table } from "@cloudflare/kumo";
 import { GraphIcon, PlayIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, graphUrl, usePost, useResource, type GraphDetail, type QueryAnswer, type Schema } from "../api.ts";
 import { compact, duration, since, whole } from "../format.ts";
 import { AsideSection, CopyButton, Crumbs, Divider, Figure, Figures, Page, PageHeader, SearchRow, TabBar, TableCard, WithAside } from "../layout.tsx";
 import { graphPath, navigate } from "../router.ts";
-import { Code, Datalog, EntityLink, LoadingRows, NameLink, Problem, RFD, TAG_BADGE, Value, predicate, variablesOf } from "../ui.tsx";
+import { Code, CodeEditor, Datalog, EntityLink, LoadingRows, NameLink, Problem, RFD, TAG_BADGE, Value, predicate, variablesOf } from "../ui.tsx";
 import { ConnectDialog, Lag, None } from "./graphs.tsx";
 
 export type GraphTab = "overview" | "schema" | "entities" | "query" | "settings";
@@ -389,20 +389,7 @@ function Query({ graphId, url }: { graphId: string; url: URL }) {
   return (
     <Page>
       <LayerCard className="p-0">
-        <div className="grid">
-          {/* The coloured layer under a transparent textarea: typing stays native. */}
-          <pre aria-hidden className="pointer-events-none col-start-1 row-start-1 m-0 px-4 py-3"><Datalog source={text + "\n"} /></pre>
-          <InputArea
-            ref={editor}
-            aria-label="Datalog query"
-            value={text}
-            spellCheck={false}
-            placeholder="'app:title'(Task, Title)"
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); execute(); } }}
-            className="col-start-1 row-start-1 min-h-[120px] resize-y border-0 bg-transparent px-4 py-3 font-mono text-sm text-transparent caret-kumo-default shadow-none ring-0 focus:ring-0"
-          />
-        </div>
+        <CodeEditor ref={editor} label="Datalog query" value={text} onChange={setText} onRun={execute} placeholder="'app:title'(Task, Title)" colour={(source) => <Datalog source={source} />} />
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-kumo-line px-3 py-2">
           <span className="text-sm text-kumo-subtle">Fields are predicates, in single quotes; capitalised words are variables; strings are in double quotes.</span>
           <div className="flex items-center gap-2">
