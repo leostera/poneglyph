@@ -93,6 +93,8 @@ export type QueryStats = Readonly<{ sample?: boolean; from: number; to: number; 
 
 import type { SchemaTerm } from "../../poneglyph/src/domain/vocabulary.ts";
 export type { SchemaTerm, TermKind } from "../../poneglyph/src/domain/vocabulary.ts";
+import type { ProjectionDeadLetter, ProjectionState } from "../../poneglyph/src/domain/projection.ts";
+export type { ProjectionDeadLetter, ProjectionState } from "../../poneglyph/src/domain/projection.ts";
 
 /** The graph's classes, fields and value types: what its schema declares, and the fields its facts use. */
 export type Schema = Readonly<{ watermark: number; terms: readonly SchemaTerm[] }>;
@@ -244,6 +246,54 @@ export function invalidate(prefix: string): void {
 export const useInstance = () => useResource<Instance>("/api/instance", 60_000);
 export const useGraphs = () => useResource<readonly GraphSummary[]>("/api/graphs");
 export const useSchema = (graphId: string) => useResource<Schema>(graphUrl(graphId, "schema"), 30_000);
+export const useProjections = (graphId: string) => useResource<readonly ProjectionState[]>(graphUrl(graphId, "projections"), 3_000);
+
+export async function startProjectionApi(graphId: string, name: string): Promise<ProjectionState> {
+  const res = await api<ProjectionState>(graphUrl(graphId, "projections", name, "start"), { method: "POST" });
+  invalidate(graphUrl(graphId, "projections"));
+  return res;
+}
+
+export async function stopProjectionApi(graphId: string, name: string): Promise<ProjectionState> {
+  const res = await api<ProjectionState>(graphUrl(graphId, "projections", name, "stop"), { method: "POST" });
+  invalidate(graphUrl(graphId, "projections"));
+  return res;
+}
+
+export async function backfillProjectionApi(graphId: string, name: string): Promise<ProjectionState> {
+  const res = await api<ProjectionState>(graphUrl(graphId, "projections", name, "backfill"), { method: "POST" });
+  invalidate(graphUrl(graphId, "projections"));
+  return res;
+}
+
+export async function replayProjectionApi(
+  graphId: string,
+  name: string,
+  body: { mode: "from-start" } | { mode: "dead-letters"; deliveryIds?: readonly string[] },
+): Promise<{ replayed?: number; state: ProjectionState }> {
+  const res = await api<{ replayed?: number; state: ProjectionState }>(graphUrl(graphId, "projections", name, "replay"), {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  invalidate(graphUrl(graphId, "projections"));
+  return res;
+}
+
+export async function discardDeadLettersApi(
+  graphId: string,
+  name: string,
+  deliveryIds?: readonly string[],
+): Promise<{ discarded: number; state: ProjectionState }> {
+  const res = await api<{ discarded: number; state: ProjectionState }>(graphUrl(graphId, "projections", name, "dead-letters", "discard"), {
+    method: "POST",
+    body: JSON.stringify(deliveryIds === undefined ? {} : { deliveryIds }),
+  });
+  invalidate(graphUrl(graphId, "projections"));
+  return res;
+}
+
+export const loadDeadLettersApi = (graphId: string, name: string): Promise<readonly ProjectionDeadLetter[]> =>
+  api<readonly ProjectionDeadLetter[]>(graphUrl(graphId, "projections", name, "dead-letters"));
 
 /** The fields the graph's active facts use, by id. */
 export const usedFields = (schema: Schema | undefined): string[] => (schema?.terms ?? []).filter((t) => t.observed.length > 0).map((t) => t.id);

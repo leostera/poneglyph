@@ -1,0 +1,266 @@
+// ProjectionDO alarm re-arming, concurrent stop(), and concurrent replayFromStart() under
+// workerd's alarm semantics (RFD0016, packages/poneglyph/src/storage/projection.ts).
+//
+// In workerd, while alarm() is running for scheduled time `T`, `storage.getAlarm()` still returns
+// `T` (<= now), and when alarm() returns without calling `setAlarm(T' > T)`, workerd deletes the
+// alarm. Meanwhile, RPC methods (`wake`, `stop`, `replayFromStart`) interleave across `await`s
+// inside `alarm()`.
+//
+// Three bugs are guarded against:
+//   1. `TRACK_RUNNING_ALARM = false`: `wake()` calls `getAlarm()`, sees the running alarm's time
+//      `<= now`, assumes an alarm is already pending, and skips rescheduling; `alarm()` finishes
+//      its earlier scan and exits without rescheduling, leaving watermark 2 undelivered forever.
+//   2. `FRESH_META_ON_COMMIT = false`: `scanLiveChanges()` captures `meta` before awaiting I/O and
+//      spreads that stale `meta` on commit, silently clobbering a concurrent `stop()` back to
+//      `running`!
+//   3. `GUARD_REPLAY_GENERATION = false`: `scanLiveChanges()` commits its pre-reset cursor after a
+//      concurrent `replayFromStart()` reset `last_seq = 0`, skipping row 1 on replay!
+
+const TRACK_RUNNING_ALARM: Bool;
+const FRESH_META_ON_COMMIT: Bool;
+const GUARD_REPLAY_GENERATION: Bool;
+
+struct State {
+    // Published graph watermark (starts at 1, advances to 2).
+    published_wm: Int,
+    // ProjectionDO durable status: true = running, false = stopped.
+    running: Bool,
+    // Monotonic generation incremented by replayFromStart().
+    generation: Int,
+    // Durable cursor (0, 1, or 2) and whether row 1 was delivered after the latest replay.
+    cursor: Int,
+    delivered_after_replay: Set<Int>,
+    replayed_once: Bool,
+    stopped_once: Bool,
+    resumed_by_op: Bool,
+    // Workerd alarm state: 0 = none, 1 = pending, 2 = currently executing.
+    alarm_state: Int,
+    // In-flight scan captured state while alarm_state == 2.
+    scan_active: Bool,
+    scan_from_cursor: Int,
+    scan_target_wm: Int,
+    scan_captured_running: Bool,
+    scan_captured_gen: Int,
+    // Flag set by wake() when alarm is currently running (when TRACK_RUNNING_ALARM = true).
+    woken_during_alarm: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            published_wm: 1,
+            running: true,
+            generation: 0,
+            cursor: 0,
+            delivered_after_replay: {},
+            replayed_once: false,
+            stopped_once: false,
+            resumed_by_op: false,
+            alarm_state: 1,
+            scan_active: false,
+            scan_from_cursor: 0,
+            scan_target_wm: 0,
+            scan_captured_running: true,
+            scan_captured_gen: 0,
+            woken_during_alarm: false,
+        }
+    }
+
+    // Alarm starts running and snapshots manifest watermark (= published_wm) before awaiting I/O.
+    action alarm_begin_scan(self) -> State {
+        require self.alarm_state == 1 && self.running && !self.scan_active;
+        Self {
+            ..self,
+            alarm_state: 2,
+            scan_active: true,
+            scan_from_cursor: self.cursor,
+            scan_target_wm: self.published_wm,
+            scan_captured_running: self.running,
+            scan_captured_gen: self.generation,
+            woken_during_alarm: false,
+        }
+    }
+
+    // GraphRootDO publishes watermark 2 and calls ProjectionDO.wake().
+    action publish_wm2_and_wake(self) -> State {
+        require self.published_wm == 1;
+        // If alarm_state == 0: sets alarm (1).
+        // If alarm_state == 1: alarm already pending (1).
+        // If alarm_state == 2 (workerd running alarm!):
+        //   - TRACK_RUNNING_ALARM = true -> marks woken_during_alarm = true.
+        //   - TRACK_RUNNING_ALARM = false -> getAlarm() sees running alarm <= now, does nothing!
+        let next_alarm = if self.alarm_state == 0 && self.running { 1 } else { self.alarm_state };
+        let next_woken = if self.alarm_state == 2 && TRACK_RUNNING_ALARM { true } else { self.woken_during_alarm };
+        Self {
+            ..self,
+            published_wm: 2,
+            alarm_state: next_alarm,
+            woken_during_alarm: next_woken,
+        }
+    }
+
+    // Operator calls stop() while alarm may be running.
+    action op_stop(self) -> State {
+        require self.running && !self.stopped_once && self.scan_active;
+        Self {
+            ..self,
+            running: false,
+            stopped_once: true,
+        }
+    }
+
+    // Operator resumes after stop().
+    action op_start(self) -> State {
+        require !self.running && self.stopped_once && !self.scan_active;
+        Self {
+            ..self,
+            running: true,
+            resumed_by_op: true,
+            alarm_state: if self.alarm_state == 0 { 1 } else { self.alarm_state },
+        }
+    }
+
+    // Operator calls replayFromStart() while a scan is in flight after watermark 1 was seen.
+    action op_replay_from_start(self) -> State {
+        require self.running && !self.replayed_once && self.scan_active;
+        let next_woken = if self.alarm_state == 2 && TRACK_RUNNING_ALARM { true } else { self.woken_during_alarm };
+        Self {
+            ..self,
+            generation: self.generation + 1,
+            cursor: 0,
+            delivered_after_replay: {},
+            replayed_once: true,
+            woken_during_alarm: next_woken,
+        }
+    }
+
+    // In-flight scan finishes awaiting I/O and commits to SQLite, then alarm decides whether to re-arm.
+    action alarm_finish_scan(self) -> State {
+        require self.alarm_state == 2 && self.scan_active;
+        let gen_stale = GUARD_REPLAY_GENERATION && (self.scan_captured_gen != self.generation);
+        let next_running = if FRESH_META_ON_COMMIT { self.running } else { self.scan_captured_running };
+        let next_cursor = if gen_stale { self.cursor } else { self.scan_target_wm };
+        let added = if gen_stale {
+            {}
+        } else if self.scan_target_wm == 2 && self.scan_from_cursor == 0 {
+            {1, 2}
+        } else if self.scan_target_wm == 2 && self.scan_from_cursor == 1 {
+            {2}
+        } else if self.scan_target_wm == 1 && self.scan_from_cursor == 0 {
+            {1}
+        } else {
+            {}
+        };
+        let need_more = next_running && (self.woken_during_alarm || (gen_stale && TRACK_RUNNING_ALARM));
+        Self {
+            ..self,
+            running: next_running,
+            cursor: next_cursor,
+            delivered_after_replay: self.delivered_after_replay | added,
+            alarm_state: if need_more { 1 } else { 0 },
+            scan_active: false,
+            woken_during_alarm: false,
+        }
+    }
+
+    action done(self) -> State {
+        require self.published_wm == 2 && self.alarm_state == 0 && !self.scan_active && self.running;
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.alarm_begin_scan(),
+            self.publish_wm2_and_wake(),
+            self.op_stop(),
+            self.op_start(),
+            self.op_replay_from_start(),
+            self.alarm_finish_scan(),
+            self.done(),
+        }
+    }
+
+    // Safety 1: once stopped, finishing an in-flight scan must never flip `running` back to true
+    // without an explicit op_start()!
+    fn stop_is_never_clobbered(self) -> Bool {
+        !(self.stopped_once && !self.resumed_by_op && self.running)
+    }
+
+    // Safety 2: every row up to `cursor` must be in `delivered_after_replay` (a stale scan must
+    // never advance `cursor` past rows that replayFromStart() needs to re-deliver!).
+    fn cursor_matches_delivered(self) -> Bool {
+        all r in 1..self.cursor + 1 { r in self.delivered_after_replay }
+    }
+
+    // Liveness: once watermark 2 is published, both rows 1 and 2 are eventually delivered.
+    fn eventually_catches_up() -> Temporal {
+        leads_to(|s: State| s.published_wm == 2, |s: State| (1 in s.delivered_after_replay) && (2 in s.delivered_after_replay))
+    }
+}
+
+model fixed {
+    const TRACK_RUNNING_ALARM = true;
+    const FRESH_META_ON_COMMIT = true;
+    const GUARD_REPLAY_GENERATION = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::stop_is_never_clobbered, State::cursor_matches_delivered];
+    properties = [State::eventually_catches_up];
+    fairness = [
+        weakly_fair(State::alarm_begin_scan),
+        weakly_fair(State::publish_wm2_and_wake),
+        weakly_fair(State::op_start),
+        weakly_fair(State::alarm_finish_scan),
+    ];
+}
+
+// Bug 1: wake() relies on getAlarm() during a running alarm and drops watermark 2!
+model wake_trusts_running_get_alarm {
+    const TRACK_RUNNING_ALARM = false;
+    const FRESH_META_ON_COMMIT = true;
+    const GUARD_REPLAY_GENERATION = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::stop_is_never_clobbered, State::cursor_matches_delivered];
+    properties = [State::eventually_catches_up];
+    fairness = [
+        weakly_fair(State::alarm_begin_scan),
+        weakly_fair(State::publish_wm2_and_wake),
+        weakly_fair(State::op_start),
+        weakly_fair(State::alarm_finish_scan),
+    ];
+}
+
+// Bug 2: scanLiveChanges() spreads stale meta captured before await, silently undoing stop()!
+model stale_meta_undoes_stop {
+    const TRACK_RUNNING_ALARM = true;
+    const FRESH_META_ON_COMMIT = false;
+    const GUARD_REPLAY_GENERATION = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::stop_is_never_clobbered];
+    properties = [State::eventually_catches_up];
+    fairness = [
+        weakly_fair(State::alarm_begin_scan),
+        weakly_fair(State::publish_wm2_and_wake),
+        weakly_fair(State::op_start),
+        weakly_fair(State::alarm_finish_scan),
+    ];
+}
+
+// Bug 3: in-flight scan commits pre-reset cursor after replayFromStart(), skipping row 1!
+model stale_scan_overwrites_replay {
+    const TRACK_RUNNING_ALARM = true;
+    const FRESH_META_ON_COMMIT = true;
+    const GUARD_REPLAY_GENERATION = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::cursor_matches_delivered];
+    properties = [State::eventually_catches_up];
+    fairness = [
+        weakly_fair(State::alarm_begin_scan),
+        weakly_fair(State::publish_wm2_and_wake),
+        weakly_fair(State::op_start),
+        weakly_fair(State::alarm_finish_scan),
+    ];
+}

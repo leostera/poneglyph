@@ -55,6 +55,42 @@ function parseLogChunk(input: unknown, key: string): LogChunk {
   return chunk as LogChunk;
 }
 
+export type IndexedLogChunk = Readonly<{ key: string; chunk: LogChunk }>;
+
+/**
+ * Lists and reads archived chunks for one partition whose keys are strictly greater than
+ * `afterChunkKey` (empty string reads from the first chunk), bounded to at most `maxChunks`.
+ */
+export async function readLogChunksAfter(
+  bucket: R2Bucket,
+  graph: string,
+  partition: number,
+  afterChunkKey: string,
+  maxChunks = 8,
+): Promise<Readonly<{ chunks: readonly IndexedLogChunk[]; more: boolean }>> {
+  const chunks: IndexedLogChunk[] = [];
+  let cursor: string | undefined;
+  let more = false;
+  do {
+    const listing = await bucket.list({
+      prefix: logPrefix(graph, partition),
+      ...(afterChunkKey === "" ? {} : { startAfter: afterChunkKey }),
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+    for (const object of listing.objects) {
+      if (chunks.length >= maxChunks) {
+        more = true;
+        return { chunks, more };
+      }
+      const body = await bucket.get(object.key);
+      if (body === null) throw new Error(`log chunk ${object.key} is missing`);
+      chunks.push({ key: object.key, chunk: parseLogChunk(await body.json(), object.key) });
+    }
+    cursor = listing.truncated ? listing.cursor : undefined;
+  } while (cursor !== undefined);
+  return { chunks, more };
+}
+
 /** A partition's chunks, oldest first. Keys hold zero-padded row numbers, so R2's order is theirs. */
 async function* chunksOf(bucket: R2Bucket, graph: string, partition: number, after: number): AsyncGenerator<LogChunk> {
   let cursor: string | undefined;

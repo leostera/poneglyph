@@ -14,7 +14,8 @@
 // delete rows the watermark has passed once their token window is over too.
 
 import { DurableObject } from "cloudflare:workers";
-import { manifestKey, MAX_PARTITIONS, partitionStub, settings, shardStub, type StorageEnv } from "./environment.js";
+import { projectionMatchesGraph, readProjectionsConfig } from "../domain/projection.js";
+import { manifestKey, MAX_PARTITIONS, partitionStub, projectionStub, settings, shardStub, type StorageEnv } from "./environment.js";
 import { BUCKETS } from "./facts.js";
 import { epochEndMs } from "./keys.js";
 import {
@@ -101,6 +102,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
   /** Whether `published` has been synced with the manifest in R2 since boot or a failed SQL update. */
   private r2Synced = false;
   private notified = 0;
+  private readonly projectionNotified = new Map<string, number>();
   private lastNotifyAt = 0;
   private manifests = 0;
   private lastManifestAt = 0;
@@ -469,9 +471,39 @@ export class GraphRootDO extends DurableObject<StorageEnv> {
       this.counters.lastAlarmMs = Date.now() - started;
       this.counters.maxAlarmMs = Math.max(this.counters.maxAlarmMs, this.counters.lastAlarmMs);
     }
+    // Wake every configured projection for this graph; retry via the root alarm if any wake fails.
+    const projectionRetry = await this.notifyProjections(layout);
     // R2 takes one write a second to a key, so the next manifest waits that long after this one.
-    if (run.reported) await this.schedule(this.lastManifestAt + MANIFEST_GAP_MS);
+    if ((run.reported || projectionRetry) && !this.scheduled) {
+      await this.schedule(Math.max(Date.now() + 100, this.lastManifestAt + MANIFEST_GAP_MS));
+    }
     this.notifyPartitions(layout);
+  }
+
+  /**
+   * Wakes every configured projection matching this graph once the manifest passes what it was last
+   * woken for. Returns whether any wake failed so the root schedules a retry alarm (RFD0016,
+   * specs/projection-delivery.spock).
+   */
+  private async notifyProjections(layout: Layout): Promise<boolean> {
+    if (this.env.PROJECTIONS === undefined || this.published === 0 || this.graph === null) return false;
+    const graph = this.graph;
+    const matching = readProjectionsConfig(this.env.PROJECTIONS_CONFIG).filter((c) => projectionMatchesGraph(c, graph));
+    if (matching.length === 0) return false;
+    const w = this.published;
+    const partitions = partitionCount(layout);
+    let anyFailed = false;
+    await Promise.all(matching.map(async (config) => {
+      if ((this.projectionNotified.get(config.name) ?? 0) >= w) return;
+      try {
+        await projectionStub(this.env, graph, config.name).wake({ graph, projection: config.name, watermark: w, partitions });
+        this.projectionNotified.set(config.name, Math.max(this.projectionNotified.get(config.name) ?? 0, w));
+      } catch (error) {
+        anyFailed = true;
+        this.fail(`projection:${config.name}`, error);
+      }
+    }));
+    return anyFailed;
   }
 
   /** Partitions only need the watermark to trim, so a slow partition must not hold up the next manifest. */

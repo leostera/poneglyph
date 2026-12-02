@@ -9,18 +9,25 @@
 //   GET  /api/graphs/:id                   its layout, index and partitions
 //   GET  /api/graphs/:id/schema            its classes, fields and value types: declared, and in use
 //   GET  /api/graphs/:id/schema/:term      a class's instances, or a field's facts and how they fit
-//   POST /api/graphs/:id/query             { query, consistency? }
-//   GET  /api/graphs/:id/entities/:entity  an entity's facts, and what references it
+//   POST /api/graphs/:id/query                            { query, consistency? }
+//   GET  /api/graphs/:id/entities/:entity                 an entity's facts, and what references it
+//   GET  /api/graphs/:id/projections                      the projections configured for this graph
+//   GET  /api/graphs/:id/projections/:name/dead-letters   dead-lettered batches for a projection
+//   POST /api/graphs/:id/projections/:name/start|stop|backfill|replay|dead-letters/discard
 
 import { GraphError } from "../storage/operations.js";
 import { VERSION } from "../version.js";
 import type { ConsoleConfig, Viewer } from "./access.js";
-import { describeEntity, describeTerm, graphDetail, graphSchema, grantsOf, listGraphs, makeGraph, runQuery, type AdminEnv } from "./admin.js";
+import {
+  backfillProjection, describeEntity, describeTerm, discardProjectionDeadLetters, graphDetail, graphSchema, grantsOf,
+  listGraphs, listProjections, makeGraph, projectionDeadLetters, replayProjection, runQuery, startProjection, stopProjection,
+  type AdminEnv,
+} from "./admin.js";
 import { GraphAuthorizationError } from "./authorization.js";
 import { CONSOLE_ASSETS } from "./console-assets.js";
 import { API_TYPES, EXAMPLE, EXECUTE } from "./mcp.js";
 
-const ROUTE = /^\/api\/graphs\/([^/]+)(?:\/(schema|query|entities)(?:\/([^/]+))?)?$/;
+const ROUTE = /^\/api\/graphs\/([^/]+)(?:\/(schema|query|entities|projections)(?:\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?)?)?$/;
 const MAX_BODY_BYTES = 64_000;
 
 function problem(status: number, message: string): Response {
@@ -59,6 +66,14 @@ function decode(part: string): string {
   } catch {
     throw new GraphError(400, "the path is not valid percent-encoding");
   }
+}
+
+function parseOptionalIdList(raw: unknown): readonly string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string" || item === "")) {
+    throw new GraphError(400, "deliveryIds must be an array of non-empty strings");
+  }
+  return raw as readonly string[];
 }
 
 export async function handleConsoleApi(request: Request, env: AdminEnv, config: ConsoleConfig, viewer: Viewer): Promise<Response> {
@@ -102,7 +117,40 @@ export async function handleConsoleApi(request: Request, env: AdminEnv, config: 
       if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 10_000)) throw new GraphError(400, "limit is a whole number from 1 to 10,000");
       return runQuery(env, client, graph, query, { ...(consistency === undefined ? {} : { consistency }), ...(limit === undefined ? {} : { limit }) });
     }
-    if (action === "entities" && method === "GET" && match[3] !== undefined) return describeEntity(env, client, graph, decode(match[3]));
+    if (action === "entities" && method === "GET" && match[3] !== undefined && match[4] === undefined) return describeEntity(env, client, graph, decode(match[3]));
+    if (action === "projections") {
+      if (match[3] === undefined) {
+        if (method === "GET") return listProjections(env, client, graph);
+        throw new GraphError(405, "GET only");
+      }
+      const name = decode(match[3]);
+      const sub = match[4];
+      const sub2 = match[5];
+      if (sub === "dead-letters" && sub2 === undefined && method === "GET") {
+        return projectionDeadLetters(env, client, graph, name);
+      }
+      if (sub === "dead-letters" && sub2 === "discard" && method === "POST") {
+        const payload = await body(request);
+        const deliveryIds = parseOptionalIdList(payload["deliveryIds"]);
+        return discardProjectionDeadLetters(env, client, graph, name, deliveryIds);
+      }
+      if (sub2 === undefined && method === "POST") {
+        if (sub === "start") return startProjection(env, client, graph, name);
+        if (sub === "stop") return stopProjection(env, client, graph, name);
+        if (sub === "backfill") return backfillProjection(env, client, graph, name);
+        if (sub === "replay") {
+          const payload = await body(request);
+          const mode = payload["mode"] ?? "dead-letters";
+          if (mode === "from-start") return replayProjection(env, client, graph, name, { mode: "from-start" });
+          if (mode === "dead-letters") {
+            const deliveryIds = parseOptionalIdList(payload["deliveryIds"]);
+            return replayProjection(env, client, graph, name, { mode: "dead-letters", ...(deliveryIds === undefined ? {} : { deliveryIds }) });
+          }
+          throw new GraphError(400, 'mode must be "dead-letters" or "from-start"');
+        }
+      }
+      throw new GraphError(405, "no such projection route or method");
+    }
     throw new GraphError(405, "no such method on this route");
   });
 }

@@ -535,6 +535,20 @@ export class PartitionDO extends DurableObject<StorageEnv> {
     return { archived: this.archived, rows };
   }
 
+  /**
+   * The highest row whose transactions are all at or below `watermark`, so a backfill can anchor
+   * live log tailing at `watermark` without scanning earlier history.
+   */
+  async logHead(input: Readonly<{ watermark: number }>): Promise<Readonly<{ seq: number; ts: number; offset: number; archived: number }>> {
+    const row = this.sql.exec<{ seq: number; ts_max: number; offset_max: number }>(
+      "SELECT seq, ts_max, offset_max FROM log WHERE epoch_max <= ? ORDER BY seq DESC LIMIT 1",
+      input.watermark,
+    ).toArray()[0];
+    if (row !== undefined) return { seq: row.seq, ts: row.ts_max, offset: row.offset_max, archived: this.archived };
+    // Every row <= watermark was already archived (or none exists yet): archived rows all had epochMax <= indexed.
+    return { seq: this.archived, ts: 0, offset: 0, archived: this.archived };
+  }
+
   /** One trim at a time: the index check and the root's watermark both start one. */
   private trim(now: number): Promise<void> {
     this.trimming ??= this.archiveAndTrim(now).finally(() => (this.trimming = null));

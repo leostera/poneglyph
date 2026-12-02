@@ -47,6 +47,10 @@ projection-delivery.spock    untracked_wake_loss              13
 projection-backfill.spock    fixed                            0
 projection-backfill.spock    r2_writes_stale_snapshot         12
 projection-backfill.spock    live_cursor_after_backfill       13
+projection-alarm.spock       fixed                            0
+projection-alarm.spock       wake_trusts_running_get_alarm    13
+projection-alarm.spock       stale_meta_undoes_stop           12
+projection-alarm.spock       stale_scan_overwrites_replay     12
 MODELS
 rm -f "$out"
 exit $failed

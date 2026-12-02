@@ -18,12 +18,13 @@ test("an instance's Worker binds its storage, grants and loader, and has no publ
     PARTITIONS: { type: "durable-object", worker: "my-db", exportName: "PartitionDO" },
     SHARDS: { type: "durable-object", worker: "my-db", exportName: "IndexShardDO" },
     ROOTS: { type: "durable-object", worker: "my-db", exportName: "GraphRootDO" },
+    PROJECTIONS: { type: "durable-object", worker: "my-db", exportName: "ProjectionDO" },
     INDEX: { type: "r2", name: "my-db-index" },
     GRAPH_GRANTS: { type: "json", value: { "my-app": { "*": ["read", "write"] } } },
     LOADER: { type: "worker-loader" },
   });
   assert.equal("domains" in worker, false);
-  assert.deepEqual(Object.keys(worker.exports ?? {}), ["PartitionDO", "IndexShardDO", "GraphRootDO"]);
+  assert.deepEqual(Object.keys(worker.exports ?? {}), ["PartitionDO", "IndexShardDO", "GraphRootDO", "ProjectionDO"]);
 });
 
 test("a console gives the instance its hostname, and binds the Access application to check", () => {

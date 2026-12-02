@@ -40,7 +40,7 @@ function route(url: URL): Route {
   if (first === "graphs" && graph && tab === "schema" && entity) return { page: "term", graph, term: entity };
   if (first === "graphs" && graph && parts.length <= 3) {
     const t = (tab ?? "overview") as GraphTab;
-    if (["overview", "schema", "entities", "query", "settings"].includes(t)) return { page: "graph", graph, tab: t };
+    if (["overview", "schema", "entities", "query", "projections", "settings"].includes(t)) return { page: "graph", graph, tab: t };
   }
   if (first === "query" && parts.length <= 2) return graph ? { page: "query", saved: graph } : { page: "query" };
   if (parts.length === 1 && (first === "grants" || first === "agents" || first === "settings")) return { page: first };

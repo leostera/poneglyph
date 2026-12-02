@@ -8,6 +8,7 @@ import { handleGraphRequest, jsonResponse } from "../src/storage/http.js";
 export { PartitionDO } from "../src/storage/partition.js";
 export { IndexShardDO } from "../src/storage/shard.js";
 export { GraphRootDO } from "../src/storage/root.js";
+export { ProjectionDO } from "../src/storage/projection.js";
 
 export default {
   async fetch(request: Request, env: StorageEnv): Promise<Response> {

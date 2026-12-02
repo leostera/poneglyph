@@ -153,6 +153,46 @@ await graph.transact([
 
 The vocabulary covers labels and docs, a class's superclasses (`subclassOf`), a field's `domain`, `range`, `subfieldOf` and `inverseOf`, and whether it is `functional`, `inverseFunctional`, `transitive` or `symmetric`. An entity names its classes in `SCHEMA.type`, or in a field of yours that is a subfield of it. A schema describes and never refuses a write: the console's Schema tab shows each class and field, and checks the facts against what the schema declares.
 
+## Projections
+
+Declare projections statically in `cloudflare.config.ts` to stream watermark-sealed entity changes out of a graph without slowing `transact` ([RFD0016](../../docs/rfds/RFD0016-projections.md)). Each projection selects changed entities by entity kind, field, or Datalog `where` clause, deduplicates entity IDs per batch, retries failures with backoff, optionally parks exhausted batches in a dead-letter queue, and supports start/stop, replay, and online backfill from the Console's **Projections** tab.
+
+```ts
+poneglyph({
+  name: "my-db",
+  entrypoint,
+  grants,
+  projections: {
+    "crew-sync": {
+      graph: "onepiece",
+      select: { entityKind: "onepiece:class:crew", fields: ["onepiece:bounty"] },
+      sink: { kind: "worker", worker: "crew-projector", entrypoint: "CrewProjector" },
+    },
+    "entities-r2": {
+      graph: "onepiece",
+      select: { entityKind: "onepiece:class:crew" },
+      sink: { kind: "r2", bucket: "my-entities-export", prefix: "entities/" },
+    },
+  },
+});
+```
+
+A Worker RPC sink implements `ProjectionSink`:
+
+```ts
+import { WorkerEntrypoint } from "cloudflare:workers";
+import type { ProjectionDelivery, ProjectionSink } from "@leostera/poneglyph";
+
+export class CrewProjector extends WorkerEntrypoint implements ProjectionSink {
+  async onProjectionBatch(batch: ProjectionDelivery): Promise<void> {
+    // Handle changed entity IDs inline (query Poneglyph) or enqueue to a Cloudflare Queue.
+    console.log(batch.graph, batch.watermark, batch.entities);
+  }
+}
+```
+
+The built-in R2 projection (`kind: "r2"`) writes one JSON object per entity (`{ id, graph, watermark, updatedAt, facts }`) to `<prefix><graph>/<encodedEntity>.json`. When all facts on an entity are retracted, the object remains with `facts: []` as an explicit tombstone.
+
 ## Upgrading
 
 ```sh

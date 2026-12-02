@@ -4,11 +4,15 @@
 
 import type { FactValue } from "../domain/fact-value.js";
 import { parseGraphId } from "../domain/graph-id.js";
+import {
+  projectionMatchesGraph, readProjectionsConfig,
+  type ProjectionDeadLetter, type ProjectionState, type ResolvedProjectionConfig,
+} from "../domain/projection.js";
 import { ANNOTATIONS, below, DEFINITIONS, KINDS, labelFields, SCHEMA, schemaTerms, typeFields, VALUE_TAGS, valueType, type SchemaStatement, type SchemaTerm } from "../domain/vocabulary.js";
 import { latencyOf, type Latency } from "../storage/histogram.js";
 import { epochEndMs } from "../storage/keys.js";
 import type { FlushStat } from "../storage/shard.js";
-import type { StorageEnv } from "../storage/environment.js";
+import { projectionStub, type StorageEnv } from "../storage/environment.js";
 import { readManifest } from "../storage/manifest.js";
 import { createGraph, GraphError, query, schema, status, type CreatedGraph } from "../storage/operations.js";
 import { ALL_GRAPHS, authorizeGraph, GraphAuthorizationError, parseGrants, staticAuthorizer, type GraphPermission } from "./authorization.js";
@@ -442,3 +446,71 @@ export function grantsOf(env: AdminEnv): Record<string, Record<string, GraphPerm
 }
 
 export { ALL_GRAPHS };
+
+function requireProjectionConfig(env: AdminEnv, graphId: string, name: string): ResolvedProjectionConfig {
+  const configs = readProjectionsConfig(env.PROJECTIONS_CONFIG);
+  const found = configs.find((c) => c.name === name && projectionMatchesGraph(c, graphId));
+  if (found === undefined) throw new GraphError(404, `projection ${JSON.stringify(name)} is not configured for graph ${graphId}`);
+  return found;
+}
+
+async function requireWrite(env: AdminEnv, clientId: string, graphId: string): Promise<void> {
+  if (!(await permissions(env, clientId, graphId)).includes("write")) throw new GraphAuthorizationError();
+}
+
+/** All projections configured for `graphId`, with their live state from ProjectionDO. */
+export async function listProjections(env: AdminEnv, clientId: string, graphId: string): Promise<ProjectionState[]> {
+  await permissions(env, clientId, graphId);
+  const matching = readProjectionsConfig(env.PROJECTIONS_CONFIG).filter((c) => projectionMatchesGraph(c, graphId));
+  if (matching.length === 0 || env.PROJECTIONS === undefined) return [];
+  return Promise.all(matching.map((c) => projectionStub(env, graphId, c.name).status({ graph: graphId, projection: c.name })));
+}
+
+export async function projectionDeadLetters(
+  env: AdminEnv, clientId: string, graphId: string, name: string, limit?: number,
+): Promise<readonly ProjectionDeadLetter[]> {
+  await permissions(env, clientId, graphId);
+  requireProjectionConfig(env, graphId, name);
+  return projectionStub(env, graphId, name).deadLetters({ graph: graphId, projection: name, ...(limit === undefined ? {} : { limit }) });
+}
+
+export async function startProjection(env: AdminEnv, clientId: string, graphId: string, name: string): Promise<ProjectionState> {
+  await requireWrite(env, clientId, graphId);
+  requireProjectionConfig(env, graphId, name);
+  return projectionStub(env, graphId, name).start({ graph: graphId, projection: name });
+}
+
+export async function stopProjection(env: AdminEnv, clientId: string, graphId: string, name: string): Promise<ProjectionState> {
+  await requireWrite(env, clientId, graphId);
+  requireProjectionConfig(env, graphId, name);
+  return projectionStub(env, graphId, name).stop({ graph: graphId, projection: name });
+}
+
+export async function backfillProjection(env: AdminEnv, clientId: string, graphId: string, name: string): Promise<ProjectionState> {
+  await requireWrite(env, clientId, graphId);
+  requireProjectionConfig(env, graphId, name);
+  return projectionStub(env, graphId, name).backfill({ graph: graphId, projection: name });
+}
+
+export async function replayProjection(
+  env: AdminEnv, clientId: string, graphId: string, name: string,
+  input: Readonly<{ mode: "dead-letters"; deliveryIds?: readonly string[] } | { mode: "from-start" }>,
+): Promise<Readonly<{ replayed?: number; state: ProjectionState }>> {
+  await requireWrite(env, clientId, graphId);
+  requireProjectionConfig(env, graphId, name);
+  const stub = projectionStub(env, graphId, name);
+  if (input.mode === "from-start") {
+    return { state: await stub.replayFromStart({ graph: graphId, projection: name }) };
+  }
+  return stub.replayDeadLetters({ graph: graphId, projection: name, ...(input.deliveryIds === undefined ? {} : { deliveryIds: input.deliveryIds }) });
+}
+
+export async function discardProjectionDeadLetters(
+  env: AdminEnv, clientId: string, graphId: string, name: string, deliveryIds?: readonly string[],
+): Promise<Readonly<{ discarded: number; state: ProjectionState }>> {
+  await requireWrite(env, clientId, graphId);
+  requireProjectionConfig(env, graphId, name);
+  return projectionStub(env, graphId, name).discardDeadLetters({
+    graph: graphId, projection: name, ...(deliveryIds === undefined ? {} : { deliveryIds }),
+  });
+}

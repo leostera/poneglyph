@@ -28,6 +28,7 @@ import { handleMcp, normalizeCode, sandboxModule, type RunResult } from "./mcp.j
 export { PartitionDO } from "../storage/partition.js";
 export { IndexShardDO } from "../storage/shard.js";
 export { GraphRootDO } from "../storage/root.js";
+export { ProjectionDO } from "../storage/projection.js";
 export type { GraphGrants, GraphPermission } from "./authorization.js";
 
 /**

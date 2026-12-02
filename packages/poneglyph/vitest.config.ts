@@ -1,5 +1,49 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { parseProjectionsConfig } from "./src/domain/projection.js";
+
+const testProjections = parseProjectionsConfig({
+  "r2-all": {
+    graph: "proj-r2",
+    sink: { kind: "r2", bucket: "proj-export", prefix: "entities/" },
+    batch: { maxEntities: 50 },
+    retry: { maxAttempts: 3, initialBackoffMs: 100, maxBackoffMs: 500 },
+  },
+  "r2-kind": {
+    graph: "proj-kind",
+    select: { entityKind: "onepiece:class:crew" },
+    sink: { kind: "r2", bucket: "proj-export", prefix: "crew/" },
+  },
+  "r2-fields": {
+    graph: "proj-fields",
+    select: { entityKind: "onepiece:class:crew", fields: ["onepiece:bounty"] },
+    sink: { kind: "r2", bucket: "proj-export", prefix: "bounties/" },
+  },
+  "r2-where": {
+    graph: "proj-where",
+    select: { where: "app:status(E, 'active')" },
+    sink: { kind: "r2", bucket: "proj-export", prefix: "active/" },
+  },
+  "r2-backfill": {
+    graph: "proj-backfill",
+    select: { entityKind: "onepiece:class:crew" },
+    sink: { kind: "r2", bucket: "proj-export", prefix: "bf/" },
+    batch: { maxEntities: 2 },
+    autoStart: false,
+  },
+  "r2-archive": {
+    graph: "proj-archive",
+    sink: { kind: "r2", bucket: "proj-export", prefix: "arch/" },
+  },
+  "r2-compact": {
+    graph: "proj-compact",
+    sink: { kind: "r2", bucket: "proj-export", prefix: "compact/" },
+  },
+  "r2-console": {
+    graph: "proj-console",
+    sink: { kind: "r2", bucket: "proj-export", prefix: "console/" },
+  },
+}).configs;
 
 // The storage Worker in workerd, with real Durable Objects, alarms and an R2 bucket (miniflare).
 export default defineConfig({
@@ -15,13 +59,15 @@ export default defineConfig({
           // Tests fire the index check themselves (runDurableObjectAlarm), so none fires after a test has ended.
           INDEX_CHECK_MS: "600000",
           CACHE_ORIGIN: "https://poneglyph.test",
+          PROJECTIONS_CONFIG: JSON.parse(JSON.stringify(testProjections)),
         },
         durableObjects: {
           PARTITIONS: { className: "PartitionDO", useSQLite: true },
           SHARDS: { className: "IndexShardDO", useSQLite: true },
           ROOTS: { className: "GraphRootDO", useSQLite: true },
+          PROJECTIONS: { className: "ProjectionDO", useSQLite: true },
         },
-        r2Buckets: ["INDEX"],
+        r2Buckets: ["INDEX", "PROJECTION_R2_0"],
       },
     }),
   ],

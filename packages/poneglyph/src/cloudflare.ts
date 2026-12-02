@@ -9,11 +9,16 @@
 
 import { fileURLToPath } from "node:url";
 import type { WorkerConfig } from "cf/config";
+import { parseProjectionsConfig, type ProjectionDefinitions } from "./domain/projection.js";
 import { AUD, HOSTNAME, TEAM_DOMAIN } from "./server/access.js";
 import { CLIENT_ID, parseGrants, type GraphGrants } from "./server/authorization.js";
 import { COMPATIBILITY_DATE } from "./version.js";
 
 export type { GraphGrants, GraphPermission } from "./server/authorization.js";
+export type {
+  ProjectionBatchOptions, ProjectionConfig, ProjectionDefinitions, ProjectionR2SinkConfig, ProjectionRetryOptions,
+  ProjectionSelector, ProjectionSinkConfig, ProjectionWorkerSinkConfig,
+} from "./domain/projection.js";
 
 /** An entry module: the module a `with { type: "cf-worker" }` import gives, or a path. */
 type Entrypoint = NonNullable<WorkerConfig["entrypoint"]>;
@@ -45,6 +50,11 @@ export type PoneglyphOptions<E extends Entrypoint = Entrypoint> = Readonly<{
    * by default), so grant it the graphs it may see. Without a console the instance has no URL.
    */
   console?: ConsoleOptions;
+  /**
+   * Static projections (RFD0016): watch a graph's published watermark, select changed entities by
+   * kind, field, or Datalog filter, and deliver batches to a bound Worker RPC sink or an R2 bucket.
+   */
+  projections?: ProjectionDefinitions;
 }>;
 
 export type ConsoleOptions = Readonly<{
@@ -75,8 +85,18 @@ function plainGrants(grants: GraphGrants): Record<string, Record<string, string[
 
 export { COMPATIBILITY_DATE } from "./version.js";
 
+type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 type DurableObjectNamespaceBinding = { type: "durable-object"; worker: string; exportName: string };
 type SqliteClass = { type: "durable-object"; storage: "sqlite" };
+type WorkerServiceBinding = { type: "worker"; worker: string; exportName?: string };
+type R2BucketBinding = { type: "r2"; name: string };
+type InstanceBinding =
+  | DurableObjectNamespaceBinding
+  | R2BucketBinding
+  | WorkerServiceBinding
+  | { type: "worker-loader" }
+  | { type: "text"; value: string }
+  | { type: "json"; value: JsonValue };
 
 /** An instance's Worker, as `cf` and the Vite plugin take it (the plugin takes a path as the entrypoint). */
 export type InstanceWorker<E extends Entrypoint = Entrypoint> = {
@@ -93,13 +113,15 @@ export type InstanceWorker<E extends Entrypoint = Entrypoint> = {
     PARTITIONS: DurableObjectNamespaceBinding;
     SHARDS: DurableObjectNamespaceBinding;
     ROOTS: DurableObjectNamespaceBinding;
-    INDEX: { type: "r2"; name: string };
+    PROJECTIONS: DurableObjectNamespaceBinding;
+    INDEX: R2BucketBinding;
     GRAPH_GRANTS: { type: "json"; value: Record<string, Record<string, string[]>> };
     LOADER: { type: "worker-loader" };
     LOCATION_HINT?: { type: "text"; value: string };
     CONSOLE?: { type: "json"; value: { hostname: string; teamDomain: string; aud: string; clientId: string; name: string; bucket: string } };
-  };
-  exports: { PartitionDO: SqliteClass; IndexShardDO: SqliteClass; GraphRootDO: SqliteClass };
+    PROJECTIONS_CONFIG?: { type: "json"; value: JsonValue };
+  } & Record<string, InstanceBinding>;
+  exports: { PartitionDO: SqliteClass; IndexShardDO: SqliteClass; GraphRootDO: SqliteClass; ProjectionDO: SqliteClass };
 };
 
 const WORKER_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -121,6 +143,12 @@ export function poneglyph<E extends Entrypoint>(options: PoneglyphOptions<E>): I
     throw new RangeError(`poneglyph: ${(error as Error).message}`);
   }
   const console = options.console === undefined ? undefined : consoleBinding(options.console, name, bucket);
+  let projections;
+  try {
+    projections = parseProjectionsConfig(options.projections);
+  } catch (error) {
+    throw new RangeError(`poneglyph: ${(error as Error).message}`);
+  }
 
   return {
     name,
@@ -138,17 +166,22 @@ export function poneglyph<E extends Entrypoint>(options: PoneglyphOptions<E>): I
       PARTITIONS: { type: "durable-object", worker: name, exportName: "PartitionDO" },
       SHARDS: { type: "durable-object", worker: name, exportName: "IndexShardDO" },
       ROOTS: { type: "durable-object", worker: name, exportName: "GraphRootDO" },
+      PROJECTIONS: { type: "durable-object", worker: name, exportName: "ProjectionDO" },
       INDEX: { type: "r2", name: bucket },
       GRAPH_GRANTS: { type: "json", value: plainGrants(grants) },
       // Runs the code agents send to /mcp, each in a sandbox of its own (Dynamic Workers).
       LOADER: { type: "worker-loader" },
-      ...(options.locationHint === undefined ? {} : { LOCATION_HINT: { type: "text", value: options.locationHint } }),
-      ...(console === undefined ? {} : { CONSOLE: { type: "json", value: console } }),
-    },
+      ...(options.locationHint === undefined ? {} : { LOCATION_HINT: { type: "text" as const, value: options.locationHint } }),
+      ...(console === undefined ? {} : { CONSOLE: { type: "json" as const, value: console } }),
+      ...(projections.configs.length === 0 ? {} : { PROJECTIONS_CONFIG: { type: "json" as const, value: JSON.parse(JSON.stringify(projections.configs)) as JsonValue } }),
+      ...projections.workerBindings,
+      ...projections.r2Bindings,
+    } as InstanceWorker<E>["env"],
     exports: {
       PartitionDO: { type: "durable-object", storage: "sqlite" },
       IndexShardDO: { type: "durable-object", storage: "sqlite" },
       GraphRootDO: { type: "durable-object", storage: "sqlite" },
+      ProjectionDO: { type: "durable-object", storage: "sqlite" },
     },
   };
 }

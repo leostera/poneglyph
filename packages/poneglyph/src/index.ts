@@ -5,6 +5,14 @@ export * from "./domain/identifiers.js";
 export * from "./domain/query-metrics.js";
 export * from "./domain/read-token.js";
 export * from "./domain/schema-observation.js";
+export {
+  PROJECTION_NAME, projectionEntityKey, projectionMatchesGraph,
+  type ProjectionBackfillStatus, type ProjectionBatchOptions, type ProjectionConfig, type ProjectionDeadLetter,
+  type ProjectionDefinitions, type ProjectionDelivery, type ProjectionDeliveryReason, type ProjectionEntityDocument,
+  type ProjectionR2SinkConfig, type ProjectionRetryOptions, type ProjectionSelector, type ProjectionSink,
+  type ProjectionSinkConfig, type ProjectionState, type ProjectionStatus, type ProjectionWorkerSinkConfig,
+  type ResolvedProjectionConfig, type ResolvedProjectionSelector, type ResolvedProjectionSink,
+} from "./domain/projection.js";
 export { SCHEMA, valueType, type SchemaTerm, type TermKind } from "./domain/vocabulary.js";
 export * from "./datalog/ast.js";
 export * from "./datalog/evaluator.js";

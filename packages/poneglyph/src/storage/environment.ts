@@ -1,6 +1,7 @@
 // What storage needs from the Worker that hosts it, and where a graph's objects live.
 
 import type { PartitionDO } from "./partition.js";
+import type { ProjectionDO } from "./projection.js";
 import type { SegmentStore } from "./segment.js";
 import type { GraphRootDO } from "./root.js";
 import type { IndexShardDO } from "./shard.js";
@@ -10,6 +11,10 @@ export interface StorageEnv {
   PARTITIONS: DurableObjectNamespace<PartitionDO>;
   SHARDS: DurableObjectNamespace<IndexShardDO>;
   ROOTS: DurableObjectNamespace<GraphRootDO>;
+  /** Projections per (graph, projection) (RFD0016). Optional for older test harnesses without projections. */
+  PROJECTIONS?: DurableObjectNamespace<ProjectionDO>;
+  /** Serialized ResolvedProjectionConfig[] bound by poneglyph({ projections }). */
+  PROJECTIONS_CONFIG?: unknown;
   /** Segments, manifests and the archived log. */
   INDEX: R2Bucket;
   /** Partitions a new graph starts with; it adds more as its writes grow (RFD0011). Default 16. */
@@ -77,6 +82,11 @@ export function shardStub(env: StorageEnv, graph: string, prefix: number) {
 
 export function rootStub(env: StorageEnv, graph: string) {
   return env.ROOTS.get(env.ROOTS.idFromName(`${graph}/root`), options(env));
+}
+
+export function projectionStub(env: StorageEnv, graph: string, projection: string) {
+  if (env.PROJECTIONS === undefined) throw new Error("PROJECTIONS Durable Object namespace is not bound");
+  return env.PROJECTIONS.get(env.PROJECTIONS.idFromName(`${graph}/projection/${projection}`), options(env));
 }
 
 export function segmentStore(env: StorageEnv): SegmentStore {

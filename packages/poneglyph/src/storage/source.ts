@@ -61,6 +61,12 @@ export class SegmentFactSource implements FactSource {
     return lastWrites(await this.read("eav", field, eavPrefix(field), signal, () => true, false)).filter((f) => !f.retraction);
   }
 
+  /** One entity's active facts in `field` at the watermark, using segment Bloom filters. */
+  async entityFacts(field: string, entity: string, signal?: AbortSignal): Promise<IndexedFact[]> {
+    this.metrics.scans++;
+    return lastWrites(await this.read("eav", field, eavPrefix(field, entity), signal, (f) => f.entity === entity, true)).filter((f) => !f.retraction);
+  }
+
   private async read(section: "eav", field: string, prefix: string, signal: AbortSignal | undefined, keep: (f: IndexedFact) => boolean, point: boolean): Promise<IndexedFact[]>;
   private async read(section: "ave", field: string, prefix: string, signal: AbortSignal | undefined, keep: undefined, point: boolean): Promise<unknown[]>;
   private async read(section: Section, field: string, prefix: string, signal: AbortSignal | undefined, keep: ((f: IndexedFact) => boolean) | undefined, point: boolean): Promise<unknown[]> {

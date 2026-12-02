@@ -7,9 +7,10 @@ import { AsideSection, CopyButton, Crumbs, Divider, Figure, Figures, Page, PageH
 import { graphPath, navigate } from "../router.ts";
 import { Code, CodeEditor, Datalog, LoadingRows, Problem, RFD, Value, predicate, variablesOf } from "../ui.tsx";
 import { ConnectDialog, Lag, None } from "./graphs.tsx";
+import { ProjectionsTab } from "./projections.tsx";
 import { SchemaTab } from "./schema.tsx";
 
-export type GraphTab = "overview" | "schema" | "entities" | "query" | "settings";
+export type GraphTab = "overview" | "schema" | "entities" | "query" | "projections" | "settings";
 
 /** Measured in RFD0008: a partition takes about 500 writes a second with p99 under 100 ms. */
 const WRITES_PER_PARTITION = 500;
@@ -35,6 +36,7 @@ export function GraphPage({ graphId, tab, url }: { graphId: string; tab: GraphTa
       {tab === "schema" && <SchemaTab graphId={graphId} url={url} />}
       {tab === "entities" && <Entities graphId={graphId} url={url} />}
       {tab === "query" && <Query graphId={graphId} url={url} />}
+      {tab === "projections" && <ProjectionsTab graphId={graphId} graph={graph.data} />}
       {tab === "settings" && <Settings graph={graph.data} graphId={graphId} />}
     </>
   );
@@ -78,6 +80,7 @@ export function GraphTabs({ graphId, tab }: { graphId: string; tab: GraphTab }) 
           { value: "schema", label: "Schema", href: graphPath(graphId, "schema") },
           { value: "entities", label: "Entities", href: graphPath(graphId, "entities") },
           { value: "query", label: "Query", href: graphPath(graphId, "query") },
+          { value: "projections", label: "Projections", href: graphPath(graphId, "projections") },
           { value: "settings", label: "Settings", href: graphPath(graphId, "settings") },
         ]}
         action={<Button variant="primary" className="h-8" onClick={() => setConnecting(true)}>Connect an app</Button>}

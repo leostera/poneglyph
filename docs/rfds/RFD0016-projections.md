@@ -212,8 +212,10 @@ Each `(graph, projection)` runs in one SQLite-backed `ProjectionDO` (named `${gr
 - **Formal protocol models (`specs/`):**
   - `specs/projection-delivery.spock`: models chunk archival during log consumption, atomic batch enqueue + cursor commit, wake RPC loss before idle, retries, dead-lettering, and replay (`fixed` passes; `list_from_seq_skips_chunk`, `advance_cursor_before_persist`, and `untracked_wake_loss` fail as expected).
   - `specs/projection-backfill.spock`: models overlapping index backfill + live tailing + delayed retries on the built-in R2 sink (`fixed` passes; `r2_writes_stale_snapshot` and `live_cursor_after_backfill` fail as expected).
+  - `specs/projection-alarm.spock`: models workerd's running-alarm semantics, concurrent `stop()`, and concurrent `replayFromStart()` (`fixed` passes; `wake_trusts_running_get_alarm`, `stale_meta_undoes_stop`, and `stale_scan_overwrites_replay` fail as expected).
 - **Unit & Worker integration tests (`packages/poneglyph/tests/`):**
-  - Config validation (`cloudflare.ts`), selector matching (`entityKind`, `fields`, `where`, combined, retractions), built-in R2 exporter (JSON shape + empty-facts tombstone + no stale overwrite), Workers RPC service binding sink, retries/backoff, dead-lettering + replay, start/stop across restarts, backfill + concurrent writes, and Console API authorization.
+  - `tests/storage/projections.test.ts` (8/8): built-in R2 exporter + empty-facts tombstone, `entityKind` create/update/retract, `entityKind` + `fields` intersection, Datalog `where` + retraction, compaction + paused projection, chunk archival mid-consumption, paginated online backfill + concurrent live writes, and Console API read/write grant enforcement.
+  - `tests/node/projections.test.ts` (4/4): `poneglyph({ projections })` config validation and binding generation, plus real multi-Worker Miniflare RPC delivery (`onProjectionBatch`), retries with backoff, dead-letter queue + replay, and `deadLetter: false` error state + recovery.
 - **Chaos testing:** dedicated fault-injection suites covering sink failures, R2 faults, DO evictions/restarts, compaction + paused projections, and backfill + concurrent writes.
 
 ## Alternatives
