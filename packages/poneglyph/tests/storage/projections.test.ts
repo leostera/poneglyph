@@ -270,7 +270,11 @@ describe("projections (storage & built-in R2 exporter)", () => {
     await waitForWatermark(graph, epochOf(w1.key.ts));
 
     const stub = projectionStub(testEnv, graph, "r2-backfill");
-    expect((await stub.status({ graph, projection: "r2-backfill" })).status).toBe("stopped");
+    const before = await stub.status({ graph, projection: "r2-backfill" });
+    expect(before.status).toBe("stopped");
+    expect(before.cursorWatermark).toBe(0);
+    expect(before.graphWatermark).toBeGreaterThan(0);
+    expect(before.lagMs).toBeNull();
     expect(await readR2Doc("bf/", graph, "onepiece:c1")).toBeNull();
 
     // Start backfill, then immediately write a 4th entity AND update c1 concurrently!
@@ -318,11 +322,16 @@ describe("projections (storage & built-in R2 exporter)", () => {
     });
     const viewer = { kind: "person" as const, email: "ops@example.com" };
 
-    // Read-only client can list projections and dead letters, but cannot stop/start/backfill/replay.
+    // Read-only client can list projections (graph-scoped and instance-wide) and dead letters, but cannot stop/start/backfill/replay.
     const listRes = await handleConsoleApi(new Request(`https://db.test/api/graphs/${graph}/projections`), adminEnv, cfg("reader"), viewer);
     expect(listRes.status).toBe(200);
     const list = await listRes.json<ProjectionState[]>();
     expect(list.map((p) => p.name)).toEqual(["r2-console"]);
+
+    const allRes = await handleConsoleApi(new Request("https://db.test/api/projections"), adminEnv, cfg("reader"), viewer);
+    expect(allRes.status).toBe(200);
+    const all = await allRes.json<ProjectionState[]>();
+    expect(all.map((p) => `${p.graph}/${p.name}`)).toEqual([`${graph}/r2-console`]);
 
     const deniedStop = await handleConsoleApi(new Request(`https://db.test/api/graphs/${graph}/projections/r2-console/stop`, { method: "POST" }), adminEnv, cfg("reader"), viewer);
     expect(deniedStop.status).toBe(403);

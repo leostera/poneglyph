@@ -171,7 +171,7 @@ poneglyph({
     "entities-r2": {
       graph: "onepiece",
       select: { entityKind: "onepiece:class:crew" },
-      sink: { kind: "r2", bucket: "my-entities-export", prefix: "entities/" },
+      sink: { kind: "r2", bucket: "my-entities-export" },
     },
   },
 });
@@ -191,7 +191,7 @@ export class CrewProjector extends WorkerEntrypoint implements ProjectionSink {
 }
 ```
 
-The built-in R2 projection (`kind: "r2"`) writes one JSON object per entity (`{ id, graph, watermark, updatedAt, facts }`) to `<prefix><graph>/<encodedEntity>.json`. When all facts on an entity are retracted, the object remains with `facts: []` as an explicit tombstone.
+The built-in R2 projection (`kind: "r2"`) writes one JSON object per entity (`{ id, graph, watermark, updatedAt, facts }`) to `entities/{ns}/{kind}/{id}.json` by default (customizable via `prefix`). When all facts on an entity are retracted, the object remains with `facts: []` as an explicit tombstone.
 
 ## Upgrading
 

@@ -56,7 +56,7 @@ export type ProjectionR2SinkConfig = Readonly<{
   kind: "r2";
   /** Target R2 bucket name, wired automatically as an R2 binding. */
   bucket: string;
-  /** Optional key prefix before `<graph>/<encodedEntity>.json`. Default `""`. */
+  /** Key prefix before `<ns>/<kind>/<id>.json`. Default `"entities/"`. */
   prefix?: string;
 }>;
 
@@ -191,10 +191,30 @@ export type ParsedProjections = Readonly<{
   r2Bindings: Readonly<Record<string, { type: "r2"; name: string }>>;
 }>;
 
-/** Deterministic R2 object key for the built-in R2 entity projection. */
+export const DEFAULT_R2_PREFIX = "entities/";
+
+/**
+ * Deterministic R2 object key for the built-in R2 entity projection.
+ * Default layout: `entities/{ns}/{kind}/{id}.json` (e.g. `onepiece:crew:luffy` ->
+ * `entities/onepiece/crew/luffy.json`). Two-part IDs (`crew:luffy`) use `graph` as `{ns}`;
+ * single-segment IDs (`luffy`) use `graph` as `{ns}` and `"entity"` as `{kind}`.
+ */
 export function projectionEntityKey(prefix: string, graph: string, entity: string): string {
   const cleanPrefix = prefix === "" ? "" : prefix.endsWith("/") ? prefix : `${prefix}/`;
-  return `${cleanPrefix}${encodeURIComponent(graph)}/${encodeURIComponent(entity)}.json`;
+  if (!entity.includes("://")) {
+    const parts = entity.split(":");
+    if (parts.length >= 3) {
+      const ns = parts[0]!;
+      const kind = parts[1]!;
+      const id = parts.slice(2).join(":");
+      if (ns.length > 0 && kind.length > 0 && id.length > 0) {
+        return `${cleanPrefix}${encodeURIComponent(ns)}/${encodeURIComponent(kind)}/${encodeURIComponent(id)}.json`;
+      }
+    } else if (parts.length === 2 && parts[0]!.length > 0 && parts[1]!.length > 0) {
+      return `${cleanPrefix}${encodeURIComponent(graph)}/${encodeURIComponent(parts[0]!)}/${encodeURIComponent(parts[1]!)}.json`;
+    }
+  }
+  return `${cleanPrefix}${encodeURIComponent(graph)}/entity/${encodeURIComponent(entity)}.json`;
 }
 
 /** Whether a resolved projection config applies to `graphId`. */
@@ -387,7 +407,7 @@ function parseSink(
     if (typeof bucket !== "string" || !BUCKET_NAME.test(bucket)) {
       throw new RangeError(`projection ${JSON.stringify(projection)}: sink.bucket must be a valid R2 bucket name (3 to 63 lowercase letters, digits and hyphens)`);
     }
-    const prefix = raw["prefix"] ?? "";
+    const prefix = raw["prefix"] ?? DEFAULT_R2_PREFIX;
     if (typeof prefix !== "string" || prefix.startsWith("/") || prefix.includes("..")) {
       throw new RangeError(`projection ${JSON.stringify(projection)}: sink.prefix must be a relative key prefix without leading "/" or ".."`);
     }

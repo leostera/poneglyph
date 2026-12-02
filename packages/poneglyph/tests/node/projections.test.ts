@@ -66,11 +66,17 @@ describe("poneglyph({ projections }) config validation & bindings", () => {
     expect(bad({ p: { graph: "g", retry: { maxAttempts: 0 }, sink: { kind: "r2", bucket: "abc" } } })).toThrow(RangeError);
   });
 
-  test("formats deterministic R2 keys safely for URIs", () => {
+  test("formats deterministic R2 keys as entities/{ns}/{kind}/{id}.json by default", () => {
+    expect(projectionEntityKey("entities/", "onepiece", "onepiece:character:luffy"))
+      .toBe("entities/onepiece/character/luffy.json");
+    expect(projectionEntityKey("entities/", "onepiece", "character:luffy"))
+      .toBe("entities/onepiece/character/luffy.json");
+    expect(projectionEntityKey("entities/", "onepiece", "luffy"))
+      .toBe("entities/onepiece/entity/luffy.json");
     expect(projectionEntityKey("entities/", "onepiece", "https://example.com/crew/luffy"))
-      .toBe("entities/onepiece/https%3A%2F%2Fexample.com%2Fcrew%2Fluffy.json");
-    expect(projectionEntityKey("", "onepiece", "character:luffy"))
-      .toBe("onepiece/character%3Aluffy.json");
+      .toBe("entities/onepiece/entity/https%3A%2F%2Fexample.com%2Fcrew%2Fluffy.json");
+    expect(projectionEntityKey("", "onepiece", "onepiece:crew:straw-hat"))
+      .toBe("onepiece/crew/straw-hat.json");
   });
 });
 

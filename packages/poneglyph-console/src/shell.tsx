@@ -1,6 +1,6 @@
 import { Button, CommandPalette, LinkButton, Sidebar, SkeletonLine, Tooltip, TooltipProvider } from "@cloudflare/kumo";
 import {
-  ChartLineIcon, CubeIcon, GearIcon, GraphIcon, MagnifyingGlassIcon, QuestionIcon,
+  BroadcastIcon, ChartLineIcon, CubeIcon, GearIcon, GraphIcon, MagnifyingGlassIcon, QuestionIcon,
   RobotIcon, ShieldCheckIcon, TerminalWindowIcon,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -12,7 +12,7 @@ import { DOCS, Highlighting, isEntityId } from "./ui.tsx";
 // The console's frame, in the style of the Cloudflare dashboard: a sidebar of Poneglyph's own pages
 // and a top bar. It is the instance's own console, so nothing in it poses as part of Cloudflare's.
 
-export type Section = "graphs" | "query" | "grants" | "agents" | "observability" | "settings";
+export type Section = "graphs" | "projections" | "query" | "grants" | "agents" | "observability" | "settings";
 
 export function Shell({ section, graph, children }: { section?: Section; graph?: string; children: ReactNode }) {
   const [crumbs, setCrumbs] = useState<HTMLElement | null>(null);
@@ -82,6 +82,7 @@ function Navigation({ section, graph, onSearch }: { section?: Section; graph?: s
         <Sidebar.Group>
           <Sidebar.Menu>
             <Sidebar.MenuButton icon={GraphIcon} href="/graphs" active={section === "graphs"}>Graphs</Sidebar.MenuButton>
+            <Sidebar.MenuButton icon={BroadcastIcon} href="/projections" active={section === "projections"}>Projections</Sidebar.MenuButton>
             <Sidebar.MenuButton icon={TerminalWindowIcon} href="/query" active={section === "query"}>
               Query
             </Sidebar.MenuButton>
@@ -148,6 +149,7 @@ function Palette({ open, onOpenChange, graph }: { open: boolean; onOpenChange: (
       { id: "graphs", label: "Graphs", items: (graphs ?? []).map((g) => ({ id: `g:${g.id}`, title: g.id, href: graphPath(g.id), icon: <GraphIcon size={16} /> })) },
       { id: "pages", label: "Pages", items: [
         { id: "p:graphs", title: "Graphs", href: "/graphs", icon: <GraphIcon size={16} /> },
+        { id: "p:projections", title: "Projections", href: "/projections", icon: <BroadcastIcon size={16} /> },
         { id: "p:new", title: "Create a graph", href: "/graphs/new", icon: <GraphIcon size={16} /> },
         { id: "p:query", title: "Query playground", href: "/query", icon: <TerminalWindowIcon size={16} /> },
         { id: "p:grants", title: "Grants", href: "/grants", icon: <ShieldCheckIcon size={16} /> },

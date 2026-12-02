@@ -9,6 +9,7 @@ import { GraphPage, type GraphTab } from "./pages/graph.tsx";
 import { GraphsPage } from "./pages/graphs.tsx";
 import { NewGraphPage } from "./pages/new-graph.tsx";
 import { PlaygroundPage } from "./pages/playground.tsx";
+import { ProjectionsPage } from "./pages/projections.tsx";
 import type { ObservabilityTab } from "./pages/observability.tsx";
 import { SettingsPage } from "./pages/settings.tsx";
 import { interceptLinks, useLocation } from "./router.ts";
@@ -19,6 +20,7 @@ const ObservabilityPage = lazy(() => import("./pages/observability.tsx").then((m
 
 type Route =
   | { page: "graphs" }
+  | { page: "projections" }
   | { page: "new-graph" }
   | { page: "graph"; graph: string; tab: GraphTab }
   | { page: "entity"; graph: string; entity: string }
@@ -43,7 +45,7 @@ function route(url: URL): Route {
     if (["overview", "schema", "entities", "query", "projections", "settings"].includes(t)) return { page: "graph", graph, tab: t };
   }
   if (first === "query" && parts.length <= 2) return graph ? { page: "query", saved: graph } : { page: "query" };
-  if (parts.length === 1 && (first === "grants" || first === "agents" || first === "settings")) return { page: first };
+  if (parts.length === 1 && (first === "projections" || first === "grants" || first === "agents" || first === "settings")) return { page: first };
   if (first === "observability" && parts.length <= 2) {
     const tab = graph ?? "traffic";
     if (tab === "traffic" || tab === "queries" || tab === "topology") return { page: "observability", tab };
@@ -58,6 +60,7 @@ function sectionOf(current: Route): Section | undefined {
     case "entity":
     case "term": return "graphs";
     case "graph": return "graphs";
+    case "projections":
     case "query":
     case "grants":
     case "agents":
@@ -84,6 +87,7 @@ export function App() {
 function Content({ current, url }: { current: Route; url: URL }) {
   switch (current.page) {
     case "graphs": return <GraphsPage />;
+    case "projections": return <ProjectionsPage />;
     case "new-graph": return <NewGraphPage />;
     case "graph": return <GraphPage graphId={current.graph} tab={current.tab} url={url} />;
     case "entity": return <EntityPage graphId={current.graph} entityId={current.entity} />;

@@ -20,8 +20,8 @@ import { VERSION } from "../version.js";
 import type { ConsoleConfig, Viewer } from "./access.js";
 import {
   backfillProjection, describeEntity, describeTerm, discardProjectionDeadLetters, graphDetail, graphSchema, grantsOf,
-  listGraphs, listProjections, makeGraph, projectionDeadLetters, replayProjection, runQuery, startProjection, stopProjection,
-  type AdminEnv,
+  listAllProjections, listGraphs, listProjections, makeGraph, projectionDeadLetters, replayProjection, runQuery,
+  startProjection, stopProjection, type AdminEnv,
 } from "./admin.js";
 import { GraphAuthorizationError } from "./authorization.js";
 import { CONSOLE_ASSETS } from "./console-assets.js";
@@ -94,6 +94,10 @@ export async function handleConsoleApi(request: Request, env: AdminEnv, config: 
   if (path === "/api/graphs") {
     if (method !== "GET") return problem(405, "GET only");
     return respond(() => listGraphs(env, client));
+  }
+  if (path === "/api/projections") {
+    if (method !== "GET") return problem(405, "GET only");
+    return respond(() => listAllProjections(env, client));
   }
   const match = ROUTE.exec(path);
   if (match === null) return problem(404, "no such API route");

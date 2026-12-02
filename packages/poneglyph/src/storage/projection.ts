@@ -498,9 +498,11 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
 
     let lagMs: number | null = null;
     if (graphWatermark > 0) {
-      lagMs = meta.cursorWatermark >= graphWatermark && pendingBatches === 0
-        ? 0
-        : Math.max(0, epochEndMs(graphWatermark) - (meta.cursorWatermark > 0 ? epochEndMs(meta.cursorWatermark) : 0));
+      if (meta.cursorWatermark >= graphWatermark && pendingBatches === 0) {
+        lagMs = 0;
+      } else if (meta.cursorWatermark > 0) {
+        lagMs = Math.max(0, epochEndMs(graphWatermark) - epochEndMs(meta.cursorWatermark));
+      }
     }
 
     return {

@@ -245,24 +245,30 @@ export function invalidate(prefix: string): void {
 
 export const useInstance = () => useResource<Instance>("/api/instance", 60_000);
 export const useGraphs = () => useResource<readonly GraphSummary[]>("/api/graphs");
+export const useAllProjections = () => useResource<readonly ProjectionState[]>("/api/projections", 3_000);
 export const useSchema = (graphId: string) => useResource<Schema>(graphUrl(graphId, "schema"), 30_000);
 export const useProjections = (graphId: string) => useResource<readonly ProjectionState[]>(graphUrl(graphId, "projections"), 3_000);
 
+function invalidateProjections(graphId: string): void {
+  invalidate(graphUrl(graphId, "projections"));
+  invalidate("/api/projections");
+}
+
 export async function startProjectionApi(graphId: string, name: string): Promise<ProjectionState> {
   const res = await api<ProjectionState>(graphUrl(graphId, "projections", name, "start"), { method: "POST" });
-  invalidate(graphUrl(graphId, "projections"));
+  invalidateProjections(graphId);
   return res;
 }
 
 export async function stopProjectionApi(graphId: string, name: string): Promise<ProjectionState> {
   const res = await api<ProjectionState>(graphUrl(graphId, "projections", name, "stop"), { method: "POST" });
-  invalidate(graphUrl(graphId, "projections"));
+  invalidateProjections(graphId);
   return res;
 }
 
 export async function backfillProjectionApi(graphId: string, name: string): Promise<ProjectionState> {
   const res = await api<ProjectionState>(graphUrl(graphId, "projections", name, "backfill"), { method: "POST" });
-  invalidate(graphUrl(graphId, "projections"));
+  invalidateProjections(graphId);
   return res;
 }
 
@@ -275,7 +281,7 @@ export async function replayProjectionApi(
     method: "POST",
     body: JSON.stringify(body),
   });
-  invalidate(graphUrl(graphId, "projections"));
+  invalidateProjections(graphId);
   return res;
 }
 
@@ -288,7 +294,7 @@ export async function discardDeadLettersApi(
     method: "POST",
     body: JSON.stringify(deliveryIds === undefined ? {} : { deliveryIds }),
   });
-  invalidate(graphUrl(graphId, "projections"));
+  invalidateProjections(graphId);
   return res;
 }
 

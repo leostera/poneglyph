@@ -1,13 +1,14 @@
-import { Badge, Banner, Button, Empty, LayerCard, Table } from "@cloudflare/kumo";
+import { Badge, Banner, Breadcrumbs, Button, Empty, LayerCard, Table, Tooltip } from "@cloudflare/kumo";
 import { ArrowsClockwiseIcon, PauseIcon, PlayIcon, TrashIcon } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import {
   backfillProjectionApi, discardDeadLettersApi, loadDeadLettersApi, replayProjectionApi,
-  startProjectionApi, stopProjectionApi, useProjections,
-  type GraphDetail, type ProjectionDeadLetter, type ProjectionState,
+  startProjectionApi, stopProjectionApi, useAllProjections, useGraphs, useProjections,
+  type GraphDetail, type ProjectionDeadLetter, type ProjectionState, type Resource,
 } from "../api.ts";
 import { compact, duration, since, whole } from "../format.ts";
-import { Page, SectionTitle, Stat, TableCard } from "../layout.tsx";
+import { Crumbs, Page, PageHeader, SectionTitle, Stat, TableCard } from "../layout.tsx";
+import { graphPath } from "../router.ts";
 import { Code, LoadingRows, Problem } from "../ui.tsx";
 import { Lag, None } from "./graphs.tsx";
 
@@ -21,7 +22,8 @@ export default defineConfig({
       "entities-r2": {
         graph: "onepiece",
         select: { entityKind: "onepiece:class:crew" },
-        sink: { kind: "r2", bucket: "my-entities-export", prefix: "entities/" },
+        // Writes entities/{ns}/{kind}/{id}.json by default
+        sink: { kind: "r2", bucket: "my-entities-export" },
       },
       "crew-sync": {
         graph: "onepiece",
@@ -32,12 +34,64 @@ export default defineConfig({
   }),
 });`;
 
+type SelectedDlq = Readonly<{ graph: string; name: string }>;
+
+export function ProjectionsPage() {
+  const projections = useAllProjections();
+  const graphs = useGraphs();
+  const writableGraphs = new Set((graphs.data ?? []).filter((g) => g.permissions.includes("write")).map((g) => g.id));
+
+  return (
+    <Page>
+      <Crumbs>
+        <Breadcrumbs>
+          <Breadcrumbs.Current>Projections</Breadcrumbs.Current>
+        </Breadcrumbs>
+      </Crumbs>
+      <PageHeader
+        title="Projections"
+        subtitle="Asynchronous pipelines watching published watermarks across graphs to push entity changes to Worker RPC sinks or R2."
+      />
+      <ProjectionsPanel
+        projections={projections}
+        showGraphColumn
+        canWriteGraph={(graphId) => writableGraphs.has(graphId)}
+        emptyTitle="No projections configured"
+      />
+    </Page>
+  );
+}
+
 export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: GraphDetail | undefined }) {
   const projections = useProjections(graphId);
   const canWrite = graph?.permissions.includes("write") ?? false;
+
+  return (
+    <Page>
+      <ProjectionsPanel
+        projections={projections}
+        showGraphColumn={false}
+        canWriteGraph={() => canWrite}
+        emptyTitle="No projections configured for this graph"
+      />
+    </Page>
+  );
+}
+
+function ProjectionsPanel({
+  projections,
+  showGraphColumn,
+  canWriteGraph,
+  emptyTitle,
+}: {
+  projections: Resource<readonly ProjectionState[]>;
+  showGraphColumn: boolean;
+  canWriteGraph: (graphId: string) => boolean;
+  emptyTitle: string;
+}) {
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<Error | null>(null);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<SelectedDlq | null>(null);
   const [deadLetters, setDeadLetters] = useState<readonly ProjectionDeadLetter[] | null>(null);
   const [loadingDlq, setLoadingDlq] = useState(false);
 
@@ -46,10 +100,10 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
   const deliveredEntities = items.reduce((n, p) => n + p.counters.deliveredEntities, 0);
   const totalDeadLetters = items.reduce((n, p) => n + p.counters.deadLetters, 0);
 
-  async function refreshDeadLetters(name: string) {
+  async function refreshDeadLetters(target: SelectedDlq) {
     setLoadingDlq(true);
     try {
-      setDeadLetters(await loadDeadLettersApi(graphId, name));
+      setDeadLetters(await loadDeadLettersApi(target.graph, target.name));
     } catch (error) {
       setActionError(error instanceof Error ? error : new Error(String(error)));
     } finally {
@@ -61,15 +115,15 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
     if (expanded !== null) void refreshDeadLetters(expanded);
     else setDeadLetters(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expanded, graphId]);
+  }, [expanded?.graph, expanded?.name]);
 
-  async function runAction(key: string, fn: () => Promise<unknown>, reloadDlqFor?: string) {
+  async function runAction(key: string, fn: () => Promise<unknown>, reloadDlqFor?: SelectedDlq) {
     setBusy(key);
     setActionError(null);
     try {
       await fn();
       projections.reload();
-      if (reloadDlqFor !== undefined && expanded === reloadDlqFor) {
+      if (reloadDlqFor !== undefined && expanded !== null && expanded.graph === reloadDlqFor.graph && expanded.name === reloadDlqFor.name) {
         await refreshDeadLetters(reloadDlqFor);
       }
     } catch (error) {
@@ -80,30 +134,26 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
   }
 
   if (projections.error && projections.data === undefined) {
-    return (
-      <Page>
-        <Problem error={projections.error} onRetry={projections.reload} />
-      </Page>
-    );
+    return <Problem error={projections.error} onRetry={projections.reload} />;
   }
 
   if (projections.data !== undefined && items.length === 0) {
     return (
-      <Page>
-        <Empty
-          title="No projections configured for this graph"
-          description="Declare projections statically in cloudflare.config.ts to stream watermark-sealed entity changes to a bound Worker RPC sink or an R2 bucket."
-          contents={<Code lang="typescript" code={EXAMPLE_CONFIG} />}
-        />
-      </Page>
+      <Empty
+        title={emptyTitle}
+        description="Declare projections statically in cloudflare.config.ts to stream watermark-sealed entity changes to a bound Worker RPC sink or an R2 bucket."
+        contents={<Code lang="typescript" code={EXAMPLE_CONFIG} />}
+      />
     );
   }
 
+  const colCount = showGraphColumn ? 10 : 9;
+
   return (
-    <Page>
+    <>
       <LayerCard className="p-0">
         <div className="grid grid-cols-2 divide-kumo-line md:grid-cols-4 md:divide-x">
-          <Stat label="Projections" value={projections.data ? whole(items.length) : undefined} note="configured for this graph" />
+          <Stat label="Projections" value={projections.data ? whole(items.length) : undefined} note={showGraphColumn ? "across readable graphs" : "configured for this graph"} />
           <Stat label="Running" value={projections.data ? whole(runningCount) : undefined} note={projections.data ? `${items.length - runningCount} paused or errored` : undefined} />
           <Stat label="Delivered entities" value={projections.data ? compact(deliveredEntities) : undefined} note="across live, backfill, and replay" />
           <Stat label="Dead letters" value={projections.data ? whole(totalDeadLetters) : undefined} note="batches awaiting replay or discard" />
@@ -116,7 +166,7 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
         <div className="flex items-center justify-between gap-3">
           <SectionTitle
             title="Configured projections"
-            note="Projections watch the graph's published watermark, deduplicate changed entity IDs per batch, and deliver them asynchronously without slowing writes."
+            note="Projections watch each graph's published watermark, deduplicate changed entity IDs per batch, and deliver them asynchronously without slowing writes."
           />
           <Button
             variant="secondary"
@@ -136,6 +186,7 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
             <Table.Header>
               <Table.Row>
                 <Table.Head>Projection</Table.Head>
+                {showGraphColumn && <Table.Head>Graph</Table.Head>}
                 <Table.Head>Status</Table.Head>
                 <Table.Head>Sink</Table.Head>
                 <Table.Head>Selector</Table.Head>
@@ -147,17 +198,26 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
               </Table.Row>
             </Table.Header>
             <Table.Body>
-              {projections.data === undefined && <LoadingRows columns={9} rows={2} />}
+              {projections.data === undefined && <LoadingRows columns={colCount} rows={2} />}
               {items.map((p) => {
-                const isOpen = expanded === p.name;
+                const rowKey = `${p.graph}/${p.name}`;
+                const canWrite = canWriteGraph(p.graph);
+                const isOpen = expanded !== null && expanded.graph === p.graph && expanded.name === p.name;
                 return (
-                  <Table.Row key={p.name}>
+                  <Table.Row key={rowKey}>
                     <Table.Cell className="font-mono text-sm font-medium text-kumo-default">
                       <div>{p.name}</div>
                       {p.lastDeliveryAt !== null && (
                         <div className="text-xs font-normal text-kumo-subtle">last delivered {since(p.lastDeliveryAt)}</div>
                       )}
                     </Table.Cell>
+                    {showGraphColumn && (
+                      <Table.Cell className="font-mono text-sm">
+                        <a className="text-kumo-link hover:underline" href={graphPath(p.graph, "projections")}>
+                          {p.graph}
+                        </a>
+                      </Table.Cell>
+                    )}
                     <Table.Cell>
                       <StatusBadge status={p.status} />
                     </Table.Cell>
@@ -170,7 +230,7 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
                       <SelectorSummary select={p.select} />
                     </Table.Cell>
                     <Table.Cell>
-                      {p.lagMs === null ? <None /> : <Lag ms={p.lagMs} />}
+                      <ProjectionLag projection={p} />
                       <div className="font-mono text-xs text-kumo-subtle">
                         wm {whole(p.cursorWatermark)} / {whole(p.graphWatermark)}
                       </div>
@@ -192,7 +252,7 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
                         <Button
                           variant="outline"
                           size="sm"
-                          onClick={() => setExpanded(isOpen ? null : p.name)}
+                          onClick={() => setExpanded(isOpen ? null : { graph: p.graph, name: p.name })}
                         >
                           <Badge variant="error">{whole(p.counters.deadLetters)}</Badge>
                           <span className="ml-1.5">{isOpen ? "Hide" : "Inspect"}</span>
@@ -207,7 +267,7 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
                             size="sm"
                             disabled={!canWrite || busy !== null}
                             icon={<PauseIcon />}
-                            onClick={() => void runAction(`stop:${p.name}`, () => stopProjectionApi(graphId, p.name))}
+                            onClick={() => void runAction(`stop:${rowKey}`, () => stopProjectionApi(p.graph, p.name))}
                           >
                             Stop
                           </Button>
@@ -217,27 +277,37 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
                             size="sm"
                             disabled={!canWrite || busy !== null}
                             icon={<PlayIcon />}
-                            onClick={() => void runAction(`start:${p.name}`, () => startProjectionApi(graphId, p.name))}
+                            onClick={() => void runAction(`start:${rowKey}`, () => startProjectionApi(p.graph, p.name))}
                           >
                             Start
                           </Button>
                         )}
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={!canWrite || busy !== null}
-                          onClick={() => void runAction(`backfill:${p.name}`, () => backfillProjectionApi(graphId, p.name))}
-                        >
-                          Backfill
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={!canWrite || busy !== null}
-                          onClick={() => void runAction(`replay:${p.name}`, () => replayProjectionApi(graphId, p.name, { mode: "from-start" }))}
-                        >
-                          Replay log
-                        </Button>
+                        <Tooltip
+                          content="Scan currently active entities in the index once (fast; skips retracted entities)"
+                          render={(
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={!canWrite || busy !== null}
+                              onClick={() => void runAction(`backfill:${rowKey}`, () => backfillProjectionApi(p.graph, p.name))}
+                            >
+                              Backfill
+                            </Button>
+                          )}
+                        />
+                        <Tooltip
+                          content="Reset cursor to 0 and reprocess every historical write & retraction from the partition log"
+                          render={(
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={!canWrite || busy !== null}
+                              onClick={() => void runAction(`replay:${rowKey}`, () => replayProjectionApi(p.graph, p.name, { mode: "from-start" }))}
+                            >
+                              Replay log
+                            </Button>
+                          )}
+                        />
                       </div>
                     </Table.Cell>
                   </Table.Row>
@@ -248,8 +318,8 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
         </TableCard>
 
         {items.filter((p) => p.lastError !== null).map((p) => (
-          <Banner key={`err-${p.name}`} variant="alert">
-            <span className="font-mono font-medium">{p.name}</span>: {p.lastError}
+          <Banner key={`err-${p.graph}/${p.name}`} variant="alert">
+            <span className="font-mono font-medium">{showGraphColumn ? `${p.graph}/${p.name}` : p.name}</span>: {p.lastError}
           </Banner>
         ))}
       </section>
@@ -258,15 +328,15 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
         <section className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-3">
             <SectionTitle
-              title={`Dead letters · ${expanded}`}
+              title={`Dead letters · ${showGraphColumn ? `${expanded.graph}/${expanded.name}` : expanded.name}`}
               note="Batches that exhausted delivery retries. Fix the downstream sink Worker, then replay or discard them."
             />
             <div className="flex gap-2">
               <Button
                 variant="primary"
                 size="sm"
-                disabled={!canWrite || busy !== null || (deadLetters?.length ?? 0) === 0}
-                onClick={() => void runAction(`replay-dlq:${expanded}`, () => replayProjectionApi(graphId, expanded, { mode: "dead-letters" }), expanded)}
+                disabled={!canWriteGraph(expanded.graph) || busy !== null || (deadLetters?.length ?? 0) === 0}
+                onClick={() => void runAction(`replay-dlq:${expanded.graph}/${expanded.name}`, () => replayProjectionApi(expanded.graph, expanded.name, { mode: "dead-letters" }), expanded)}
               >
                 Replay all
               </Button>
@@ -274,8 +344,8 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
                 variant="outline"
                 size="sm"
                 icon={<TrashIcon />}
-                disabled={!canWrite || busy !== null || (deadLetters?.length ?? 0) === 0}
-                onClick={() => void runAction(`discard-dlq:${expanded}`, () => discardDeadLettersApi(graphId, expanded), expanded)}
+                disabled={!canWriteGraph(expanded.graph) || busy !== null || (deadLetters?.length ?? 0) === 0}
+                onClick={() => void runAction(`discard-dlq:${expanded.graph}/${expanded.name}`, () => discardDeadLettersApi(expanded.graph, expanded.name), expanded)}
               >
                 Discard all
               </Button>
@@ -322,10 +392,10 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
                         <Button
                           variant="secondary"
                           size="sm"
-                          disabled={!canWrite || busy !== null}
+                          disabled={!canWriteGraph(expanded.graph) || busy !== null}
                           onClick={() => void runAction(
                             `replay-one:${d.deliveryId}`,
-                            () => replayProjectionApi(graphId, expanded, { mode: "dead-letters", deliveryIds: [d.deliveryId] }),
+                            () => replayProjectionApi(expanded.graph, expanded.name, { mode: "dead-letters", deliveryIds: [d.deliveryId] }),
                             expanded,
                           )}
                         >
@@ -334,10 +404,10 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
                         <Button
                           variant="outline"
                           size="sm"
-                          disabled={!canWrite || busy !== null}
+                          disabled={!canWriteGraph(expanded.graph) || busy !== null}
                           onClick={() => void runAction(
                             `discard-one:${d.deliveryId}`,
-                            () => discardDeadLettersApi(graphId, expanded, [d.deliveryId]),
+                            () => discardDeadLettersApi(expanded.graph, expanded.name, [d.deliveryId]),
                             expanded,
                           )}
                         >
@@ -352,8 +422,17 @@ export function ProjectionsTab({ graphId, graph }: { graphId: string; graph: Gra
           </TableCard>
         </section>
       )}
-    </Page>
+    </>
   );
+}
+
+function ProjectionLag({ projection }: { projection: ProjectionState }) {
+  if (projection.lagMs === null) {
+    return projection.graphWatermark > 0
+      ? <Badge variant="outline">Not synced</Badge>
+      : <None />;
+  }
+  return <Lag ms={projection.lagMs} />;
 }
 
 function StatusBadge({ status }: { status: ProjectionState["status"] }) {

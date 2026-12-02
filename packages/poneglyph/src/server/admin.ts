@@ -466,6 +466,31 @@ export async function listProjections(env: AdminEnv, clientId: string, graphId: 
   return Promise.all(matching.map((c) => projectionStub(env, graphId, c.name).status({ graph: graphId, projection: c.name })));
 }
 
+/** All projections across every graph this client may read (for the top-level Console Projections page). */
+export async function listAllProjections(env: AdminEnv, clientId: string): Promise<ProjectionState[]> {
+  const configs = readProjectionsConfig(env.PROJECTIONS_CONFIG);
+  if (configs.length === 0 || env.PROJECTIONS === undefined) return [];
+  const authorizer = staticAuthorizer(env.GRAPH_GRANTS);
+  const existing = await listGraphs(env, clientId);
+  const graphIds = new Set(existing.map((g) => g.id));
+  for (const config of configs) {
+    for (const g of config.graphs) {
+      if (g === "*") continue;
+      const parsed = parseGraphId(g);
+      if (!parsed.ok) continue;
+      const granted = await authorizer.permissionsFor({ clientId, graphId: parsed.value });
+      if (granted.includes("read")) graphIds.add(parsed.value);
+    }
+  }
+  const pairs: { graph: string; name: string }[] = [];
+  for (const graph of [...graphIds].sort()) {
+    for (const config of configs) {
+      if (projectionMatchesGraph(config, graph)) pairs.push({ graph, name: config.name });
+    }
+  }
+  return Promise.all(pairs.map(({ graph, name }) => projectionStub(env, graph, name).status({ graph, projection: name })));
+}
+
 export async function projectionDeadLetters(
   env: AdminEnv, clientId: string, graphId: string, name: string, limit?: number,
 ): Promise<readonly ProjectionDeadLetter[]> {

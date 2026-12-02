@@ -143,7 +143,7 @@ export interface ProjectionSink {
 
 For each entity ID in a delivered batch:
 1. Reads the entity's active facts from the graph's **latest** published manifest (`Math.max(batch.watermark, latestManifest.watermark)`) so a delayed retry or backfill never overwrites newer state with an older snapshot.
-2. Writes one JSON object to R2 at `${prefix}${graph}/${encodeURIComponent(entity)}.json` with `content-type: application/json`:
+2. Writes one JSON object to R2 at `entities/{ns}/{kind}/{id}.json` by default (i.e. `${prefix}{ns}/{kind}/{id}.json`, with `prefix` defaulting to `"entities/"`; two-part IDs use `graph` as `{ns}` and single-segment / URL IDs use `${graph}/entity/{encodedEntity}.json`) with `content-type: application/json`:
    ```json
    {
      "id": "character:luffy",
