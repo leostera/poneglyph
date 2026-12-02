@@ -100,17 +100,30 @@ afterAll(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-async function driver(path: string, body: unknown): Promise<Response> {
+async function driver(path: string, body: unknown, headers?: Record<string, string>): Promise<Response> {
   const worker = await runtime.getWorker("driver");
-  return worker.fetch(`https://driver.test${path}`, { method: "POST", body: JSON.stringify(body) }) as unknown as Response;
+  return worker.fetch(`https://driver.test${path}`, { method: "POST", ...(headers === undefined ? {} : { headers }), body: JSON.stringify(body) }) as unknown as Response;
+}
+
+const MCP_HEADERS = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+
+async function readMcpJson<T>(response: Response): Promise<T> {
+  const text = await response.text();
+  const ct = response.headers.get("content-type") ?? "";
+  if (ct.includes("text/event-stream")) {
+    const data = text.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).filter(Boolean).pop();
+    assert.ok(data, `empty SSE response: ${text}`);
+    return JSON.parse(data) as T;
+  }
+  return JSON.parse(text) as T;
 }
 
 type ToolResult = { isError: boolean; content: { type: string; text: string }[]; structuredContent?: { result: unknown; logs: string[] } };
 
 async function rpc(method: string, params?: unknown, as = "agent"): Promise<{ result?: unknown; error?: { code: number; message: string } }> {
-  const response = await driver(`/mcp?as=${as}`, { jsonrpc: "2.0", id: 1, method, ...(params === undefined ? {} : { params }) });
+  const response = await driver(`/mcp?as=${as}`, { jsonrpc: "2.0", id: 1, method, ...(params === undefined ? {} : { params }) }, MCP_HEADERS);
   assert.equal(response.status, 200, await response.clone().text());
-  return response.json();
+  return readMcpJson(response);
 }
 
 async function execute(code: string): Promise<ToolResult> {
@@ -243,8 +256,8 @@ describe("the console's hostname, behind Access", () => {
   });
 
   test("agents reach /mcp on the hostname as the console", async () => {
-    const response = await onConsole("/mcp", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "execute", arguments: { code: "return (await poneglyph.graphs()).map((g) => g.id)" } } }) });
-    const answer = await response.json() as { id: number; result: ToolResult };
+    const response = await onConsole("/mcp", { method: "POST", headers: MCP_HEADERS, body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "execute", arguments: { code: "return (await poneglyph.graphs()).map((g) => g.id)" } } }) });
+    const answer = await readMcpJson<{ id: number; result: ToolResult }>(response);
     expect(answer.id).toBe(7);
     expect(answer.result.structuredContent?.result).toEqual(["secret", "tasks"]);
   });

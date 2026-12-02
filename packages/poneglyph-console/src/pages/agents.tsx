@@ -18,7 +18,7 @@ function snippets(agents: Agents, name: string): Record<Client, { code: string; 
     worker: { lang: "typescript", code: `// A Worker in the account reaches /mcp through its binding, as the binding's clientId.
 const response = await env.PONEGLYPH.fetch("https://poneglyph/mcp", {
   method: "POST",
-  headers: { "content-type": "application/json" },
+  headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
   body: JSON.stringify({
     jsonrpc: "2.0", id: 1, method: "tools/call",
     params: { name: "execute", arguments: { code: \`return (await poneglyph.graphs()).map((g) => g.id)\` } },
@@ -37,13 +37,20 @@ async function execute(code: string): Promise<Outcome> {
     response = await fetch("/mcp", {
       method: "POST",
       credentials: "same-origin",
-      headers: { "content-type": "application/json", accept: "application/json" },
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "execute", arguments: { code } } }),
     });
   } catch {
     throw new ApiError(0, "The instance did not answer. If your Cloudflare Access session has expired, reload the page to sign in again.");
   }
-  const body = await response.json().catch(() => null) as { result?: { isError: boolean; content: { text: string }[] }; error?: { message: string } } | null;
+  const rawText = await response.text();
+  const payload = response.headers.get("content-type")?.includes("text/event-stream")
+    ? rawText.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).filter(Boolean).pop() ?? ""
+    : rawText;
+  const parsePayload = (text: string): { result?: { isError: boolean; content: { text: string }[] }; error?: { message: string } } | null => {
+    try { return JSON.parse(text) as { result?: { isError: boolean; content: { text: string }[] }; error?: { message: string } }; } catch { return null; }
+  };
+  const body = parsePayload(payload);
   const ms = Math.round(performance.now() - started);
   if (!response.ok || body === null) throw new ApiError(response.status, `/mcp answered ${response.status}`);
   if (body.error) return { ok: false, text: body.error.message, ms };

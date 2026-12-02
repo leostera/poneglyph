@@ -4,7 +4,7 @@
 
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
-import { evaluateDatalog, type Binding } from "../../src/datalog/evaluator.js";
+import { evaluateDatalog, QueryResultLimitExceeded, type Binding } from "../../src/datalog/evaluator.js";
 import type { FactLookup, FactSource, FactTuple, FactValueSetLookup } from "../../src/datalog/fact-source.js";
 import { parseDatalogQuery } from "../../src/datalog/parser.js";
 import {
@@ -299,6 +299,53 @@ describe("PBT Round 2: Datalog parser, value algebra & evaluator oracle", () => 
         expect(["string", "integer", "decimal"]).toContain(b.type);
       }),
       { numRuns: 200 },
+    );
+  });
+
+  test("wildcards, repeated-variable self-joins, escaped string literals & maxResults boundary match oracle", async () => {
+    const arbFacts = fc.array(
+      fc.record({
+        entity: fc.constantFrom(...ENTITIES),
+        field: fc.constantFrom(...FIELDS),
+        value: arbTestFactValue,
+      }),
+      { minLength: 1, maxLength: 16 },
+    );
+
+    await fc.assert(
+      fc.asyncProperty(
+        arbFacts,
+        fc.constantFrom(...FIELDS),
+        fc.integer({ min: 1, max: 6 }),
+        async (facts, f0, maxResults) => {
+          // 1. Wildcard `_` in entity or value position matches oracle
+          const qWild = `'${f0}'(E, _)`;
+          expect(await runEval(qWild, facts, true)).toEqual(oracleEvaluate(qWild, facts));
+          const qWildEnt = `'${f0}'(_, V)`;
+          expect(await runEval(qWildEnt, facts, true)).toEqual(oracleEvaluate(qWildEnt, facts));
+
+          // 2. Repeated variable in the same atom (reflexive self-edge `'f0'(X, X)`) matches oracle
+          const qSelf = `'${f0}'(X, X)`;
+          expect(await runEval(qSelf, facts, true)).toEqual(oracleEvaluate(qSelf, facts));
+
+          // 3. maxResults boundary: succeeds iff total <= maxResults, throws QueryResultLimitExceeded iff total > maxResults
+          const allMatches = oracleEvaluate(qWild, facts);
+          const parsed = parseDatalogQuery(qWild);
+          expect(parsed.ok).toBe(true);
+          if (!parsed.ok) return;
+          const runWithCap = async () => {
+            const out: Binding[] = [];
+            for await (const b of evaluateDatalog(parsed.value, makeFactSource(facts, true), { maxResults })) out.push(b);
+            return out.length;
+          };
+          if (allMatches.length > maxResults) {
+            await expect(runWithCap()).rejects.toThrow(QueryResultLimitExceeded);
+          } else {
+            expect(await runWithCap()).toBe(allMatches.length);
+          }
+        },
+      ),
+      { numRuns: 150 },
     );
   });
 });

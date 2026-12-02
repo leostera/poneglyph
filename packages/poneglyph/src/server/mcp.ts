@@ -1,13 +1,13 @@
-// The instance's MCP endpoint, code first. It has one tool, `execute`: the agent writes JavaScript
-// against a typed, read-only API of the instance, and gets back what the code returns and logs.
-// One call can then list graphs, read a schema, run several queries and join them, instead of a
-// round trip through the model for each. The code runs in a Dynamic Worker with no network; its only
-// way out is the API, which acts as the caller's client id, so the grants decide what it reads.
-//
-// The transport is MCP's streamable HTTP, stateless: every request is a POST of one JSON-RPC
-// message, answered with JSON. There is no session and no server-sent stream.
+// The instance's MCP endpoint, code first, served through Cloudflare's Agents SDK MCP handler
+// (`agents/mcp/server` + `@modelcontextprotocol/server`). It has one tool, `execute`: the agent
+// writes JavaScript against a typed, read-only API of the instance, and gets back what the code
+// returns and logs. The code runs in a Dynamic Worker with no network; its only way out is the
+// API, which acts as the caller's client id, so the grants decide what it reads.
 
-export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"] as const;
+import { McpServer } from "@modelcontextprotocol/server";
+import { createMcpHandler } from "agents/mcp/server";
+import { z } from "zod";
+
 const MAX_REQUEST_BYTES = 256_000;
 const MAX_RESULT_BYTES = 2_000_000;
 const MAX_LOGS = 200;
@@ -81,65 +81,64 @@ export const EXECUTE = {
   name: "execute",
   title: "Run code against this Poneglyph instance",
   description: `Runs JavaScript against this Poneglyph instance and returns what it returns, with anything it logged. Write the body of an async function: await the API below, filter and join in code, and return a small value. It comes back as JSON: bigints as numbers, or as strings of digits past 2^53; Dates as ISO strings; bytes as arrays. The code runs in a sandbox with no network, and the API is read-only.\n\n${API_TYPES}\n\nExample:\n${EXAMPLE}`,
-  inputSchema: {
-    type: "object",
-    properties: { code: { type: "string", description: "The body of an async function. `return` the result." } },
-    required: ["code"],
-    additionalProperties: false,
-  },
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 } as const;
 
-type JsonRpcId = string | number;
-const answer = (id: JsonRpcId, result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
-const failure = (id: JsonRpcId | null, code: number, message: string, status = 200) => Response.json({ jsonrpc: "2.0", id, error: { code, message } }, { status });
+function createServer(run: Runner, version: string): McpServer {
+  const server = new McpServer(
+    { name: "poneglyph", title: "Poneglyph", version },
+    { instructions: INSTRUCTIONS },
+  );
 
-/** Answers one MCP request. `version` is the instance's, for the server's info. */
-export async function handleMcp(request: Request, run: Runner, version: string): Promise<Response> {
-  if (request.method !== "POST") return new Response("MCP over streamable HTTP takes POST only; this server sends no stream\n", { status: 405, headers: { allow: "POST" } });
-  const length = Number(request.headers.get("content-length") ?? "0");
-  if (length > MAX_REQUEST_BYTES) return failure(null, -32600, `an MCP request is at most ${MAX_REQUEST_BYTES} bytes`, 413);
-  const text = await request.text();
-  if (text.length > MAX_REQUEST_BYTES) return failure(null, -32600, `an MCP request is at most ${MAX_REQUEST_BYTES} bytes`, 413);
-  let message: unknown;
-  try {
-    message = JSON.parse(text);
-  } catch {
-    return failure(null, -32700, "the request is not JSON", 400);
-  }
-  if (Array.isArray(message)) return failure(null, -32600, "batches are not supported", 400);
-  if (typeof message !== "object" || message === null || (message as { jsonrpc?: unknown }).jsonrpc !== "2.0") return failure(null, -32600, "not a JSON-RPC 2.0 message", 400);
-  const { id, method, params } = message as { id?: JsonRpcId; method?: unknown; params?: Record<string, unknown> };
-  // A notification, or a response to a request this server never sends.
-  if (id === undefined || id === null) return new Response(null, { status: 202 });
-  switch (method) {
-    case "initialize": {
-      const asked = params?.["protocolVersion"];
-      const protocolVersion = PROTOCOL_VERSIONS.find((v) => v === asked) ?? PROTOCOL_VERSIONS[0];
-      return answer(id, { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: { name: "poneglyph", title: "Poneglyph", version }, instructions: INSTRUCTIONS });
-    }
-    case "ping":
-      return answer(id, {});
-    case "tools/list":
-      return answer(id, { tools: [EXECUTE] });
-    case "tools/call": {
-      if (params?.["name"] !== EXECUTE.name) return failure(id, -32602, `unknown tool ${JSON.stringify(params?.["name"])}; the only tool is execute`);
-      const code = (params["arguments"] as { code?: unknown } | undefined)?.code;
-      if (typeof code !== "string" || code.trim().length === 0) return failure(id, -32602, "execute takes { code: string }");
-      return answer(id, toolResult(await run(code)));
-    }
-    default:
-      return failure(id, -32601, `no method ${JSON.stringify(method)}`);
-  }
+  server.registerTool(
+    EXECUTE.name,
+    {
+      title: EXECUTE.title,
+      description: EXECUTE.description,
+      inputSchema: {
+        code: z.string().trim().min(1, "execute takes { code: string }").describe("The body of an async function. `return` the result."),
+      },
+      annotations: { ...EXECUTE.annotations },
+    },
+    async ({ code }) => toolResult(await run(code)),
+  );
+
+  return server;
+}
+
+/** Answers one MCP request via Cloudflare's Agents SDK stateless MCP handler. */
+export async function handleMcp(
+  request: Request,
+  env: unknown,
+  ctx: ExecutionContext,
+  run: Runner,
+  version: string,
+): Promise<Response> {
+  const handler = createMcpHandler(() => createServer(run, version), {
+    route: "/mcp",
+    maxRequestBodySize: MAX_REQUEST_BYTES,
+    corsOptions: false,
+    // Upstream middleware enforces Cloudflare Access + isCrossSiteWrite for console hostname requests,
+    // while internal service bindings arrive without browser Origin headers.
+    allowedOriginHostnames: "*",
+  });
+  return handler(request, env, ctx);
 }
 
 function toolResult(outcome: RunResult) {
   const body = outcome.ok ? { result: outcome.result, logs: outcome.logs } : { error: outcome.error, logs: outcome.logs };
   const text = JSON.stringify(body, null, 1);
   if (new TextEncoder().encode(text).byteLength > MAX_RESULT_BYTES) {
-    return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: `the result is over ${MAX_RESULT_BYTES} bytes: return less, such as a count or the first rows`, logs: outcome.logs }) }] };
+    return {
+      isError: true,
+      content: [{ type: "text" as const, text: JSON.stringify({ error: `the result is over ${MAX_RESULT_BYTES} bytes: return less, such as a count or the first rows`, logs: outcome.logs }) }],
+    };
   }
-  return { isError: !outcome.ok, content: [{ type: "text", text }], ...(outcome.ok ? { structuredContent: body } : {}) };
+  return {
+    isError: !outcome.ok,
+    content: [{ type: "text" as const, text }],
+    ...(outcome.ok ? { structuredContent: body } : {}),
+  };
 }
 
 /** The agent's code as a function body: without Markdown fences, and an async arrow function called. */

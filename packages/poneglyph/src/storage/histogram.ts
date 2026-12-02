@@ -26,14 +26,20 @@ export class Histogram {
   private maxMs = 0;
 
   record(ms: number): void {
-    const bucket = Math.min(MAX_BUCKET_MS, Math.max(0, Math.floor(ms)));
+    if (!Number.isFinite(ms)) return;
+    const clamped = Math.max(0, ms);
+    const bucket = Math.min(MAX_BUCKET_MS, Math.floor(clamped));
     this.counts.set(bucket, (this.counts.get(bucket) ?? 0) + 1);
-    if (ms > this.maxMs) this.maxMs = ms;
+    if (clamped > this.maxMs) this.maxMs = clamped;
   }
 
   merge(other: HistogramData): void {
-    for (const [bucket = 0, count = 0] of other.buckets) this.counts.set(bucket, (this.counts.get(bucket) ?? 0) + count);
-    if (other.maxMs > this.maxMs) this.maxMs = other.maxMs;
+    for (const [bucket = 0, count = 0] of other.buckets) {
+      if (!Number.isFinite(bucket) || !Number.isFinite(count) || count <= 0) continue;
+      const clampedBucket = Math.min(MAX_BUCKET_MS, Math.max(0, Math.floor(bucket)));
+      this.counts.set(clampedBucket, (this.counts.get(clampedBucket) ?? 0) + count);
+    }
+    if (Number.isFinite(other.maxMs) && other.maxMs > this.maxMs) this.maxMs = other.maxMs;
   }
 
   toData(): HistogramData {

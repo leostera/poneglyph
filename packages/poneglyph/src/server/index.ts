@@ -174,14 +174,14 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
       } catch {
         return plain("Graph access denied", 403);
       }
-      return url.pathname === "/mcp" ? handleMcp(request, (code) => this.#run(clientId, code), VERSION) : plain("Not found", 404);
+      return url.pathname === "/mcp" ? handleMcp(request, this.env, this.ctx, (code) => this.#run(clientId, code), VERSION) : plain("Not found", 404);
     }
     const config = consoleConfig(this.env.CONSOLE);
     if (config === null || url.hostname !== config.hostname) return plain("Not found", 404);
     const viewer = await authenticate(request, config);
     if (isRefusal(viewer)) return plain(viewer.reason, viewer.status);
     if (isCrossSiteWrite(request)) return plain("Cross-site writes are refused", 403);
-    if (url.pathname === "/mcp") return handleMcp(request, (code) => this.#run(config.clientId, code), VERSION);
+    if (url.pathname === "/mcp") return handleMcp(request, this.env, this.ctx, (code) => this.#run(config.clientId, code), VERSION);
     if (url.pathname.startsWith("/api/")) return handleConsoleApi(request, this.env, config, viewer);
     return serveConsole(request);
   }
