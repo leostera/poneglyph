@@ -1,0 +1,9 @@
+% `packages/poneglyph/src/cloudflare.ts` stays usable in Node without `cloudflare:workers`.
+%
+% Users import `@leostera/poneglyph/cloudflare` inside `cloudflare.config.ts` in Node.
+% Any module transitively imported by `cloudflare.ts` must not import `cloudflare:workers`.
+
+reachable("packages/poneglyph/src/cloudflare.ts").
+reachable(To) :- reachable(From), ts:resolved(From, _, To).
+
+reachable(File), ts:import(File, _, "cloudflare:workers", _, Line)

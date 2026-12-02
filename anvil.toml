@@ -1,0 +1,30 @@
+# anvil: rules over this program's graph. See https://github.com/leostera/anvil.
+
+[project]
+# The cache's project id. Default: the Git repository's root commit.
+# id = "my-project"
+
+[files]
+# Excluded from the program, as globs relative to this file.
+exclude = [
+  "docs/rfds/RFD0004-evidence/**",
+  "packages/poneglyph-bench/**",
+  "packages/write-path-bench/**",
+  "**/dist/**",
+  "**/.cloudflare/**",
+]
+
+[rules]
+# The rule packs anvil ships that are checked: `anvil rules --packs` lists them.
+packs = ["typescript", "structure"]
+# Where the project's own rules are: one <rule>.dl file per rule.
+dir = ".anvil/rules"
+# Rules whose violations are reported but don't fail `anvil check`, rules that fail it,
+# and rules that aren't run. A pack's rule is named `<pack>/<rule>`.
+warn = []
+deny = [
+  "cloudflare-config-node-safe",
+  "client-sdk-node-safe",
+  "domain-no-storage-or-server",
+]
+off = []

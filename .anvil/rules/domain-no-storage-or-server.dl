@@ -1,0 +1,8 @@
+% `packages/poneglyph/src/domain/` holds pure domain types and must not import from `storage/` or `server/`.
+%
+% Keep domain values, identifiers, read tokens, and parsers independent of Durable Object storage and HTTP/RPC servers.
+
+forbidden_target(Target) :- ts:import(_, _, Target, _, _), startsWith(Target, "packages/poneglyph/src/storage/").
+forbidden_target(Target) :- ts:import(_, _, Target, _, _), startsWith(Target, "packages/poneglyph/src/server/").
+
+ts:import(File, _, Target, _, Line), startsWith(File, "packages/poneglyph/src/domain/"), forbidden_target(Target)

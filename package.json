@@ -38,6 +38,7 @@
     "test:battery": "bun run typecheck && bun run build:examples && vitest run --config vitest.config.ts",
     "test": "bun run test:battery",
     "check": "bun run test:battery",
-    "specs:check": "spock test specs"
+    "specs:check": "spock test specs",
+    "anvil:check": "anvil check"
   }
 }
