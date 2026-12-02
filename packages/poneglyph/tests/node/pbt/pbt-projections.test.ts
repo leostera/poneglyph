@@ -4,8 +4,9 @@
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import {
-  DEFAULT_R2_PREFIX, parseProjectionsConfig, projectionEntityKey, projectionMatchesGraph,
-} from "../../src/domain/projection.js";
+  DEFAULT_R2_PREFIX, projectionEntityKey, projectionMatchesGraph,
+} from "../../../src/domain/projection.js";
+import { parseProjectionsConfig } from "../../../src/projection-config.js";
 
 const arbSafeSeg = fc.stringMatching(/^[a-z][a-z0-9_-]{0,10}$/);
 const arbGraphId = fc.stringMatching(/^[a-z](?:[a-z0-9-]{0,10}[a-z0-9])?$/);

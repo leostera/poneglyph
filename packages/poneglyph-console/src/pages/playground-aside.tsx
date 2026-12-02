@@ -82,7 +82,7 @@ function HistoryList({ onLoad }: { onLoad: (query: string, graphs: Scope) => voi
 
 function GraphFields({ graph, titled, onField }: { graph: string; titled: boolean; onField: (field: string) => void }) {
   const schema = useSchema(graph);
-  const fields = usedFields(schema.data).filter((f) => predicate(f) !== null).sort();
+  const fields = usedFields(schema.data).filter((f) => predicate(f) !== null).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return (
     <section className="flex flex-col gap-1">
       {titled && <h3 className="font-mono text-xs text-kumo-subtle">{graph}</h3>}

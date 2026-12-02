@@ -18,7 +18,7 @@ import { createInterface } from "node:readline";
 import { build } from "esbuild";
 import { Log, LogLevel, Miniflare } from "miniflare";
 import { createServer, type Plugin } from "vite";
-import { accessKeys, personClaims } from "../../poneglyph/tests/node/access-keys.ts";
+import { accessKeys, personClaims } from "../../poneglyph/tests/node/support/access-keys.ts";
 import { ONE_PIECE_SCHEMA } from "./onepiece-schema.ts";
 import { queryStats, RANGES, traffic, type Dimension, type Filters, type Range } from "./sample-traffic.ts";
 
@@ -78,25 +78,29 @@ if (process.argv.includes("--load") || process.argv.includes("--schema")) {
  * console's own origin. The instance records no traffic yet, so the Observability pages' traffic
  * and queries are sample data from here (scripts/sample-traffic.ts).
  */
+async function forwardDevRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  try {
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(req.headers)) if (typeof value === "string" && name !== "host" && name !== "origin") headers.set(name, value);
+    headers.set("cf-access-jwt-assertion", await keys.sign(personClaims(TEAM, AUD, "you@example.com")));
+    const body = req.method === "GET" || req.method === "HEAD" ? undefined : await read(req);
+    const response = await runtime.dispatchFetch(`https://${HOSTNAME}${req.url}`, { method: req.method ?? "GET", headers, ...(body === undefined ? {} : { body }) } as never);
+    res.statusCode = response.status;
+    response.headers.forEach((value, name) => res.setHeader(name, value));
+    res.end(Buffer.from(await response.arrayBuffer()));
+  } catch (error: unknown) {
+    res.statusCode = 502;
+    res.end(String(error));
+  }
+}
+
 const instance: Plugin = {
   name: "poneglyph-instance",
   configureServer(server) {
     server.middlewares.use((req, res, next) => {
       if (req.url === undefined || !(req.url.startsWith("/api/") || req.url === "/mcp")) return next();
       if (req.url.startsWith("/api/observability/")) return sample(new URL(req.url, "http://console.localhost"), res);
-      void (async () => {
-        const headers = new Headers();
-        for (const [name, value] of Object.entries(req.headers)) if (typeof value === "string" && name !== "host" && name !== "origin") headers.set(name, value);
-        headers.set("cf-access-jwt-assertion", await keys.sign(personClaims(TEAM, AUD, "you@example.com")));
-        const body = req.method === "GET" || req.method === "HEAD" ? undefined : await read(req);
-        const response = await runtime.dispatchFetch(`https://${HOSTNAME}${req.url}`, { method: req.method!, headers, ...(body === undefined ? {} : { body }) } as never);
-        res.statusCode = response.status;
-        response.headers.forEach((value, name) => res.setHeader(name, value));
-        res.end(Buffer.from(await response.arrayBuffer()));
-      })().catch((error: unknown) => {
-        res.statusCode = 502;
-        res.end(String(error));
-      });
+      void forwardDevRequest(req, res);
     });
   },
 };

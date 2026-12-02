@@ -26,7 +26,7 @@ Architectural decisions align with [RFD0008](docs/rfds/RFD0008-fast-state-facts.
 - Commit often, commit eagerly, and use conventional commit messages.
 - Prefer small, explicit architectural steps over broad speculative refactors.
 - Model new transaction, publication, layout, and projection protocols as [spock](https://github.com/leostera/spock) specs in `specs/` before building them—paired with failing bug models (`expect = invariant(...);` / `expect = property;`)—and keep `bun run specs:check` (`spock test specs`) passing. A bounded model check is not whole-protocol safety, implementation refinement or a performance proof; tests mirror the specs. See `specs/README.md`.
-- Run `bun run anvil:check` (`anvil check`) after edits to verify code-graph invariants (`anvil.toml`, `.anvil/rules/*.dl`, and `.anvil/baseline.json`), and fix any new violations before finishing a task.
+- Run `bun run semguard:check` (`semguard check`) after edits to verify code-graph invariants (`semguard.toml`, `.semguard/rules/*.dl`, and `.semguard/baseline.json`), and fix any new violations before finishing a task.
 - Preserve append-only semantics in new designs. Do not introduce mutable source-of-truth entity tables as the primary model.
 - Treat facts as durable truth, entities as derived views, and projections as replayable workers.
 - Keep Cloudflare resource changes scoped to explicitly authorized account/resources. Throwaway validation deploys go to `lostera-individual-account`, on `*.lostera.me.cloudflare.dev` behind Access. Run local gates before deploying; never delete durable resources without separate approval.

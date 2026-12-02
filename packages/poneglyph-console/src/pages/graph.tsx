@@ -5,8 +5,8 @@ import { api, graphUrl, usedFields, usePost, useResource, useSchema, type GraphD
 import { compact, duration, since, whole } from "../format.ts";
 import { AsideSection, CopyButton, Crumbs, Divider, Figure, Figures, Page, PageHeader, SearchRow, SectionTitle, Stat, TabBar, TableCard, WithAside } from "../layout.tsx";
 import { graphPath, navigate } from "../router.ts";
-import { Code, CodeEditor, Datalog, LoadingRows, Problem, RFD, Value, predicate, variablesOf } from "../ui.tsx";
-import { ConnectDialog, Lag, None } from "./graphs.tsx";
+import { Code, CodeEditor, Datalog, LoadingRows, None, Problem, RFD, Value, predicate, variablesOf } from "../ui.tsx";
+import { ConnectDialog, Lag } from "./graphs.tsx";
 import { ProjectionsTab } from "./projections.tsx";
 import { SchemaTab } from "./schema.tsx";
 

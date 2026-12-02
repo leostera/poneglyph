@@ -52,7 +52,7 @@ export function canonicalValue(value: FactValue): string {
 function canonical(value: FactValue): unknown {
   switch (value.type) {
     case "list": return { type: "list", value: value.value.map(canonical) };
-    case "map": return { type: "map", value: Object.keys(value.value).sort().map((k) => [k, canonical(value.value[k]!)]) };
+    case "map": return { type: "map", value: Object.keys(value.value).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((k) => [k, canonical(value.value[k]!)]) };
     case "null": return { type: "null" };
     default: return { type: value.type, value: value.value };
   }

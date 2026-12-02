@@ -135,9 +135,9 @@ describe("bounded positive Datalog subset", () => {
     } finally {
       clearTimeout(scanFallback);
     }
-    const triples = rows.map((row) => [stringValue(row, "Page"), stringValue(row, "TargetTitle"), stringValue(row, "TargetPage")]).sort();
+    const triples = rows.map((row) => [stringValue(row, "Page"), stringValue(row, "TargetTitle"), stringValue(row, "TargetPage")]).sort((a, b) => a.join("\0").localeCompare(b.join("\0")));
     const nami = [luffy, "Nami", "wiki:onepiece:page:nami"];
-    expect(triples).toEqual([nami, nami, ...targets.slice(1).map((title) => [luffy, title, `wiki:onepiece:page:${title.toLowerCase()}`])].sort());
+    expect(triples).toEqual([nami, nami, ...targets.slice(1).map((title) => [luffy, title, `wiki:onepiece:page:${title.toLowerCase()}`])].sort((a, b) => a.join("\0").localeCompare(b.join("\0"))));
     expect(maxConcurrentFinalScans).toBe(4);
     expect(activeFinalScans).toBe(0);
   });
@@ -170,11 +170,11 @@ describe("bounded positive Datalog subset", () => {
     ));
 
     const rows = await collect(evaluateDatalog(query, source));
-    const triples = rows.map(row => [stringValue(row, "Page"), stringValue(row, "TargetTitle"), stringValue(row, "TargetPage")]).sort();
+    const triples = rows.map(row => [stringValue(row, "Page"), stringValue(row, "TargetTitle"), stringValue(row, "TargetPage")]).sort((a, b) => a.join("\0").localeCompare(b.join("\0")));
     const nami = [luffy, "Nami", "wiki:onepiece:page:nami"];
-    expect(triples).toEqual([nami, nami, ...targets.slice(1).map(title => [luffy, title, `wiki:onepiece:page:${title.toLowerCase()}`])].sort());
+    expect(triples).toEqual([nami, nami, ...targets.slice(1).map(title => [luffy, title, `wiki:onepiece:page:${title.toLowerCase()}`])].sort((a, b) => a.join("\0").localeCompare(b.join("\0"))));
     expect(valueSets).toHaveLength(1);
-    expect(valueSets[0]?.map(value => value.value).sort()).toEqual([...targets].sort());
+    expect(valueSets[0]?.map(value => value.value).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual([...targets].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
   });
 
   it("drains a final-scan wave and rejects instead of emitting partial rows on failure", async () => {
@@ -228,7 +228,7 @@ describe("bounded positive Datalog subset", () => {
       'wiki:page:type(Person, "character"), wiki:page:title(Person, Name), contains(Name, " D. ")',
     ));
     const nameRows = await collect(evaluateDatalog(nameQuery, source));
-    expect(nameRows.map((row) => stringValue(row, "Name")).sort()).toEqual([
+    expect(nameRows.map((row) => stringValue(row, "Name")).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual([
       "Monkey D. Luffy",
       "Trafalgar D. Water Law",
     ]);
@@ -285,7 +285,7 @@ describe("bounded positive Datalog subset", () => {
       fact("shop:item:d", "shop:item:price", { type: "number", value: big }),
     ]);
     const items = async (datalog: string) =>
-      (await collect(evaluateDatalog(unwrap(parseDatalogQuery(datalog)), source))).map((row) => stringValue(row, "Item")).sort();
+      (await collect(evaluateDatalog(unwrap(parseDatalogQuery(datalog)), source))).map((row) => stringValue(row, "Item")).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     // A literal matches values of its own kind: 2.0 is the decimal two, and 2 the integer.
     expect(await items("shop:item:price(Item, 2.0)")).toEqual(["shop:item:a"]);
     expect(await items("shop:item:price(Item, 2)")).toEqual(["shop:item:c"]);

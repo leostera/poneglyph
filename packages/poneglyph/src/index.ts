@@ -1,10 +1,30 @@
-export * from "./domain/fact.js";
-export * from "./domain/graph-id.js";
-export * from "./domain/fact-value.js";
-export * from "./domain/identifiers.js";
-export * from "./domain/query-metrics.js";
-export * from "./domain/read-token.js";
-export * from "./domain/schema-observation.js";
+export {
+  parseFactDraft, parseFactDrafts,
+  type FactDraft, type NonEmptyReadonlyArray,
+} from "./domain/fact.js";
+export { parseGraphId, type GraphId } from "./domain/graph-id.js";
+export {
+  parseFactValue, toValue,
+  type FactValue, type FactValueInput, type Value, type ValueList, type ValueMap,
+} from "./domain/fact-value.js";
+export {
+  BASE62_ID_LENGTH, MAX_CLIENT_REQUEST_TOKEN_BYTES, MAX_TRANSACTION_ID_BYTES, MAX_URI_LENGTH,
+  encodeBase62Id, newTransactionId, parseClientRequestToken, parseTransactionId, parseUri,
+  type ClientRequestToken, type TransactionId, type Uri,
+} from "./domain/identifiers.js";
+export {
+  parseQueryMetrics,
+  type QueryMetrics, type ReadCosts,
+} from "./domain/query-metrics.js";
+export {
+  MAX_READ_TOKEN_LENGTH, encodeReadToken, mergeReadTokens, newReadToken, newSession,
+  parseConsistency, parseReadToken,
+  type Consistency, type ReadToken, type ReadTokenState,
+} from "./domain/read-token.js";
+export {
+  MAX_SCHEMA_FIELDS, parseGraphSchemaObservation,
+  type GraphSchemaObservation, type ObservedField, type ObservedValueTag,
+} from "./domain/schema-observation.js";
 export {
   DEFAULT_R2_PREFIX, PROJECTION_NAME, projectionEntityKey, projectionMatchesGraph,
   type ProjectionBackfillSince, type ProjectionBackfillStatus, type ProjectionBatchOptions, type ProjectionConfig,
@@ -16,9 +36,25 @@ export {
   type ResolvedProjectionConfig, type ResolvedProjectionSelector, type ResolvedProjectionSink,
 } from "./domain/projection.js";
 export { SCHEMA, valueType, type SchemaTerm, type TermKind } from "./domain/vocabulary.js";
-export * from "./datalog/ast.js";
-export * from "./datalog/evaluator.js";
-export * from "./datalog/fact-source.js";
-export * from "./datalog/parser.js";
-export * from "./datalog/value.js";
-export * from "./client.js";
+export {
+  MAX_QUERY_CLAUSES, createDatalogQuery,
+  type BuiltinClause, type BuiltinName, type DatalogClause, type DatalogQuery, type FactClause, type Term,
+} from "./datalog/ast.js";
+export {
+  QueryResultLimitExceeded, evaluateDatalog,
+  type Binding, type EvaluationOptions,
+} from "./datalog/evaluator.js";
+export type { FactLookup, FactSource, FactTuple, FactValueSetLookup } from "./datalog/fact-source.js";
+export { parseDatalogQuery } from "./datalog/parser.js";
+export {
+  boundValue, compareDatalogValues, decimalValue, equalDatalogValues, factValueToDatalogValues,
+  integerValue, matchedItem, referenceValue, sameDatalogValue, stringValue,
+  type BoundValue, type DatalogValue,
+} from "./datalog/value.js";
+export {
+  createDatabase,
+  type DatabaseClient, type DatabaseConfig, type DatabaseWithDefaultGraph, type FactInput, type FetchFunction,
+  type GraphClient, type GraphDefinition, type ParseError, type ParseResult, type QueryAnswer,
+  type QueryBinding, type QueryOptions, type ReadFailure, type Result, type TransactionOptions,
+  type TransactionReceipt, type WriteFailure,
+} from "./client.js";

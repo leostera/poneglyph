@@ -4,8 +4,7 @@ import { Badge, LayerCard, Table } from "@cloudflare/kumo";
 import { api, graphUrl, textOf, type QueryAnswer } from "./api.ts";
 import { whole } from "./format.ts";
 import { graphPath } from "./router.ts";
-import { Problem, Value, variablesOf } from "./ui.tsx";
-import { None } from "./pages/graphs.tsx";
+import { None, Problem, Value, variablesOf } from "./ui.tsx";
 
 export type Consistency = "own-writes" | "snapshot";
 export type GraphAnswer = Readonly<{ graph: string; answer?: QueryAnswer; error?: Error }>;

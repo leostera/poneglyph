@@ -11,13 +11,13 @@ import { NewGraphPage } from "./pages/new-graph.tsx";
 import { PlaygroundPage } from "./pages/playground.tsx";
 import { ProjectionDetailPage } from "./pages/projection-detail.tsx";
 import { ProjectionsPage } from "./pages/projections.tsx";
-import type { ObservabilityTab } from "./pages/observability.tsx";
+import type { ObservabilityTab } from "./pages/observability/observability.tsx";
 import { SettingsPage } from "./pages/settings.tsx";
 import { interceptLinks, useLocation } from "./router.ts";
 import { Shell, type Section } from "./shell.tsx";
 
 // Observability brings its charts, so it loads when it is opened, not with the console.
-const ObservabilityPage = lazy(() => import("./pages/observability.tsx").then((m) => ({ default: m.ObservabilityPage })));
+const ObservabilityPage = lazy(() => import("./pages/observability/observability.tsx").then((m) => ({ default: m.ObservabilityPage })));
 
 type Route =
   | { page: "graphs" }

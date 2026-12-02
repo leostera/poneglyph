@@ -116,8 +116,8 @@ async function answer(source: FactSource, q: string) {
   const parsed = parseDatalogQuery(q);
   if (!parsed.ok) throw new Error(parsed.error.message);
   const rows: string[] = [];
-  for await (const b of evaluateDatalog(parsed.value, source)) rows.push(JSON.stringify([...b].sort()));
-  return rows.sort();
+  for await (const b of evaluateDatalog(parsed.value, source)) rows.push(JSON.stringify([...b].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))));
+  return rows.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 describe("SegmentFactSource", () => {

@@ -5,7 +5,7 @@ import { useGraphs, useInstance, type GraphSummary } from "../api.ts";
 import { compact, duration, since, whole } from "../format.ts";
 import { AsideSection, Changelog, Figure, Figures, Page, PageHeader, SearchRow, TableCard, WithAside } from "../layout.tsx";
 import { graphPath, navigate } from "../router.ts";
-import { Code, DOCS, LoadingRows, NameLink, Problem, SortHead, sortBy, type Sort } from "../ui.tsx";
+import { Code, DOCS, LoadingRows, NameLink, None, Problem, SortHead, sortBy, type Sort } from "../ui.tsx";
 
 type Key = "id" | "facts" | "segments" | "lag" | "updated";
 const keyOf = (g: GraphSummary, k: Key): string | number =>
@@ -93,10 +93,6 @@ export function GraphsPage() {
 }
 
 /** A cell with nothing to show yet. */
-export function None() {
-  return <span className="text-kumo-inactive" aria-label="none">—</span>;
-}
-
 export function Lag({ ms }: { ms: number }) {
   const variant = ms < 5_000 ? "success" : ms < 30_000 ? "warning" : "error";
   return <Badge variant={variant} appearance="dot">{ms === 0 ? "Caught up" : duration(ms)}</Badge>;

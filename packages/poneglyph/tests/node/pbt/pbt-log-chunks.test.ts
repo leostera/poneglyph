@@ -7,10 +7,10 @@
 
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
-import type { FactDraft } from "../../src/domain/fact.js";
-import type { TransactionId, Uri } from "../../src/domain/identifiers.js";
-import type { StoredTx } from "../../src/storage/facts.js";
-import { logKey, readLogChunksAfter, writeLogChunk } from "../../src/storage/log.js";
+import type { FactDraft } from "../../../src/domain/fact.js";
+import type { TransactionId, Uri } from "../../../src/domain/identifiers.js";
+import type { StoredTx } from "../../../src/storage/facts.js";
+import { logKey, readLogChunksAfter, writeLogChunk } from "../../../src/storage/log.js";
 
 function memoryR2(): R2Bucket {
   const store = new Map<string, string>();
@@ -34,7 +34,7 @@ function memoryR2(): R2Bucket {
     async list(options?: { prefix?: string; startAfter?: string; limit?: number; cursor?: string }) {
       const prefix = options?.prefix ?? "";
       const startAfter = options?.startAfter;
-      let keys = [...store.keys()].filter((k) => k.startsWith(prefix)).sort();
+      let keys = [...store.keys()].filter((k) => k.startsWith(prefix)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       if (startAfter !== undefined) keys = keys.filter((k) => k > startAfter);
       const start = options?.cursor ? Number(options.cursor) : 0;
       const pageSize = 2; // intentionally tiny R2 list pages to force multi-page continuation loops!

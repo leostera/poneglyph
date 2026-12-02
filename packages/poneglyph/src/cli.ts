@@ -211,11 +211,11 @@ defaults to the directory's name, in lowercase letters, digits and hyphens.`;
 export function main(argv: readonly string[], userAgent = process.env["npm_config_user_agent"] ?? ""): number {
   const [command, ...rest] = argv;
   if (command === undefined || command === "-h" || command === "--help") {
-    console.log(USAGE);
+    process.stdout.write(`${USAGE}\n`);
     return command === undefined ? 2 : 0;
   }
   if (command === "-v" || command === "--version") {
-    console.log(packageVersion());
+    process.stdout.write(`${packageVersion()}\n`);
     return 0;
   }
   if (command !== "create") {
@@ -249,7 +249,7 @@ export function main(argv: readonly string[], userAgent = process.env["npm_confi
   }
   const run = userAgent.startsWith("bun") ? "bun" : userAgent.startsWith("pnpm") ? "pnpm" : userAgent.startsWith("yarn") ? "yarn" : "npm";
   const where = relative(process.cwd(), created.directory) || ".";
-  console.log(`Created ${where}: the Poneglyph instance "${created.name}".
+  process.stdout.write(`Created ${where}: the Poneglyph instance "${created.name}".
 
   cd ${where}
   ${run} install
@@ -259,6 +259,6 @@ Then bind it from your app's cloudflare.config.ts:
 
   PONEGLYPH: bindings.worker({ worker: "${created.name}", props: { clientId: "my-app" } }),
 
-and use it: \`using graph = await env.PONEGLYPH.getGraph({ graphId: "tasks" })\`. See ${where}/README.md.`);
+and use it: \`using graph = await env.PONEGLYPH.getGraph({ graphId: "tasks" })\`. See ${where}/README.md.\n`);
   return 0;
 }

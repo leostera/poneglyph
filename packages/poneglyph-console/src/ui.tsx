@@ -191,6 +191,10 @@ export function Problem({ error, onRetry, title = "The instance could not answer
   );
 }
 
+export function None() {
+  return <span className="text-kumo-inactive" aria-label="none">—</span>;
+}
+
 /** Rows of a table that has not answered yet. */
 export function LoadingRows({ columns, rows = 4 }: { columns: number; rows?: number }) {
   return (

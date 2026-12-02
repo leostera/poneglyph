@@ -333,7 +333,7 @@ export async function schema(env: StorageEnv, graphInput: string, body: ReadBody
         throw error;
       }
     }
-    if (active.size > 0) fields.push({ field, valueTags: [...active].sort() });
+    if (active.size > 0) fields.push({ field, valueTags: [...active].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) });
     if (fields.length > MAX_SCHEMA_FIELDS) throw new GraphError(413, `the graph has more than ${MAX_SCHEMA_FIELDS} fields`);
   }
   return { fields, watermark: view.watermark, consistency: view.consistency, readToken: nextReadToken(view) };

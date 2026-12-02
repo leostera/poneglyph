@@ -17,11 +17,12 @@ export type Section = "graphs" | "projections" | "query" | "grants" | "agents" |
 export function Shell({ section, graph, children }: { section?: Section; graph?: string; children: ReactNode }) {
   const [crumbs, setCrumbs] = useState<HTMLElement | null>(null);
   const [searching, setSearching] = useState(false);
+  const toggleSearching = (): void => setSearching((open) => !open);
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        setSearching((open) => !open);
+        toggleSearching();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -173,9 +174,7 @@ function Palette({ open, onOpenChange, graph }: { open: boolean; onOpenChange: (
       ] },
     ];
     const lower = needle.toLowerCase();
-    const matching = all
-      .map((g) => ({ ...g, items: g.items.filter((i) => !lower || i.title.toLowerCase().includes(lower)) }))
-      .filter((g) => g.items.length > 0);
+    const matching = filterPaletteGroups(all, lower);
     // A pasted entity id opens that entity in the graph you are in.
     if (graph && isEntityId(needle)) {
       matching.unshift({ id: "entity", label: "Entity", items: [{ id: `e:${needle}`, title: needle, breadcrumbs: [graph], href: graphPath(graph, "entities", needle), icon: <CubeIcon size={16} /> }] });
@@ -206,16 +205,7 @@ function Palette({ open, onOpenChange, graph }: { open: boolean; onOpenChange: (
             <CommandPalette.Group key={group.id} items={group.items}>
               <CommandPalette.GroupLabel>{group.label}</CommandPalette.GroupLabel>
               <CommandPalette.Items>
-                {(item: PaletteItem) => (
-                  <CommandPalette.ResultItem
-                    key={item.id}
-                    value={item}
-                    title={item.title}
-                    breadcrumbs={item.breadcrumbs}
-                    icon={item.icon}
-                    onClick={(e) => go(item, e.metaKey || e.ctrlKey)}
-                  />
-                )}
+                {(item: PaletteItem) => <PaletteResultRow key={item.id} item={item} onGo={go} />}
               </CommandPalette.Items>
             </CommandPalette.Group>
           )}
@@ -224,5 +214,26 @@ function Palette({ open, onOpenChange, graph }: { open: boolean; onOpenChange: (
       </CommandPalette.List>
       <CommandPalette.Footer />
     </CommandPalette.Root>
+  );
+}
+
+function filterPaletteGroups(groups: readonly PaletteGroup[], lower: string): PaletteGroup[] {
+  const result: PaletteGroup[] = [];
+  for (const g of groups) {
+    const items = lower === "" ? g.items : g.items.filter((i) => i.title.toLowerCase().includes(lower));
+    if (items.length > 0) result.push({ ...g, items });
+  }
+  return result;
+}
+
+function PaletteResultRow({ item, onGo }: { item: PaletteItem; onGo: (item: PaletteItem, newTab?: boolean) => void }) {
+  return (
+    <CommandPalette.ResultItem
+      value={item}
+      title={item.title}
+      breadcrumbs={item.breadcrumbs}
+      icon={item.icon}
+      onClick={(e) => onGo(item, e.metaKey || e.ctrlKey)}
+    />
   );
 }

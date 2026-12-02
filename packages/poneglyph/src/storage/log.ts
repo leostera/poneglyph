@@ -8,9 +8,8 @@
 // after a crash writes the same key again with at least the same rows. So a partition's chunks,
 // then the rows it still holds, are its whole log, each transaction once.
 
-import { partitionStub, type StorageEnv } from "./environment.js";
+import { partitionStub, rootStub, type LogRow, type LogRows, type StorageEnv } from "./environment.js";
 import { partitionCount } from "./layout.js";
-import { layoutFor } from "./operations.js";
 import type { StoredTx } from "./facts.js";
 import { compareKeys } from "./keys.js";
 
@@ -19,9 +18,7 @@ export const MAX_CHUNK_BYTES = 8 * 2 ** 20;
 /** Rows a reader asks a partition for at once. */
 const ROWS_PER_PAGE = 64;
 
-export type LogRow = Readonly<{ seq: number; txs: readonly StoredTx[] }>;
-/** `archived`: the last row the partition has written to a chunk; rows above it are only in the partition. */
-export type LogRows = Readonly<{ archived: number; rows: readonly LogRow[] }>;
+export type { LogRow, LogRows } from "./environment.js";
 export type LogChunk = Readonly<{ graph: string; partition: number; first: number; last: number; txs: readonly StoredTx[] }>;
 
 export function logPrefix(graph: string, partition: number): string {
@@ -142,7 +139,7 @@ export async function readPartitionLog(env: StorageEnv, graph: string, partition
 
 /** The graph's whole log, in key order: what the index is a projection of. */
 export async function readLog(env: StorageEnv, graph: string): Promise<StoredTx[]> {
-  const partitions = partitionCount(await layoutFor(env, graph));
+  const partitions = partitionCount(await rootStub(env, graph).layout({ graph }));
   const all = (await Promise.all(Array.from({ length: partitions }, (_, p) => readPartitionLog(env, graph, p)))).flat();
   return all.sort((a, b) => compareKeys(a.key, b.key));
 }

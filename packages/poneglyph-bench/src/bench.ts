@@ -16,7 +16,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { accessConfig, authenticate, isCrossSiteWrite, isRefusal, refusal, type AccessEnv } from "./access.ts";
-import { Histogram, latencyOf, type HistogramData } from "../../poneglyph/src/storage/histogram.ts";
+import { Histogram, latencyOf, type HistogramData } from "../../poneglyph/src/domain/histogram.ts";
 import { epochOf } from "../../poneglyph/src/storage/keys.ts";
 import type {
   GraphStatus, QueryAnswer, QueryBody, ServedQueryMetrics as QueryMetrics, TransactBody, TransactReceipt,

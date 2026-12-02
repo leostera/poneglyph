@@ -22,7 +22,7 @@ const built = resolve(root, "../poneglyph-console/dist");
 const files = readdirSync(built, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name));
 const assets: Record<string, { type: string; body: string; base64: boolean }> = {};
 let bytes = 0;
-for (const file of files.sort()) {
+for (const file of files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
   const kind = TYPES[extname(file)];
   if (kind === undefined) throw new Error(`console-assets: no content type for ${relative(built, file)}`);
   const content = readFileSync(file);

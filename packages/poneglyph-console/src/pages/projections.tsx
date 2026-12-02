@@ -9,8 +9,8 @@ import {
 import { compact, duration, since, whole } from "../format.ts";
 import { Crumbs, Page, PageHeader, SectionTitle, Stat, TableCard } from "../layout.tsx";
 import { graphPath } from "../router.ts";
-import { Code, LoadingRows, Problem } from "../ui.tsx";
-import { Lag, None } from "./graphs.tsx";
+import { Code, LoadingRows, None, Problem } from "../ui.tsx";
+import { Lag } from "./graphs.tsx";
 
 const EXAMPLE_CONFIG = `// cloudflare.config.ts
 export default defineConfig({
@@ -143,6 +143,26 @@ function ProjectionsPanel({
     } finally {
       setBusy(null);
     }
+  }
+
+  function triggerAction(key: string, fn: (graph: string, name: string) => Promise<unknown>, graph: string, name: string) {
+    void runAction(key, () => fn(graph, name));
+  }
+
+  function triggerDeadLetterReplay(target: SelectedDlq, deliveryId: string) {
+    void runAction(
+      `replay-one:${deliveryId}`,
+      () => replayProjectionApi(target.graph, target.name, { mode: "dead-letters", deliveryIds: [deliveryId] }),
+      target,
+    );
+  }
+
+  function triggerDeadLetterDiscard(target: SelectedDlq, deliveryId: string) {
+    void runAction(
+      `discard-one:${deliveryId}`,
+      () => discardDeadLettersApi(target.graph, target.name, [deliveryId]),
+      target,
+    );
   }
 
   if (projections.error && projections.data === undefined) {
@@ -285,7 +305,7 @@ function ProjectionsPanel({
                             size="sm"
                             disabled={!canWrite || busy !== null}
                             icon={<PauseIcon />}
-                            onClick={() => void runAction(`stop:${rowKey}`, () => stopProjectionApi(p.graph, p.name))}
+                            onClick={() => triggerAction(`stop:${rowKey}`, stopProjectionApi, p.graph, p.name)}
                           >
                             Stop
                           </Button>
@@ -295,7 +315,7 @@ function ProjectionsPanel({
                             size="sm"
                             disabled={!canWrite || busy !== null}
                             icon={<PlayIcon />}
-                            onClick={() => void runAction(`start:${rowKey}`, () => startProjectionApi(p.graph, p.name))}
+                            onClick={() => triggerAction(`start:${rowKey}`, startProjectionApi, p.graph, p.name)}
                           >
                             Start
                           </Button>
@@ -394,11 +414,7 @@ function ProjectionsPanel({
                           variant="secondary"
                           size="sm"
                           disabled={!canWriteGraph(expanded.graph) || busy !== null}
-                          onClick={() => void runAction(
-                            `replay-one:${d.deliveryId}`,
-                            () => replayProjectionApi(expanded.graph, expanded.name, { mode: "dead-letters", deliveryIds: [d.deliveryId] }),
-                            expanded,
-                          )}
+                          onClick={() => triggerDeadLetterReplay(expanded, d.deliveryId)}
                         >
                           Replay
                         </Button>
@@ -406,11 +422,7 @@ function ProjectionsPanel({
                           variant="outline"
                           size="sm"
                           disabled={!canWriteGraph(expanded.graph) || busy !== null}
-                          onClick={() => void runAction(
-                            `discard-one:${d.deliveryId}`,
-                            () => discardDeadLettersApi(expanded.graph, expanded.name, [d.deliveryId]),
-                            expanded,
-                          )}
+                          onClick={() => triggerDeadLetterDiscard(expanded, d.deliveryId)}
                         >
                           Discard
                         </Button>

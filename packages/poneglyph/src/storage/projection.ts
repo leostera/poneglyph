@@ -27,8 +27,12 @@ import {
   type ProjectionState, type ProjectionStatus, type ResolvedProjectionConfig, type ResolvedProjectionR2Sink,
   type ResolvedProjectionSelector,
 } from "../domain/projection.js";
+import { compareCodeUnits } from "../domain/string-order.js";
 import { SCHEMA } from "../domain/vocabulary.js";
-import { partitionStub, segmentStore, type StorageEnv } from "./environment.js";
+import {
+  partitionStub, segmentStore,
+  type BackfillInput, type IdentityInput, type ProjectionRpc, type ReplayDeadLettersInput, type StorageEnv, type WakeInput,
+} from "./environment.js";
 import { canonicalValue, type IndexedFact, type StoredTx } from "./facts.js";
 import { epochEndMs, epochOf, firstTsOf, wallEpoch, type Key } from "./keys.js";
 import { readLogChunksAfter } from "./log.js";
@@ -121,12 +125,9 @@ type NewEvent = Readonly<{
   detail?: string | null;
 }>;
 
-export type WakeInput = Readonly<{ graph: string; projection: string; watermark: number; partitions: number }>;
-export type IdentityInput = Readonly<{ graph: string; projection: string }>;
-export type BackfillInput = IdentityInput & Readonly<{ since?: ProjectionBackfillSince }>;
-export type ReplayDeadLettersInput = IdentityInput & Readonly<{ deliveryIds?: readonly string[] }>;
+export type { BackfillInput, IdentityInput, ReplayDeadLettersInput, WakeInput } from "./environment.js";
 
-export class ProjectionDO extends DurableObject<StorageEnv> {
+export class ProjectionDO extends DurableObject<StorageEnv> implements ProjectionRpc {
   private readonly sql = this.ctx.storage.sql;
   private meta: ProjectionMeta | null = null;
   private readonly cursors = new Map<number, PartitionCursor>();
@@ -1267,7 +1268,7 @@ async function selectEntitiesFromTxs(
     candidates = matched;
   }
 
-  return candidates.sort();
+  return candidates.sort(compareCodeUnits);
 }
 
 function bindEntityVar(query: DatalogQuery, varName: string, entity: string): DatalogQuery {
@@ -1275,12 +1276,14 @@ function bindEntityVar(query: DatalogQuery, varName: string, entity: string): Da
     term.kind === "variable" && term.name === varName
       ? { kind: "constant", value: { type: "string", value: entity } }
       : term;
-  const facts = query.facts.map((c): FactClause => ({
+  const replaceFact = (c: FactClause): FactClause => ({
     kind: "fact",
     predicate: c.predicate,
     entity: replace(c.entity),
     value: replace(c.value),
-  })) as unknown as NonEmptyReadonlyArray<FactClause>;
+  });
+  const [firstFact, ...restFacts] = query.facts;
+  const facts: NonEmptyReadonlyArray<FactClause> = [replaceFact(firstFact), ...restFacts.map(replaceFact)];
   const constraints: BuiltinClause[] = query.constraints.map((c) => ({
     kind: "builtin",
     name: c.name,
@@ -1300,7 +1303,7 @@ async function manifestFields(env: StorageEnv, manifest: Manifest): Promise<stri
   for (const h of headers) {
     for (const field of Object.keys(h.schema)) fields.add(field);
   }
-  return [...fields].sort();
+  return [...fields].sort(compareCodeUnits);
 }
 
 /** Scans one lexicographical page of matching active entities from the published R2 index for backfill. */
@@ -1337,7 +1340,7 @@ async function scanBackfillPage(
       if (id !== null && (afterEntity === null || id > afterEntity)) all.add(id);
     }
     // Apply intersection with entityKinds / fields when combined with where.
-    let list = [...all].sort();
+    let list = [...all].sort(compareCodeUnits);
     if (select.entityKinds.length > 0) {
       const wantedKinds = new Set(select.entityKinds);
       const typeFields = await resolveTypeFields(makeSource(env, manifest), select.typeField);
@@ -1382,7 +1385,7 @@ async function scanBackfillPage(
         }
       }
     }
-    let list = [...all].sort();
+    let list = [...all].sort(compareCodeUnits);
     if (select.fields.length > 0) {
       const filtered: string[] = [];
       for (const e of list) {
@@ -1407,7 +1410,7 @@ async function scanBackfillPage(
       if (afterEntity === null || id > afterEntity) all.add(id);
     }
   }
-  const sorted = [...all].sort();
+  const sorted = [...all].sort(compareCodeUnits);
   return { entities: sorted.slice(0, pageSize), done: sorted.length <= pageSize };
 }
 

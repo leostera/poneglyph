@@ -13,11 +13,13 @@
 // segments and its watermark, to that half's object, and keeps the rest.
 
 import { DurableObject } from "cloudflare:workers";
-import { partitionStub, rootStub, shardStub, type StorageEnv } from "./environment.js";
+import {
+  partitionStub, rootStub, shardStub,
+  type AdoptInput, type FlushStat, type Load, type ShardInput, type ShardRpc, type ShardStatus, type StorageEnv,
+} from "./environment.js";
 import { BUCKETS, bucketOf, compareFacts, fromWire, lastWrites, resolveActive, type IndexedFact } from "./facts.js";
 import { epochEndMs, epochOf } from "./keys.js";
 import { halves, initialLayout, isShardCount, isLeaf, MAX_DEPTH, newer, owns, partitionCount, partitionLayout, type Layout, type Leaf, type PartitionLayout } from "./layout.js";
-import type { Load } from "./root.js";
 import { encodeSegment, readEavFacts, type SegmentRef } from "./segment.js";
 
 const FLUSH_MS = 1_000;
@@ -44,33 +46,11 @@ const SPLIT_AFTER_BEHIND = 5;
 /** Durable Objects in one isolate share its memory: one merge at a time among them. */
 let merging = false;
 
-export type ShardInput = Readonly<{ graph: string; leaf: Leaf; layout: Layout }>;
-/** What a shard's new half takes over: its buckets' segments, and the watermark they are at. */
-export type AdoptInput = Readonly<{
-  graph: string; leaf: Leaf; layout: PartitionLayout; watermark: number; seq: number; facts: number;
-  buckets: Readonly<Record<string, readonly SegmentRef[]>>;
-}>;
-
-export type FlushStat = Readonly<{
-  at: number; watermark: number; stalenessMs: number; txs: number; facts: number; segments: number; compacted: number;
-  handoffMs: number; r2Ms: number; reportMs: number; totalMs: number; behind: boolean;
-}>;
-
-export type ShardStatus = Readonly<{
-  shard: number; depth: number; layoutVersion: number; watermark: number; graphWatermark: number; facts: number; segments: number;
-  /**
-   * What its live segments in R2 hold: their facts and bytes. `facts` above counts every fact it has
-   * flushed, and goes down only when it splits; these go down when a merge drops what it supersedes.
-   */
-  liveFacts: number; bytes: number;
-  /** Merges done since this shard started, and how long the last one took. */
-  compactions: Readonly<{ runs: number; segmentsIn: number; bytesIn: number; lastMs: number; maxMs: number }>;
-  flushes: readonly FlushStat[]; errors: readonly string[];
-}>;
+export type { AdoptInput, FlushStat, ShardInput, ShardStatus } from "./environment.js";
 
 type Meta = { graph: string; depth: number; prefix: number; layout: PartitionLayout; watermark: number; seq: number; facts: number };
 
-export class IndexShardDO extends DurableObject<StorageEnv> {
+export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc {
   private readonly sql = this.ctx.storage.sql;
   private meta: Meta | null = null;
   private buckets = new Map<number, SegmentRef[]>();
@@ -225,7 +205,7 @@ export class IndexShardDO extends DurableObject<StorageEnv> {
         for (const ref of refs) this.positions.delete(ref.name);
       }
       meta = next;
-      console.log(JSON.stringify({ event: "shard.split", graph: meta.graph, shard: meta.prefix, depth: meta.depth, gave: give.prefix, buckets: moved.length }));
+      console.info(JSON.stringify({ event: "shard.split", graph: meta.graph, shard: meta.prefix, depth: meta.depth, gave: give.prefix, buckets: moved.length }));
     }
     this.splitDue = null;
     this.reportPending = true;

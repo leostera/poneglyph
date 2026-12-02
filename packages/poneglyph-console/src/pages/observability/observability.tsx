@@ -1,7 +1,7 @@
 import { Breadcrumbs } from "@cloudflare/kumo";
 import { ChartLineIcon } from "@phosphor-icons/react";
-import { Crumbs, TabBar } from "../layout.tsx";
-import { RangePicker } from "../observe.tsx";
+import { Crumbs, TabBar } from "../../layout.tsx";
+import { RangePicker } from "../../observe.tsx";
 import { QueriesTab } from "./queries.tsx";
 import { TopologyTab } from "./topology.tsx";
 import { TrafficTab } from "./traffic.tsx";

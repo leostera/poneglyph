@@ -6,10 +6,10 @@
 
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
-import { poneglyph } from "../../src/cloudflare.js";
-import { authenticate, consoleConfig, isCrossSiteWrite, isRefusal } from "../../src/server/access.js";
-import { handleGraphRequest, readJsonBody } from "../../src/storage/http.js";
-import type { StorageEnv } from "../../src/storage/environment.js";
+import { poneglyph } from "../../../src/cloudflare.js";
+import { authenticate, consoleConfig, isCrossSiteWrite, isRefusal } from "../../../src/server/access.js";
+import { handleGraphRequest, readJsonBody } from "../../../src/storage/http.js";
+import type { StorageEnv } from "../../../src/storage/environment.js";
 
 const stubEnv = {} as unknown as StorageEnv;
 

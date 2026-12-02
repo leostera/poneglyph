@@ -5,10 +5,10 @@
 
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
-import { createDatabase } from "../../src/client.js";
-import type { FactInput } from "../../src/index.js";
-import type { FactValueInput } from "../../src/domain/fact-value.js";
-import { handleMcp, normalizeCode, type RunResult } from "../../src/server/mcp.js";
+import { createDatabase } from "../../../src/client.js";
+import type { FactInput } from "../../../src/index.js";
+import type { FactValueInput } from "../../../src/domain/fact-value.js";
+import { handleMcp, normalizeCode, type RunResult } from "../../../src/server/mcp.js";
 
 const mockCtx = {
   waitUntil() {},

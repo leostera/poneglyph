@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { build, type Plugin } from "esbuild";
 import { Log, LogLevel, Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { accessKeys, personClaims, type AccessKeys } from "./access-keys.js";
+import { accessKeys, personClaims, type AccessKeys } from "./support/access-keys.js";
 
 const HOSTNAME = "db.example.com";
 const TEAM = "team.cloudflareaccess.com";

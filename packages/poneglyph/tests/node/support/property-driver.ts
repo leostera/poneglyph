@@ -1,8 +1,8 @@
 // The app side of the property test: each request is one call through the instance's binding,
 // with the read token the test's session sent, and an operator's resize of the graph's root.
-import type PoneglyphService from "../../src/server/index.js";
-import type { FactInput, Result } from "../../src/index.js";
-import type { GraphRootDO } from "../../src/storage/root.js";
+import type PoneglyphService from "../../../src/server/index.js";
+import type { FactInput, Result } from "../../../src/index.js";
+import type { GraphRootDO } from "../../../src/storage/root.js";
 import { json, parse } from "./tagged-json.js";
 
 type Env = { DB: Service<PoneglyphService>; ROOTS: DurableObjectNamespace<GraphRootDO> };

@@ -1,7 +1,7 @@
 // Test consumer Worker implementing ProjectionSink over Workers RPC (tests/node/projections.test.ts).
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import type { ProjectionDelivery, ProjectionSink } from "../../src/index.js";
+import type { ProjectionDelivery, ProjectionSink } from "../../../src/index.js";
 
 const deliveries: ProjectionDelivery[] = [];
 let failNext = 0;

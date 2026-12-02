@@ -1,4 +1,4 @@
-# anvil: rules over this program's graph. See https://github.com/leostera/anvil.
+# semguard: rules over this program's graph. See https://github.com/leostera/semguard.
 
 [project]
 # The cache's project id. Default: the Git repository's root commit.
@@ -15,11 +15,11 @@ exclude = [
 ]
 
 [rules]
-# The rule packs anvil ships that are checked: `anvil rules --packs` lists them.
+# The rule packs semguard ships that are checked: `semguard rules --packs` lists them.
 packs = ["typescript", "structure"]
 # Where the project's own rules are: one <rule>.dl file per rule.
-dir = ".anvil/rules"
-# Rules whose violations are reported but don't fail `anvil check`, rules that fail it,
+dir = ".semguard/rules"
+# Rules whose violations are reported but don't fail `semguard check`, rules that fail it,
 # and rules that aren't run. A pack's rule is named `<pack>/<rule>`.
 warn = []
 deny = [

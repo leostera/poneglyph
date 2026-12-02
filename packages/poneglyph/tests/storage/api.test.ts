@@ -29,7 +29,7 @@ async function write(graph: string, facts: unknown[], extra: Record<string, unkn
 
 async function statusOf(graph: string, entity: string, extra: Record<string, unknown> = {}) {
   const answer = await query(testEnv, graph, { query: `'test:status'("${entity}", V)`, ...extra });
-  return { values: answer.rows.map((r) => textOf(r["V"])).sort(), answer };
+  return { values: answer.rows.map((r) => textOf(r["V"])).sort((a, b) => ((a ?? "") < (b ?? "") ? -1 : (a ?? "") > (b ?? "") ? 1 : 0)), answer };
 }
 
 async function waitForWatermark(graph: string, epoch: number, timeoutMs = 15_000) {

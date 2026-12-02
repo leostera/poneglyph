@@ -7,16 +7,16 @@
 
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
-import { evaluateDatalog, type Binding } from "../../src/datalog/evaluator.js";
-import { parseDatalogQuery } from "../../src/datalog/parser.js";
-import { compareDatalogValues, equalDatalogValues, factValueToDatalogValues, referenceValue, sameDatalogValue, type DatalogValue } from "../../src/datalog/value.js";
-import type { FactValue } from "../../src/domain/fact-value.js";
-import { parseGraphId } from "../../src/domain/graph-id.js";
-import { authorizeGraph, GraphAuthorizationError, parseGrants, parseIdentity, staticAuthorizer, type GraphPermission } from "../../src/server/authorization.js";
-import { BUCKETS, bucketOf, compareFacts, resolveActive, type IndexedFact } from "../../src/storage/facts.js";
-import { firstTsOf, lastTsOf } from "../../src/storage/keys.js";
-import { emptyReadMetrics, encodeSegment, type SegmentRef, type SegmentStore } from "../../src/storage/segment.js";
-import { SegmentFactSource } from "../../src/storage/source.js";
+import { evaluateDatalog, type Binding } from "../../../src/datalog/evaluator.js";
+import { parseDatalogQuery } from "../../../src/datalog/parser.js";
+import { compareDatalogValues, equalDatalogValues, factValueToDatalogValues, referenceValue, sameDatalogValue, type DatalogValue } from "../../../src/datalog/value.js";
+import type { FactValue } from "../../../src/domain/fact-value.js";
+import { parseGraphId } from "../../../src/domain/graph-id.js";
+import { authorizeGraph, GraphAuthorizationError, parseGrants, parseIdentity, staticAuthorizer, type GraphPermission } from "../../../src/server/authorization.js";
+import { BUCKETS, bucketOf, compareFacts, resolveActive, type IndexedFact } from "../../../src/storage/facts.js";
+import { firstTsOf, lastTsOf } from "../../../src/storage/keys.js";
+import { emptyReadMetrics, encodeSegment, type SegmentRef, type SegmentStore } from "../../../src/storage/segment.js";
+import { SegmentFactSource } from "../../../src/storage/source.js";
 
 const ENTITIES = ["app:e:0", "app:e:1", "app:e:2", "app:e:3"] as const;
 const FIELDS = ["app:f0", "app:f1", "app:f2"] as const;
@@ -113,7 +113,7 @@ function oracleEvalActive(queryText: string, active: readonly IndexedFact[]): st
       }),
     )
     .map((env) => JSON.stringify([...env.entries()].sort(([a], [b]) => a.localeCompare(b))))
-    .sort();
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 let globalSegCounter = 0;
@@ -215,8 +215,8 @@ describe("PBT Round 5A: SegmentFactSource full read path & authorization securit
           const got: Binding[] = [];
           for await (const b of evaluateDatalog(parsed.value, source)) got.push(b);
           const actual = got
-            .map((b) => JSON.stringify([...b.entries()].map(([k, v]) => [k, { type: v.type, value: v.value }]).sort(([a], [b]) => (a as string).localeCompare(b as string))))
-            .sort();
+            .map((b) => JSON.stringify([...b.entries()].map(([k, v]): [string, { type: string; value: string }] => [k, { type: v.type, value: v.value }]).sort(([a], [b]) => a.localeCompare(b))))
+            .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
           expect(actual).toEqual(expected);
 

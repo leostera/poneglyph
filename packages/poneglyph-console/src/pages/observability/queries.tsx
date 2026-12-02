@@ -1,13 +1,12 @@
 import { Link, Select, Table } from "@cloudflare/kumo";
 import { CaretDownIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { Fragment, useState } from "react";
-import { ApiError, useGraphs, useResource, type QueryStat, type QueryStats } from "../api.ts";
-import { compact, duration, latency, perSecond, whole } from "../format.ts";
-import { Page, SectionTitle, TableCard } from "../layout.tsx";
-import { ErrorRate, NotRecorded, SampleBanner, ShareBar, change, param, rangeOf, rangeWords } from "../observe.tsx";
-import { graphPath } from "../router.ts";
-import { Datalog, LoadingRows, Problem, SortHead, sortBy, type Sort } from "../ui.tsx";
-import { None } from "./graphs.tsx";
+import { ApiError, useGraphs, useResource, type QueryStat, type QueryStats } from "../../api.ts";
+import { compact, duration, latency, perSecond, whole } from "../../format.ts";
+import { Page, SectionTitle, TableCard } from "../../layout.tsx";
+import { ErrorRate, NotRecorded, SampleBanner, ShareBar, change, param, rangeOf, rangeWords } from "../../observe.tsx";
+import { graphPath } from "../../router.ts";
+import { Datalog, LoadingRows, None, Problem, SortHead, sortBy, type Sort } from "../../ui.tsx";
 
 // Queries by shape: each with its literals as ?, so one shape counts every call that differs only in
 // its constants. The shapes that take the most of the instance's time come first: speeding those

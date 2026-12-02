@@ -8,11 +8,11 @@
 
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
-import { isCalendarDate, isRfc3339Timestamp } from "../../src/domain/date-validation.js";
-import { parseFactValue } from "../../src/domain/fact-value.js";
-import { encodeReadToken, mergeReadTokens, parseReadToken, type ReadTokenState } from "../../src/domain/read-token.js";
-import { parseGraphSchemaObservation, type ObservedValueTag } from "../../src/domain/schema-observation.js";
-import { Histogram, latencyOf, MAX_BUCKET_MS } from "../../src/storage/histogram.js";
+import { isCalendarDate, isRfc3339Timestamp } from "../../../src/domain/date-validation.js";
+import { parseFactValue } from "../../../src/domain/fact-value.js";
+import { encodeReadToken, mergeReadTokens, parseReadToken, type ReadTokenState } from "../../../src/domain/read-token.js";
+import { parseGraphSchemaObservation, type ObservedValueTag } from "../../../src/domain/schema-observation.js";
+import { Histogram, latencyOf, MAX_BUCKET_MS } from "../../../src/domain/histogram.js";
 
 const ALL_TAGS: readonly ObservedValueTag[] = [
   "boolean", "bytes", "date", "date_time", "decimal", "list", "map", "null", "number", "reference", "text",
@@ -149,12 +149,12 @@ describe("PBT Round 6: dates/RFC3339, Histogram, schema observation & ReadToken 
       session: fc.stringMatching(/^[a-zA-Z0-9_-]{8,20}$/),
       fields: fc
         .uniqueArray(fc.stringMatching(/^app:[a-z][a-z0-9]{0,8}$/), { maxLength: 10 })
-        .map((names) => names.sort())
+        .map((names) => names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
         .chain((names) =>
           fc.tuple(
             ...names.map((field) =>
               fc.uniqueArray(fc.constantFrom(...ALL_TAGS), { minLength: 1, maxLength: 4 })
-                .map((tags) => ({ field, valueTags: tags.sort() })),
+                .map((tags) => ({ field, valueTags: tags.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) })),
             ),
           ),
         ),

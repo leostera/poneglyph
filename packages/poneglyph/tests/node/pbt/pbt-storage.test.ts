@@ -4,22 +4,22 @@
 
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
-import type { FactValue } from "../../src/domain/fact-value.js";
+import type { FactValue } from "../../../src/domain/fact-value.js";
 import {
   BUCKETS, canonicalValue, compareFacts, fromWire, lastWrites, resolveActive, tupleKey,
   type IndexedFact,
-} from "../../src/storage/facts.js";
+} from "../../../src/storage/facts.js";
 import {
   compareKeys, epochEndMs, epochOf, firstTsOf, lastTsOf, stampTs, wallEpoch, type Key,
-} from "../../src/storage/keys.js";
+} from "../../../src/storage/keys.js";
 import {
   capFor, earlierHomes, floorOf, homeOf, initialLayout, MAX_DEPTH, ownerOf, owns,
   partitionCount, withEra, withSplit,
-} from "../../src/storage/layout.js";
+} from "../../../src/storage/layout.js";
 import {
   aveEntriesOf, avePrefix, blocksFor, ByteLru, dvKey, eavPrefix, encodeSegment, entriesUnder,
   schemaOf, segmentMayHold, type BlockRef, type SegmentHeader,
-} from "../../src/storage/segment.js";
+} from "../../../src/storage/segment.js";
 
 function decodeEncodedSegment(bytes: Uint8Array): { header: SegmentHeader; dataStart: number } {
   const decoder = new TextDecoder();
@@ -297,7 +297,7 @@ describe("PBT Round 3: HLC keys, layouts, ByteLru, segments & LWW compaction", (
           }
           expect(found.length).toBe(expectedList.length);
           const norm = (xs: IndexedFact[]) =>
-            xs.map((f) => JSON.stringify([f.ts, f.partition, f.offset, f.index, f.source, f.entity, f.field, canonicalValue(f.value), f.retraction])).sort();
+            xs.map((f) => JSON.stringify([f.ts, f.partition, f.offset, f.index, f.source, f.entity, f.field, canonicalValue(f.value), f.retraction])).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
           expect(norm(found)).toEqual(norm(expectedList));
         }
 
@@ -355,14 +355,14 @@ describe("PBT Round 3: HLC keys, layouts, ByteLru, segments & LWW compaction", (
           for (const f of [...all].sort(compareFacts)) {
             oracle.set(tupleKey(f), f);
           }
-          const oracleActive = [...oracle.values()].filter((f) => !f.retraction).map(tupleKey).sort();
+          const oracleActive = [...oracle.values()].filter((f) => !f.retraction).map(tupleKey).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
           // Associativity of partial compaction (keeping retractions):
           // merge(s1, merge(s2, s3)) == merge(merge(s1, s2), s3) == lastWrites(all)
-          const partialRight = resolveActive([...s1, ...lastWrites([...s2, ...s3])]).map(tupleKey).sort();
-          const partialLeft = resolveActive([...lastWrites([...s1, ...s2]), ...s3]).map(tupleKey).sort();
+          const partialRight = resolveActive([...s1, ...lastWrites([...s2, ...s3])]).map(tupleKey).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+          const partialLeft = resolveActive([...lastWrites([...s1, ...s2]), ...s3]).map(tupleKey).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
           // Full compaction from oldest segment (dropping retractions at the base, then applying s3):
-          const fullBaseThenTail = resolveActive([...resolveActive([...s1, ...s2]), ...s3]).map(tupleKey).sort();
+          const fullBaseThenTail = resolveActive([...resolveActive([...s1, ...s2]), ...s3]).map(tupleKey).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
           expect(partialRight).toEqual(oracleActive);
           expect(partialLeft).toEqual(oracleActive);

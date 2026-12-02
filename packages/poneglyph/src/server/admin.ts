@@ -10,7 +10,7 @@ import {
   type ResolvedProjectionConfig,
 } from "../domain/projection.js";
 import { ANNOTATIONS, below, DEFINITIONS, KINDS, labelFields, SCHEMA, schemaTerms, typeFields, VALUE_TAGS, valueType, type SchemaStatement, type SchemaTerm } from "../domain/vocabulary.js";
-import { latencyOf, type Latency } from "../storage/histogram.js";
+import { latencyOf, type Latency } from "../domain/histogram.js";
 import { epochEndMs } from "../storage/keys.js";
 import type { FlushStat } from "../storage/shard.js";
 import { projectionStub, type StorageEnv } from "../storage/environment.js";
@@ -280,9 +280,19 @@ export async function describeTerm(env: AdminEnv, clientId: string, graphId: str
 
   if (term.kind === "class") {
     // An instance of a subclass is an instance of the class too.
-    const patterns = types.flatMap((f) => below(terms, termId, (t) => t.subclassOf).map((c) => ({ c, pattern: `'${f}'(E, ${JSON.stringify(c)})` })));
+    const subclasses = below(terms, termId, (t) => t.subclassOf);
+    const patterns = types.flatMap((f) => subclasses.map((c) => ({ c, pattern: `'${f}'(E, ${JSON.stringify(c)})` })));
     const answers = await Promise.all(patterns.map(async ({ c, pattern }) => ({ c, answer: await read(pattern) })));
-    const of = (list: typeof answers) => new Set(list.flatMap(({ answer }) => answer.rows.flatMap((row) => idOf(row["E"]) ?? [])));
+    const of = (list: typeof answers) => {
+      const ids = new Set<string>();
+      for (const { answer } of list) {
+        for (const row of answer.rows) {
+          const id = idOf(row["E"]);
+          if (id !== null) ids.add(id);
+        }
+      }
+      return ids;
+    };
     const entities = [...of(answers)];
     await Promise.all(patterns.map(({ pattern }) => name(pattern, "E")));
     const sample = entities.sort((a, b) => (names[a] ?? `~${a}`).localeCompare(names[b] ?? `~${b}`)).slice(0, SAMPLE);
@@ -303,7 +313,8 @@ export async function describeTerm(env: AdminEnv, clientId: string, graphId: str
     const tags = new Set(allowed.filter((id) => VALUE_TYPE_IDS.has(id)));
     const classes = allowed.filter((id) => !VALUE_TYPE_IDS.has(id));
     const anyEntity = classes.includes(SCHEMA.entity);
-    const within = new Set(classes.flatMap((c) => below(terms, c, (t) => t.subclassOf)));
+    const subclassOf = (t: SchemaTerm): readonly string[] => t.subclassOf;
+    const within = new Set(classes.flatMap((c) => below(terms, c, subclassOf)));
     const classesOf = new Map<string, string[]>();
     let truncated = facts.truncated === true;
     if (classes.length > 0 && !anyEntity) {
@@ -484,7 +495,7 @@ export async function listAllProjections(env: AdminEnv, clientId: string): Promi
     }
   }
   const pairs: { graph: string; name: string }[] = [];
-  for (const graph of [...graphIds].sort()) {
+  for (const graph of [...graphIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
     for (const config of configs) {
       if (projectionMatchesGraph(config, graph)) pairs.push({ graph, name: config.name });
     }

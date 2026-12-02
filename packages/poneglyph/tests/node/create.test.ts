@@ -17,12 +17,12 @@ test("create writes an instance project named after its directory", () => {
   const target = join(directory(), "my_db");
   const created = createInstance({ directory: target });
   assert.equal(created.name, "my-db");
-  assert.deepEqual([...created.files].sort(), [".gitignore", "README.md", "cloudflare.config.ts", "index.ts", "package.json", "tsconfig.json", "vite.config.ts"]);
+  assert.deepEqual([...created.files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), [".gitignore", "README.md", "cloudflare.config.ts", "index.ts", "package.json", "tsconfig.json", "vite.config.ts"]);
 
   const manifest = JSON.parse(readFileSync(join(target, "package.json"), "utf8"));
   assert.equal(manifest.name, "my-db");
   assert.equal(manifest.dependencies["@leostera/poneglyph"], `^${packageVersion()}`);
-  assert.deepEqual(Object.keys(manifest.devDependencies).sort(), ["@cloudflare/vite-plugin", "cf", "vite"]);
+  assert.deepEqual(Object.keys(manifest.devDependencies).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), ["@cloudflare/vite-plugin", "cf", "vite"]);
   assert.equal(manifest.scripts.deploy, "cf deploy");
 
   const index = readFileSync(join(target, "index.ts"), "utf8");
@@ -51,7 +51,7 @@ test("create never writes into a directory that has files", () => {
 });
 
 test("the command line prints the next steps for the package manager that ran it", () => {
-  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const log = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const target = join(directory(), "my_db");
   assert.equal(main(["create", target], "bun/1.3.0 npm/? node/v24.0.0 darwin arm64"), 0);

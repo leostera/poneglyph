@@ -9,8 +9,7 @@ import {
 import { compact, duration, since, whole } from "../format.ts";
 import { Crumbs, Divider, Page, PageHeader, SectionTitle, Stat, TableCard } from "../layout.tsx";
 import { graphPath, navigate } from "../router.ts";
-import { LoadingRows, Problem } from "../ui.tsx";
-import { None } from "./graphs.tsx";
+import { LoadingRows, None, Problem } from "../ui.tsx";
 import {
   BackfillBadge, BackfillDialog, ProjectionLag, projectionHref, SelectorSummary, StatusBadge,
 } from "./projections.tsx";
@@ -57,6 +56,24 @@ export function ProjectionDetailPage({ projectionName, url }: { projectionName: 
     } finally {
       setBusy(null);
     }
+  }
+
+  function triggerReplayOne(deliveryId: string) {
+    if (graphId === null) return;
+    const g = graphId;
+    void runAction(
+      `replay:${deliveryId}`,
+      () => replayProjectionApi(g, projectionName, { mode: "dead-letters", deliveryIds: [deliveryId] }),
+    );
+  }
+
+  function triggerDiscardOne(deliveryId: string) {
+    if (graphId === null) return;
+    const g = graphId;
+    void runAction(
+      `discard:${deliveryId}`,
+      () => discardDeadLettersApi(g, projectionName, [deliveryId]),
+    );
   }
 
   if (all.error && all.data === undefined) {
@@ -335,10 +352,7 @@ export function ProjectionDetailPage({ projectionName, url }: { projectionName: 
                           variant="secondary"
                           size="sm"
                           disabled={!canWrite || busy !== null}
-                          onClick={() => void runAction(
-                            `replay:${d.deliveryId}`,
-                            () => replayProjectionApi(graphId, projectionName, { mode: "dead-letters", deliveryIds: [d.deliveryId] }),
-                          )}
+                          onClick={() => triggerReplayOne(d.deliveryId)}
                         >
                           Replay
                         </Button>
@@ -346,10 +360,7 @@ export function ProjectionDetailPage({ projectionName, url }: { projectionName: 
                           variant="outline"
                           size="sm"
                           disabled={!canWrite || busy !== null}
-                          onClick={() => void runAction(
-                            `discard:${d.deliveryId}`,
-                            () => discardDeadLettersApi(graphId, projectionName, [d.deliveryId]),
-                          )}
+                          onClick={() => triggerDiscardOne(d.deliveryId)}
                         >
                           Discard
                         </Button>

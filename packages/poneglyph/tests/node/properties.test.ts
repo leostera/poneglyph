@@ -16,8 +16,8 @@ import { build } from "esbuild";
 import { Log, LogLevel, Miniflare } from "miniflare";
 import { test } from "vitest";
 import type { FactInput } from "../../src/index.js";
-import { equalBag, Model, type Row } from "./model.js";
-import { parse, stringify } from "./tagged-json.js";
+import { equalBag, Model, type Row } from "./support/model.js";
+import { parse, stringify } from "./support/tagged-json.js";
 
 type Receipt = { txId: string; replayed: boolean; readToken: string };
 type Answer = { rows: Row[]; watermark: number; readToken: string };
@@ -55,7 +55,7 @@ test("random histories through the binding match the model while the graph grows
   let runtime: Miniflare | undefined;
   try {
     await build({
-      absWorkingDir: resolve(import.meta.dirname, "../.."), entryPoints: { service: "src/server/index.ts", driver: "tests/node/property-driver.ts" },
+      absWorkingDir: resolve(import.meta.dirname, "../.."), entryPoints: { service: "src/server/index.ts", driver: "tests/node/support/property-driver.ts" },
       outdir: directory, outExtension: { ".js": ".mjs" }, bundle: true, format: "esm", platform: "browser", target: "es2024",
       external: ["cloudflare:*", "node:*"], conditions: ["workerd", "worker", "browser"],
     });

@@ -10,8 +10,8 @@ import { Log, LogLevel, Miniflare } from "miniflare";
 import { describe, expect, test } from "vitest";
 import { createTrace, type TraceLine } from "vitest-spock";
 import { findSpockBinary } from "vitest-spock/node";
+import { parseProjectionsConfig } from "../../src/projection-config.js";
 import {
-  parseProjectionsConfig,
   type ProjectionDeadLetter,
   type ProjectionDelivery,
   type ProjectionDetail,
@@ -36,7 +36,7 @@ traceDescribe("spock trace runtime conformance", () => {
         absWorkingDir: pkgDir,
         entryPoints: {
           service: "src/server/index.ts",
-          sink: "tests/node/projection-sink.ts",
+          sink: "tests/node/support/projection-sink.ts",
         },
         outdir: directory,
         outExtension: { ".js": ".mjs" },
@@ -172,7 +172,7 @@ traceDescribe("spock trace runtime conformance", () => {
         throw new Error(`timed out waiting for ${label}`);
       };
 
-      // --- Scenario 1: DLQ enabled (2 batches: batch 0 fails->DLQ->replayed->delivered; batch 1 fails->DLQ->discarded) ---
+      // Scenario 1: DLQ enabled (2 batches: batch 0 fails->DLQ->replayed->delivered; batch 1 fails->DLQ->discarded)
       await sinkCall("/fail", { always: true });
       await driver("/write", {
         graphId: "gdlq",
@@ -244,7 +244,7 @@ traceDescribe("spock trace runtime conformance", () => {
 
       await expect(dlqTrace).toConformTo("specs/projection-dlq.spock", { model: "fixed_dlq_enabled" });
 
-      // --- Scenario 2: DLQ disabled -> enters Error keeping pending batch -> heal -> start() -> delivers! ---
+      // Scenario 2: DLQ disabled -> enters Error keeping pending batch -> heal -> start() -> delivers.
       await sinkCall("/fail", { always: true });
       await driver("/write", {
         graphId: "gnodlq",

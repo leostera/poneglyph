@@ -9,7 +9,7 @@
 // each value as the typed API returns it: integers as bigints, decimals as their written-out digits,
 // instants and dates as Dates, bytes as Uint8Arrays.
 import assert from "node:assert/strict";
-import type { FactInput } from "../../src/index.js";
+import type { FactInput } from "../../../src/index.js";
 
 export type Value = FactInput["value"];
 /** A row as the typed API returns it. */
@@ -91,7 +91,7 @@ export function stable(value: unknown): string {
 }
 
 export function equalBag(actual: readonly unknown[], expected: readonly unknown[], label: string): void {
-  assert.deepEqual(actual.map(stable).sort(), expected.map(stable).sort(), label);
+  assert.deepEqual(actual.map(stable).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), expected.map(stable).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), label);
 }
 
 const tuple = (fact: FactInput): string => stable([fact.source, fact.entity, fact.field, normalizeValue(fact.value)]);

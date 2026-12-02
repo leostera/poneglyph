@@ -1,6 +1,6 @@
-import type PoneglyphService from "../../src/server/index.js";
-import type { FactInput, Result } from "../../src/index.js";
-import type { GraphReadOptions } from "../../src/server/index.js";
+import type PoneglyphService from "../../../src/server/index.js";
+import type { FactInput, Result } from "../../../src/index.js";
+import type { GraphReadOptions } from "../../../src/server/index.js";
 import { json } from "./tagged-json.js";
 
 type Env = Record<"READER" | "WRITER" | "UNKNOWN" | "MISSING" | "MALFORMED" | "NO_STORAGE" | "FAULTY", Service<PoneglyphService>>;

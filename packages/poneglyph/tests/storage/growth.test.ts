@@ -195,7 +195,7 @@ describe("splitting an index shard", () => {
     expect(s.shards.reduce((n, sh) => n + sh.facts, 0)).toBe(32);
     for (const field of fields) {
       const answer = await query(testEnv, graph, { query: `'${field}'(E, V)` });
-      expect(answer.rows.map((r) => textOf(r["V"])).sort()).toEqual(["a", "b"]);
+      expect(answer.rows.map((r) => textOf(r["V"])).sort((a, b) => ((a ?? "") < (b ?? "") ? -1 : (a ?? "") > (b ?? "") ? 1 : 0))).toEqual(["a", "b"]);
     }
   });
 });
@@ -206,7 +206,7 @@ describe("splitting an index shard while storage fails", () => {
   async function readsEveryFact(graph: string) {
     for (const field of fields) {
       const answer = await query(testEnv, graph, { query: `'${field}'(E, V)` });
-      expect(answer.rows.map((r) => textOf(r["V"])).sort(), field).toEqual(["a", "b"]);
+      expect(answer.rows.map((r) => textOf(r["V"])).sort((a, b) => ((a ?? "") < (b ?? "") ? -1 : (a ?? "") > (b ?? "") ? 1 : 0)), field).toEqual(["a", "b"]);
     }
   }
 

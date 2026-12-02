@@ -71,7 +71,9 @@ export function PlaygroundPage({ savedId, url }: { savedId: string | undefined; 
       if (n !== runs.current) return;
       const ms = Math.round(performance.now() - started);
       setRun({ query, graphs: on, running: false, ms, answers });
-      remember({ query, graphs: chosen, at: Date.now(), rows: rowCount(answers), ms, failed: answers.every((a) => a.error !== undefined) });
+      let failed = true;
+      for (const a of answers) if (a.error === undefined) { failed = false; break; }
+      remember({ query, graphs: chosen, at: Date.now(), rows: rowCount(answers), ms, failed });
     });
   };
 

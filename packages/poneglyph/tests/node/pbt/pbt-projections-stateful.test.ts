@@ -11,9 +11,10 @@ import fc from "fast-check";
 import { Log, LogLevel, Miniflare } from "miniflare";
 import { describe, expect, test } from "vitest";
 import {
-  parseProjectionsConfig, projectionEntityKey, type ProjectionEntityDocument, type ProjectionState,
-} from "../../src/domain/projection.js";
-import type { FactInput } from "../../src/index.js";
+  projectionEntityKey, type ProjectionEntityDocument, type ProjectionState,
+} from "../../../src/domain/projection.js";
+import { parseProjectionsConfig } from "../../../src/projection-config.js";
+import type { FactInput } from "../../../src/index.js";
 
 const ITEM_SLOTS = [0, 1, 2, 3] as const;
 const FIELDS = ["app:name", "app:count", "app:flag"] as const;
@@ -53,7 +54,7 @@ describe("PBT Round 5B: stateful ProjectionDO R2 export convergence", () => {
     const directory = await mkdtemp(resolve(tmpdir(), "poneglyph-pbt-proj-"));
     let runtime: Miniflare | undefined;
     try {
-      const pkgDir = resolve(import.meta.dirname, "../..");
+      const pkgDir = resolve(import.meta.dirname, "../../..");
       await build({
         absWorkingDir: pkgDir,
         entryPoints: { service: "src/server/index.ts" },
@@ -227,12 +228,12 @@ describe("PBT Round 5B: stateful ProjectionDO R2 export convergence", () => {
             const doc = obj === null ? null : (await obj.json() as ProjectionEntityDocument);
             const expectedFacts = [...(active.get(entity)?.values() ?? [])]
               .map((f) => JSON.stringify([f.field, f.value]))
-              .sort();
+              .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
             // Active entities MUST exist with exact facts; fully retracted entities must exist as `{ facts: [] }` tombstone (or absent if never asserted before replay cleared R2).
             if (expectedFacts.length > 0) {
               expect(doc, `missing R2 doc for active entity ${entity} in ${graphId}`).not.toBeNull();
-              const actualFacts = doc!.facts.map((f) => JSON.stringify([f.field, f.value])).sort();
+              const actualFacts = doc!.facts.map((f) => JSON.stringify([f.field, f.value])).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
               expect(actualFacts).toEqual(expectedFacts);
             } else if (doc !== null) {
               expect(doc.facts).toEqual([]);

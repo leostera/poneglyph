@@ -58,7 +58,7 @@ function answerToken(request: RecordedRequest, change: (sent: ReadTokenState) =>
 
 const receipt = (request: RecordedRequest, partition = 0, txId = "poneglyph:tx:server-minted") => ({
   txId, key: { ts: 7, partition, offset: 0 }, replayed: false,
-  readToken: answerToken(request, (t) => ({ ...t, after: Math.max(t.after, 7), partitions: [...new Set([...t.partitions, partition])].sort() })),
+  readToken: answerToken(request, (t) => ({ ...t, after: Math.max(t.after, 7), partitions: [...new Set([...t.partitions, partition])].sort((a, b) => a - b) })),
 });
 
 const answer = (request: RecordedRequest, extra: Record<string, unknown> = {}) => ({

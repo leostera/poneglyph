@@ -4,16 +4,16 @@
 
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
-import { evaluateDatalog, QueryResultLimitExceeded, type Binding } from "../../src/datalog/evaluator.js";
-import type { FactLookup, FactSource, FactTuple, FactValueSetLookup } from "../../src/datalog/fact-source.js";
-import { parseDatalogQuery } from "../../src/datalog/parser.js";
+import { evaluateDatalog, QueryResultLimitExceeded, type Binding } from "../../../src/datalog/evaluator.js";
+import type { FactLookup, FactSource, FactTuple, FactValueSetLookup } from "../../../src/datalog/fact-source.js";
+import { parseDatalogQuery } from "../../../src/datalog/parser.js";
 import {
   boundValue, compareDatalogValues, decimalValue, equalDatalogValues, factValueToDatalogValues,
   integerValue, referenceValue, sameDatalogValue, stringValue, type DatalogValue,
-} from "../../src/datalog/value.js";
-import type { FactValue } from "../../src/domain/fact-value.js";
-import { parseDecimal } from "../../src/domain/numbers.js";
-import { parseUri, type Uri } from "../../src/domain/identifiers.js";
+} from "../../../src/datalog/value.js";
+import type { FactValue } from "../../../src/domain/fact-value.js";
+import { parseDecimal } from "../../../src/domain/numbers.js";
+import { parseUri, type Uri } from "../../../src/domain/identifiers.js";
 
 const ENTITIES = ["app:e:0", "app:e:1", "app:e:2", "app:e:3", "app:e:4"] as const;
 const FIELDS: readonly Uri[] = ["app:f0", "app:f1", "app:f2"].map((u) => {
@@ -150,7 +150,7 @@ function oracleEvaluate(queryText: string, facts: readonly RawFact[]): string[] 
 
   return filtered
     .map((env) => JSON.stringify([...env.entries()].sort(([a], [b]) => a.localeCompare(b))))
-    .sort();
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 async function runEval(queryText: string, facts: readonly RawFact[], withFastPaths: boolean): Promise<string[]> {
@@ -159,8 +159,8 @@ async function runEval(queryText: string, facts: readonly RawFact[], withFastPat
   const out: Binding[] = [];
   for await (const b of evaluateDatalog(parsed.value, makeFactSource(facts, withFastPaths))) out.push(b);
   return out
-    .map((b) => JSON.stringify([...b.entries()].map(([k, v]) => [k, { type: v.type, value: v.value }]).sort(([a], [b]) => (a as string).localeCompare(b as string))))
-    .sort();
+    .map((b) => JSON.stringify([...b.entries()].map(([k, v]): [string, { type: string; value: string }] => [k, { type: v.type, value: v.value }]).sort(([a], [b]) => a.localeCompare(b))))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 describe("PBT Round 2: Datalog parser, value algebra & evaluator oracle", () => {

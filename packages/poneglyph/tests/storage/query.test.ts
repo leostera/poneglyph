@@ -37,7 +37,7 @@ async function waitForWatermark(graph: string, epoch: number, timeoutMs = 20_000
 }
 
 /** Rows as a sorted bag, so answers compare whatever order the engine produced them in. */
-const bag = (rows: readonly Readonly<Record<string, unknown>>[]) => rows.map((r) => JSON.stringify(Object.entries(r).sort())).sort();
+const bag = (rows: readonly Readonly<Record<string, unknown>>[]) => rows.map((r) => JSON.stringify(Object.entries(r).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)))).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
 async function oracle(writes: readonly IndexedFact[], source: string) {
   const parsed = parseDatalogQuery(source);

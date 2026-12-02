@@ -89,6 +89,6 @@ test("type and label fields are Type and Label and every field below them; closu
   ], []);
   assert.deepEqual(typeFields(terms), [SCHEMA.type, "app:kind", "app:sort"]);
   assert.deepEqual(labelFields(terms), [SCHEMA.label, "app:name"]);
-  assert.deepEqual(below(terms, "a:kind:x", (t) => t.subclassOf).sort(), ["a:kind:x", "a:kind:y"]);
-  assert.deepEqual(above(terms, "a:kind:x", (t) => t.subclassOf).sort(), ["a:kind:x", "a:kind:y"]);
+  assert.deepEqual(below(terms, "a:kind:x", (t) => t.subclassOf).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), ["a:kind:x", "a:kind:y"]);
+  assert.deepEqual(above(terms, "a:kind:x", (t) => t.subclassOf).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), ["a:kind:x", "a:kind:y"]);
 });

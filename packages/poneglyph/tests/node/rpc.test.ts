@@ -7,7 +7,7 @@ import { build } from "esbuild";
 import { Miniflare, Log, LogLevel } from "miniflare";
 import { encodeReadToken, parseReadToken } from "../../src/domain/read-token.js";
 import { epochOf, firstTsOf, wallEpoch } from "../../src/storage/keys.js";
-import { PRIVATE_DETAIL } from "./private-detail.js";
+import { PRIVATE_DETAIL } from "./support/private-detail.js";
 
 type Receipt = { txId: string; replayed: boolean; readToken: string };
 type Answer = { rows: unknown[]; watermark: number; consistency: string; readToken: string; metrics: Record<string, unknown> };
@@ -34,7 +34,7 @@ test("graph-scoped native RPC preserves writes and results, reads the caller's w
   let runtime: Miniflare | undefined;
   let complete = false;
   try {
-    await build({ absWorkingDir: resolve(import.meta.dirname, "../.."), entryPoints: { service: "src/server/index.ts", faulty: "tests/node/faulty-service.ts", driver: "tests/node/driver.ts" }, outdir: directory, outExtension: { ".js": ".mjs" }, bundle: true, format: "esm", platform: "browser", target: "es2024", external: ["cloudflare:*", "node:*"], conditions: ["workerd", "worker", "browser"] });
+    await build({ absWorkingDir: resolve(import.meta.dirname, "../.."), entryPoints: { service: "src/server/index.ts", faulty: "tests/node/support/faulty-service.ts", driver: "tests/node/support/driver.ts" }, outdir: directory, outExtension: { ".js": ".mjs" }, bundle: true, format: "esm", platform: "browser", target: "es2024", external: ["cloudflare:*", "node:*"], conditions: ["workerd", "worker", "browser"] });
     const manifest = async (name: string) => ({ mainModule: "index.mjs", modules: { "index.mjs": { type: "esm" as const, contents: await readFile(resolve(directory, `${name}.mjs`), "utf8") } } });
     const binding = (props?: Record<string, unknown>, worker = "service") => ({ type: "worker" as const, worker, ...(props === undefined ? {} : { props }) });
     const grants = { type: "json" as const, value: { reader: { example: ["read"] }, writer: { example: ["read", "write"], other: ["read", "write"] } } };
@@ -87,7 +87,7 @@ test("graph-scoped native RPC preserves writes and results, reads the caller's w
     assert.ok(a !== undefined && b !== undefined);
     assert.match(a.txId, /^poneglyph:tx:[0-9A-Za-z]{22}$/);
     assert.equal(a.txId, b.txId, "simultaneous identical token requests share one durable outcome");
-    assert.deepEqual([a.replayed, b.replayed].sort(), [false, true]);
+    assert.deepEqual([a.replayed, b.replayed].sort((x, y) => Number(x) - Number(y)), [false, true]);
     const seeded = await call("/seed"); // a later replay, from a third session
     assert.equal(seeded.status, 200);
     assert.equal((seeded.body as Receipt).txId, a.txId);

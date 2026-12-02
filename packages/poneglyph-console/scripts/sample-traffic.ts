@@ -68,6 +68,13 @@ export type QueryStats = Readonly<{ sample: true; from: number; to: number; quer
 
 export type Filters = Readonly<{ graph?: string; client?: string; operation?: string; outcome?: string }>;
 
+function buildTrafficPoint(at: number, here: readonly Cell[], stepMs: number): TrafficPoint {
+  const hist = merged(here);
+  const requests = sum(here.map((c) => c.count));
+  const errorCount = sum(here.filter((c) => c.outcome !== "ok").map((c) => c.count));
+  return { at, requests: requests / (stepMs / 1_000), errors: errorCount / (stepMs / 1_000), p50: quantile(hist, 0.5), p99: quantile(hist, 0.99) };
+}
+
 export function traffic(range: Range, by: Dimension | null, filters: Filters, now = Date.now()): Traffic {
   const { ms, stepMs } = RANGES[range];
   const to = Math.floor(now / stepMs) * stepMs, from = to - ms;
@@ -77,11 +84,7 @@ export function traffic(range: Range, by: Dimension | null, filters: Filters, no
   const group = (key: string, of: readonly Cell[]): TrafficGroup => {
     const byStep = new Map<number, Cell[]>();
     for (const cell of of) byStep.set(cell.at, [...(byStep.get(cell.at) ?? []), cell]);
-    const points = steps.map((at): TrafficPoint => {
-      const here = byStep.get(at) ?? [];
-      const hist = merged(here), requests = sum(here.map((c) => c.count));
-      return { at, requests: requests / (stepMs / 1_000), errors: sum(here.filter((c) => c.outcome !== "ok").map((c) => c.count)) / (stepMs / 1_000), p50: quantile(hist, 0.5), p99: quantile(hist, 0.99) };
-    });
+    const points = steps.map((at): TrafficPoint => buildTrafficPoint(at, byStep.get(at) ?? [], stepMs));
     const hist = merged(of);
     return {
       key, requests: sum(of.map((c) => c.count)), errors: sum(of.filter((c) => c.outcome !== "ok").map((c) => c.count)), facts: sum(of.map((c) => c.facts)),
@@ -232,4 +235,4 @@ function matches(c: Cell, f: Filters): boolean {
 }
 
 const sum = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0);
-const distinct = (xs: readonly string[]): string[] => [...new Set(xs)].sort();
+const distinct = (xs: readonly string[]): string[] => [...new Set(xs)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));

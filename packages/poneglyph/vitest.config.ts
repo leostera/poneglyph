@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 import { spockServiceBinding } from "vitest-spock/cloudflare";
-import { parseProjectionsConfig } from "./src/domain/projection.js";
+import { parseProjectionsConfig } from "./src/projection-config.js";
 
 const testProjections = parseProjectionsConfig({
   "r2-all": {

@@ -1,15 +1,15 @@
-// The Worker of a Poneglyph instance, for its cloudflare.config.ts:
-//
-//   import * as entrypoint from "./index.ts" with { type: "cf-worker" };
-//   export default defineConfig({ worker: poneglyph({ name: "my-db", entrypoint, grants }) });
-//
-// Runs in Node when the cf CLI loads the config: nothing here may import cloudflare:workers. The
-// Worker is plain data, typed exactly, so that both cf's defineConfig and the Vite plugin's
-// auxiliaryWorkers take it.
+/**
+ * Builds the Cloudflare Worker configuration for a Poneglyph instance inside `cloudflare.config.ts`.
+ *
+ * Runs in Node when the `cf` CLI loads the config: nothing here may runtime-import
+ * `cloudflare:workers`. The returned Worker config is plain data, typed so both `cf`'s
+ * `defineConfig` and the Vite plugin's `auxiliaryWorkers` accept it.
+ */
 
 import { fileURLToPath } from "node:url";
 import type { WorkerConfig } from "cf/config";
-import { parseProjectionsConfig, type ProjectionDefinitions } from "./domain/projection.js";
+import type { ProjectionDefinitions } from "./domain/projection.js";
+import { parseProjectionsConfig } from "./projection-config.js";
 import { AUD, HOSTNAME, TEAM_DOMAIN } from "./server/access.js";
 import { CLIENT_ID, parseGrants, type GraphGrants } from "./server/authorization.js";
 import { COMPATIBILITY_DATE } from "./version.js";

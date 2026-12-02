@@ -7,8 +7,9 @@ import { Log, LogLevel, Miniflare } from "miniflare";
 import { describe, expect, test } from "vitest";
 import { poneglyph } from "../../src/cloudflare.js";
 import {
-  parseProjectionsConfig, projectionEntityKey, type ProjectionDeadLetter, type ProjectionDelivery, type ProjectionState,
+  projectionEntityKey, type ProjectionDeadLetter, type ProjectionDelivery, type ProjectionState,
 } from "../../src/domain/projection.js";
+import { parseProjectionsConfig } from "../../src/projection-config.js";
 import { SCHEMA } from "../../src/domain/vocabulary.js";
 
 describe("poneglyph({ projections }) config validation & bindings", () => {
@@ -89,7 +90,7 @@ test("cross-Worker RPC projection sink delivers batches, retries failures, dead-
       absWorkingDir: pkgDir,
       entryPoints: {
         service: "src/server/index.ts",
-        sink: "tests/node/projection-sink.ts",
+        sink: "tests/node/support/projection-sink.ts",
       },
       outdir: directory,
       outExtension: { ".js": ".mjs" },

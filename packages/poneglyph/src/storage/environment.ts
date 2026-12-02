@@ -1,18 +1,255 @@
-// What storage needs from the Worker that hosts it, and where a graph's objects live.
+// What storage needs from the Worker that hosts it, its Durable Object RPC contracts,
+// and where a graph's objects live. Kept free of imports from DO implementation files
+// so storage modules form a strict acyclic dependency graph.
 
-import type { PartitionDO } from "./partition.js";
-import type { ProjectionDO } from "./projection.js";
-import type { SegmentStore } from "./segment.js";
-import type { GraphRootDO } from "./root.js";
-import type { IndexShardDO } from "./shard.js";
+import type { FactDraft } from "../domain/fact.js";
+import type { TransactionId } from "../domain/identifiers.js";
+import type {
+  ProjectionBackfillSince, ProjectionDeadLetter, ProjectionDetail, ProjectionState,
+} from "../domain/projection.js";
+import type { StoredTx, WireFact } from "./facts.js";
+import type { HistogramData } from "../domain/histogram.js";
+import type { Key } from "./keys.js";
+import type { Layout, Leaf, PartitionLayout } from "./layout.js";
+import type { SegmentRef, SegmentStore } from "./segment.js";
+
+// PartitionDO RPC contract
+
+export type LogRow = Readonly<{ seq: number; txs: readonly StoredTx[] }>;
+/** `archived`: the last row the partition has written to a chunk; rows above it are only in the partition. */
+export type LogRows = Readonly<{ archived: number; rows: readonly LogRow[] }>;
+
+export type AppendInput = Readonly<{
+  graph: string;
+  partition: number;
+  /** The layout the Worker routed the write by. */
+  layout: PartitionLayout;
+  facts: readonly FactDraft[];
+  tokenHash: string | null;
+  payloadHash: string;
+  session: string;
+  after: number;
+  /** The request's size, to keep one SQLite row under 2 MB without serializing twice. */
+  bytes: number;
+}>;
+
+/** `sameSession`: whether the session that made a replayed write is the caller's. `moved`: the token's home is another partition in `layout`. */
+export type AppendResult =
+  | Readonly<{ kind: "stored"; txId: TransactionId; key: Key }>
+  | Readonly<{ kind: "replayed"; txId: TransactionId; key: Key; sameSession: boolean }>
+  | Readonly<{ kind: "conflict" }>
+  | Readonly<{ kind: "moved"; layout: PartitionLayout }>;
+
+export type HandoffInput = Readonly<{
+  partition: number;
+  from: number;
+  maxFacts: number;
+  maxBytes: number;
+  shard: number;
+  shards: number;
+  layout: PartitionLayout;
+}>;
+
+/**
+ * `covered`: the highest epoch whose facts for the shard are all in `facts` (or were handed off
+ * before). `layout`: the partition's, when newer than the shard's. `calls`: the writes it took in
+ * the last few seconds, and `windowMs` how long that is.
+ */
+export type Handoff = Readonly<{
+  closed: number;
+  covered: number;
+  txs: number;
+  facts: WireFact[];
+  layout: PartitionLayout | null;
+  calls: number;
+  windowMs: number;
+  pending: number;
+}>;
+
+export type TokenRecord = Readonly<{ txId: TransactionId; key: Key; payloadHash: string; session: string }>;
+export type Claim = Readonly<{ record: TokenRecord | null }>;
+export type Tail = Readonly<{ txs: StoredTx[]; floor: number }>;
+
+export type PartitionStats = Readonly<{
+  partition: number;
+  commits: number;
+  txs: number;
+  replays: number;
+  conflicts: number;
+  maxBatch: number;
+  rows: number;
+  tokens: number;
+  closed: number;
+  floor: number;
+  indexed: number;
+  archived: number;
+  lastEpoch: number;
+  pending: number;
+  startedAt: number;
+  /** The layout version it knows, and the writes it took in the last few seconds. */
+  layoutVersion: number;
+  calls: number;
+  /** How many times this partition has started, including this one. */
+  boots: number;
+  isolate: string;
+  /** The data center this partition runs in, once it has looked. */
+  colo: string | null;
+  /** From an append's handler starting to its answer: the partition's own service time, queueing in it included. */
+  service: HistogramData;
+}>;
+
+export interface PartitionRpc extends Rpc.DurableObjectBranded {
+  append(input: AppendInput): Promise<AppendResult>;
+  claim(input: Readonly<{ graph: string; partition: number; tokenHash: string; layout: PartitionLayout }>): Promise<Claim>;
+  install(input: Readonly<{ graph: string; partition: number; layout: PartitionLayout }>): Promise<Readonly<{ since: number; at: number }>>;
+  handoff(input: HandoffInput): Promise<Handoff>;
+  sessionTail(input: Readonly<{ session: string; watermark: number }>): Promise<Tail>;
+  watermark(input: Readonly<{ watermark: number }>): Promise<void>;
+  logRows(input: Readonly<{ after: number; limit: number }>): Promise<LogRows>;
+  logHead(input: Readonly<{ watermark: number }>): Promise<Readonly<{ seq: number; ts: number; offset: number; archived: number }>>;
+  stats(): Promise<PartitionStats>;
+  alarm(): Promise<void>;
+}
+
+// IndexShardDO RPC contract
+
+/** The calls the partitions took over their last few seconds, summed by the shard that owns bucket 0. */
+export type Load = Readonly<{ calls: number; windowMs: number; pending: number; partitions: number }>;
+
+export type ShardInput = Readonly<{ graph: string; leaf: Leaf; layout: Layout }>;
+
+/** What a shard's new half takes over: its buckets' segments, and the watermark they are at. */
+export type AdoptInput = Readonly<{
+  graph: string;
+  leaf: Leaf;
+  layout: PartitionLayout;
+  watermark: number;
+  seq: number;
+  facts: number;
+  buckets: Readonly<Record<string, readonly SegmentRef[]>>;
+}>;
+
+export type FlushStat = Readonly<{
+  at: number;
+  watermark: number;
+  stalenessMs: number;
+  txs: number;
+  facts: number;
+  segments: number;
+  compacted: number;
+  handoffMs: number;
+  r2Ms: number;
+  reportMs: number;
+  totalMs: number;
+  behind: boolean;
+}>;
+
+export type ShardStatus = Readonly<{
+  shard: number;
+  depth: number;
+  layoutVersion: number;
+  watermark: number;
+  graphWatermark: number;
+  facts: number;
+  segments: number;
+  /**
+   * What its live segments in R2 hold: their facts and bytes. `facts` above counts every fact it has
+   * flushed, and goes down only when it splits; these go down when a merge drops what it supersedes.
+   */
+  liveFacts: number;
+  bytes: number;
+  /** Merges done since this shard started, and how long the last one took. */
+  compactions: Readonly<{ runs: number; segmentsIn: number; bytesIn: number; lastMs: number; maxMs: number }>;
+  flushes: readonly FlushStat[];
+  errors: readonly string[];
+}>;
+
+export interface ShardRpc extends Rpc.DurableObjectBranded {
+  start(input: ShardInput): Promise<void>;
+  adopt(input: AdoptInput): Promise<void>;
+  status(brief?: boolean): Promise<ShardStatus>;
+  alarm(): Promise<void>;
+}
+
+// GraphRootDO RPC contract
+
+export type ShardReport = Readonly<{
+  graph: string;
+  leaf: Leaf;
+  watermark: number;
+  facts: number;
+  buckets: Readonly<Record<string, readonly SegmentRef[]>>;
+  /** Monotonic sequence of the shard's flush/compaction, so the shard knows when a manifest drops its retired segments. */
+  seq?: number;
+  load?: Load;
+  /** The shard cannot keep up and asks to be split. */
+  split?: boolean;
+}>;
+
+export type ReportAnswer = Readonly<{ watermark: number; layout: Layout; publishedSeq: number }>;
+
+export type RootStatus = Readonly<{
+  graph: string | null;
+  layout: Layout | null;
+  partitions: number;
+  shards: number;
+  /** What the last manifest published. */
+  watermark: number;
+  stalenessMs: number;
+  /** Each shard's watermark, by its leaf's prefix, as of its last report. */
+  shardWatermarks: Readonly<Record<string, number>>;
+  /** Facts the shards have indexed, as of their last reports. */
+  indexed: Readonly<{ facts: number }>;
+  manifests: number;
+  lastManifestAt: number;
+  growth: Readonly<{ installing: boolean; lastGrewAt: number; callsPerSecond: number | null; overloads: number }>;
+  /** How the root spends its time: reports taken, manifests written and how long, partition notification rounds. */
+  counters: Readonly<{ reports: number; alarms: number; lastAlarmMs: number; maxAlarmMs: number; notifyRounds: number; lastNotifyMs: number; skippedNotifies: number }>;
+  errors: readonly string[];
+}>;
+
+export interface RootRpc extends Rpc.DurableObjectBranded {
+  layout(input: Readonly<{ graph: string; partitions?: number; shards?: number }>): Promise<Layout>;
+  create(input: Readonly<{ graph: string; partitions?: number; shards?: number }>): Promise<Readonly<{ layout: Layout; created: boolean }>>;
+  report(input: ShardReport): Promise<ReportAnswer>;
+  overloaded(input: Readonly<{ graph: string }>): Promise<void>;
+  ensureIndexing(input: Readonly<{ graph: string }>): Promise<Readonly<{ watermark: number }>>;
+  resize(input: Readonly<{ graph: string; partitions: number }>): Promise<Layout>;
+  split(input: Readonly<{ graph: string; prefix: number }>): Promise<Layout>;
+  status(): Promise<RootStatus>;
+  alarm(): Promise<void>;
+}
+
+// ProjectionDO RPC contract
+
+export type WakeInput = Readonly<{ graph: string; projection: string; watermark: number; partitions: number }>;
+export type IdentityInput = Readonly<{ graph: string; projection: string }>;
+export type BackfillInput = IdentityInput & Readonly<{ since?: ProjectionBackfillSince }>;
+export type ReplayDeadLettersInput = IdentityInput & Readonly<{ deliveryIds?: readonly string[] }>;
+
+export interface ProjectionRpc extends Rpc.DurableObjectBranded {
+  wake(input: WakeInput): Promise<void>;
+  start(input: IdentityInput): Promise<ProjectionState>;
+  stop(input: IdentityInput): Promise<ProjectionState>;
+  backfill(input: BackfillInput): Promise<ProjectionState>;
+  replayDeadLetters(input: ReplayDeadLettersInput): Promise<Readonly<{ replayed: number; state: ProjectionState }>>;
+  discardDeadLetters(input: ReplayDeadLettersInput): Promise<Readonly<{ discarded: number; state: ProjectionState }>>;
+  replayFromStart(input: IdentityInput): Promise<ProjectionState>;
+  deadLetters(input: IdentityInput & Readonly<{ limit?: number }>): Promise<readonly ProjectionDeadLetter[]>;
+  status(input: IdentityInput): Promise<ProjectionState>;
+  detail(input: IdentityInput & Readonly<{ limit?: number }>): Promise<ProjectionDetail>;
+  alarm(): Promise<void>;
+}
+
+// Worker bindings and settings
 
 /** The bindings storage reads. A Worker hosting graphs binds these names; the text settings are optional. */
 export interface StorageEnv {
-  PARTITIONS: DurableObjectNamespace<PartitionDO>;
-  SHARDS: DurableObjectNamespace<IndexShardDO>;
-  ROOTS: DurableObjectNamespace<GraphRootDO>;
+  PARTITIONS: DurableObjectNamespace<PartitionRpc>;
+  SHARDS: DurableObjectNamespace<ShardRpc>;
+  ROOTS: DurableObjectNamespace<RootRpc>;
   /** Projections per (graph, projection) (RFD0016). Optional for older test harnesses without projections. */
-  PROJECTIONS?: DurableObjectNamespace<ProjectionDO>;
+  PROJECTIONS?: DurableObjectNamespace<ProjectionRpc>;
   /** Serialized ResolvedProjectionConfig[] bound by poneglyph({ projections }). */
   PROJECTIONS_CONFIG?: unknown;
   /** Segments, manifests and the archived log. */
@@ -39,7 +276,18 @@ export type Settings = Readonly<{
   growAboveCalls: number;
 }>;
 
-const HINTS: ReadonlySet<string> = new Set(["wnam", "enam", "sam", "weur", "eeur", "apac", "oc", "afr", "me"]);
+const HINTS: ReadonlyMap<string, DurableObjectLocationHint> = new Map([
+  ["wnam", "wnam"],
+  ["enam", "enam"],
+  ["sam", "sam"],
+  ["weur", "weur"],
+  ["eeur", "eeur"],
+  ["apac", "apac"],
+  ["oc", "oc"],
+  ["afr", "afr"],
+  ["me", "me"],
+]);
+
 /** The most partitions a graph grows to: what one root notifies, and every index shard reads, each second. */
 export const MAX_PARTITIONS = 512;
 const INITIAL_PARTITIONS = 16;
@@ -55,10 +303,15 @@ function integerSetting(input: string | undefined, fallback: number, name: strin
 }
 
 export function settings(env: StorageEnv): Settings {
-  const hint = env.LOCATION_HINT ?? "";
-  if (hint !== "" && !HINTS.has(hint)) throw new Error("LOCATION_HINT must be a Durable Object location hint");
+  const rawHint = env.LOCATION_HINT ?? "";
+  let locationHint: DurableObjectLocationHint | undefined;
+  if (rawHint !== "") {
+    const parsed = HINTS.get(rawHint);
+    if (parsed === undefined) throw new Error("LOCATION_HINT must be a Durable Object location hint");
+    locationHint = parsed;
+  }
   return {
-    locationHint: hint === "" ? undefined : (hint as DurableObjectLocationHint),
+    locationHint,
     tokenWindowMs: integerSetting(env.TOKEN_WINDOW_MS, DEFAULT_TOKEN_WINDOW_MS, "TOKEN_WINDOW_MS", 1_000, 24 * 60 * 60_000),
     indexCheckMs: integerSetting(env.INDEX_CHECK_MS, DEFAULT_INDEX_CHECK_MS, "INDEX_CHECK_MS", 1_000, 60 * 60_000),
     initialPartitions: integerSetting(env.INITIAL_PARTITIONS, INITIAL_PARTITIONS, "INITIAL_PARTITIONS", 1, MAX_PARTITIONS),

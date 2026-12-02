@@ -3,13 +3,13 @@
 
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
-import { parseFactDraft } from "../../src/domain/fact.js";
-import { parseFactValue, toValue, type FactValue, type FactValueInput } from "../../src/domain/fact-value.js";
-import { parseGraphId } from "../../src/domain/graph-id.js";
-import { parseUri } from "../../src/domain/identifiers.js";
-import { compareNumbers, parseDecimal, parseInteger } from "../../src/domain/numbers.js";
-import { encodeReadToken, parseReadToken } from "../../src/domain/read-token.js";
-import { compareUnicodeScalars } from "../../src/domain/string-order.js";
+import { parseFactDraft } from "../../../src/domain/fact.js";
+import { parseFactValue, toValue, type FactValue, type FactValueInput } from "../../../src/domain/fact-value.js";
+import { parseGraphId } from "../../../src/domain/graph-id.js";
+import { parseUri } from "../../../src/domain/identifiers.js";
+import { compareNumbers, parseDecimal, parseInteger } from "../../../src/domain/numbers.js";
+import { encodeReadToken, parseReadToken } from "../../../src/domain/read-token.js";
+import { compareUnicodeScalars } from "../../../src/domain/string-order.js";
 
 /** Exact rational comparison of two decimal strings (no exponent) using BigInt cross-multiplication. */
 function exactDecimalCompare(a: string, b: string): number {

@@ -1,13 +1,13 @@
 import { Badge, Button, LayerCard, Link, Table, Tabs, cn } from "@cloudflare/kumo";
 import { ChartPalette } from "@cloudflare/kumo/components/chart";
 import { useState } from "react";
-import { graphUrl, useGraphs, useResource, type GraphDetail, type PartitionSummary, type ShardSummary } from "../api.ts";
-import { bytes, compact, duration, latency, perSecond, since, whole } from "../format.ts";
-import { Page, SectionTitle, Stat, TableCard } from "../layout.tsx";
-import { ShareBar, change, param } from "../observe.tsx";
-import { graphPath } from "../router.ts";
-import { LoadingRows, Problem, SortHead, sortBy, type Sort } from "../ui.tsx";
-import { Lag, None } from "./graphs.tsx";
+import { graphUrl, useGraphs, useResource, type GraphDetail, type PartitionSummary, type ShardSummary } from "../../api.ts";
+import { bytes, compact, duration, latency, perSecond, since, whole } from "../../format.ts";
+import { Page, SectionTitle, Stat, TableCard } from "../../layout.tsx";
+import { ShareBar, change, param } from "../../observe.tsx";
+import { graphPath } from "../../router.ts";
+import { LoadingRows, None, Problem, SortHead, sortBy, type Sort } from "../../ui.tsx";
+import { Lag } from "../graphs.tsx";
 
 // Each graph's storage as it is now: its partitions, which take the writes, and its index shards,
 // which read the partitions' logs and keep the graph's fields in R2. Partitions only grow, and a

@@ -1,12 +1,11 @@
 import { Badge, LayerCard, Select, Table, Tabs, cn } from "@cloudflare/kumo";
 import { XIcon } from "@phosphor-icons/react";
 import { useState } from "react";
-import { ApiError, useResource, type Dimension, type Range, type Traffic, type TrafficGroup } from "../api.ts";
-import { compact, latency, percent, perSecond } from "../format.ts";
-import { Page, SectionTitle, Stat, TableCard } from "../layout.tsx";
-import { ATTENTION, ChartCard, ErrorRate, NotRecorded, SampleBanner, ShareBar, change, charted, color, param, rangeOf, rangeWords, series } from "../observe.tsx";
-import { LoadingRows, Problem, SortHead, sortBy, type Sort } from "../ui.tsx";
-import { None } from "./graphs.tsx";
+import { ApiError, useResource, type Dimension, type Range, type Traffic, type TrafficGroup } from "../../api.ts";
+import { compact, latency, percent, perSecond } from "../../format.ts";
+import { Page, SectionTitle, Stat, TableCard } from "../../layout.tsx";
+import { ATTENTION, ChartCard, ErrorRate, NotRecorded, SampleBanner, ShareBar, change, charted, color, param, rangeOf, rangeWords, series } from "../../observe.tsx";
+import { LoadingRows, None, Problem, SortHead, sortBy, type Sort } from "../../ui.tsx";
 
 // The instance's calls over a time range: how many, how fast, how many failed and how many facts
 // they wrote, split by one dimension and narrowed by the others. A row of the table under the
