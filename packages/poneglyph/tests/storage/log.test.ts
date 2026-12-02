@@ -2,16 +2,14 @@
 // acknowledged transaction, once each, in key order. Facts are the durable truth; the index is
 // a projection of this log.
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { StorageEnv } from "../../src/storage/environment.js";
 import { compareKeys, epochOf } from "../../src/storage/keys.js";
 import { logPrefix, readLog } from "../../src/storage/log.js";
 import { status, transact, type TransactReceipt } from "../../src/storage/operations.js";
 import type { PartitionDO } from "../../src/storage/partition.js";
-import { freshGraph as makeGraph } from "./support/graphs.js";
+import { freshGraph as makeGraph, getTestEnv } from "./support/graphs.js";
 
-const testEnv = env as unknown as StorageEnv;
+const testEnv = getTestEnv();
 const freshGraph = (partitions: number) => makeGraph("l", partitions);
 
 const fact = (entity: string, value: string) => ({
@@ -40,7 +38,7 @@ async function archive(graph: string, p: number, epoch: number): Promise<void> {
   for (let attempt = 0; (await stub.stats()).rows > 0; attempt++) {
     if (attempt === 10) throw new Error(`partition ${p} kept its rows`);
     await runInDurableObject(stub, (partition: PartitionDO) =>
-      (partition as unknown as { trim(now: number): Promise<void> }).trim(Date.now() + 10 * 60_000));
+      Reflect.apply(Reflect.get(partition, "trim"), partition, [Date.now() + 10 * 60_000]));
   }
 }
 

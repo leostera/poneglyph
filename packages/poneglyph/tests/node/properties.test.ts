@@ -77,14 +77,18 @@ test("random histories through the binding match the model while the graph grows
     const active = runtime;
     const call = async <T>(path: string, body: Record<string, unknown>): Promise<{ ok: true; value: T } | { ok: false; failure: Failure }> => {
       const response = await active.dispatchFetch(`https://driver.test${path}`, { method: "POST", body: stringify(body) });
-      const json = parse(await response.text());
-      return response.ok ? { ok: true, value: json as T } : { ok: false, failure: json as Failure };
+      const text = await response.text();
+      return response.ok ? { ok: true, value: parse<T>(text) } : { ok: false, failure: parse<Failure>(text) };
     };
 
     for (const seed of [1, 2]) {
       const graphId = `prop-${seed}`;
       const rand = random(seed);
-      const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)]!;
+      const pick = <T>(xs: readonly T[]): T => {
+        const chosen = xs[Math.floor(rand() * xs.length)];
+        if (chosen === undefined) throw new Error("pick called on empty array");
+        return chosen;
+      };
       const all = new Model();
       const seen = { writes: 0, untokened: 0, retries: 0, conflicts: 0, inactiveRetractions: 0, reads: 0 };
 
@@ -140,7 +144,7 @@ test("random histories through the binding match the model while the graph grows
             const field = pick(FIELDS);
             const answer = await call<Answer>("/query", { graphId, query: `'${field}'(Entity, Value)`, ...(readToken === undefined ? {} : { readToken }) });
             assert.ok(answer.ok, label(`read failed: ${stringify(answer)}`));
-            equalBag(answer.value.rows.filter((row) => mine(row["Entity"] as string)), model.rows(field, mine), label(`read of ${field}`));
+            equalBag(answer.value.rows.filter((row) => typeof row["Entity"] === "string" && mine(row["Entity"])), model.rows(field, mine), label(`read of ${field}`));
             assert.ok(answer.value.watermark >= watermark, label(`watermark went back from ${watermark} to ${answer.value.watermark}`));
             watermark = answer.value.watermark;
             readToken = answer.value.readToken;

@@ -10,11 +10,11 @@ import type { FactInput } from "../../../src/index.js";
 import type { FactValueInput } from "../../../src/domain/fact-value.js";
 import { handleMcp, normalizeCode, type RunResult } from "../../../src/server/mcp.js";
 
-const mockCtx = {
+const mockCtx: ExecutionContext = Object.assign({
   waitUntil() {},
   passThroughOnException() {},
   props: {},
-} as unknown as ExecutionContext;
+});
 
 const okRunner = async (code: string): Promise<RunResult> => ({ ok: true, result: { len: code.length }, logs: [] });
 
@@ -102,13 +102,13 @@ describe("PBT Round 9: Agents SDK MCP fuzzing, normalizeCode & client wire codec
 
     await fc.assert(
       fc.asyncProperty(fc.array(arbValue, { minLength: 1, maxLength: 4 }), async (values) => {
-        let capturedBody: unknown = null;
+        const captured: { body: { readToken: string; facts: { value: { type: string } }[] } | null } = { body: null };
         const db = createDatabase({
           url: "https://poneglyph.internal",
           graphId: "pbt-wire",
           fetch: async (_input, init) => {
-            const parsed = JSON.parse(String(init?.body ?? "{}")) as { readToken: string; facts: unknown[] };
-            capturedBody = parsed;
+            const parsed: { readToken: string; facts: { value: { type: string } }[] } = JSON.parse(String(init?.body ?? "{}"));
+            captured.body = parsed;
             return Response.json({
               txId: "urn:poneglyph:tx:1",
               key: { ts: 65_536, partition: 0, offset: 0 },
@@ -125,11 +125,12 @@ describe("PBT Round 9: Agents SDK MCP fuzzing, normalizeCode & client wire codec
         }));
         const res = await db.transact(facts);
         expect(res.ok).toBe(true);
-        expect(capturedBody).not.toBeNull();
-        const wireFacts = (capturedBody as { facts: { value: { type: string } }[] }).facts;
+        expect(captured.body).not.toBeNull();
+        if (captured.body === null) throw new Error("expected capturedBody");
+        const wireFacts = captured.body.facts;
         expect(wireFacts.length).toBe(values.length);
         for (let i = 0; i < values.length; i++) {
-          expect(wireFacts[i]!.value.type).toBe(values[i]!.type);
+          expect(wireFacts[i]?.value.type).toBe(values[i]?.type);
         }
       }),
       { numRuns: 150 },

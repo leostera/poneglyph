@@ -36,7 +36,10 @@ describe("a token's home", () => {
   it("spreads tokens over the partitions", () => {
     const next = random(11);
     const counts = new Array<number>(16).fill(0);
-    for (let i = 0; i < 32_000; i++) counts[homeOf(next(), 16)]!++;
+    for (let i = 0; i < 32_000; i++) {
+      const h = homeOf(next(), 16);
+      counts[h] = (counts[h] ?? 0) + 1;
+    }
     for (const c of counts) expect(Math.abs(c - 2_000)).toBeLessThan(250);
   });
 
@@ -87,7 +90,9 @@ describe("shards", () => {
       for (let s = 0; s < 12; s++) {
         const splittable = layout.shards.filter((l) => l.depth < MAX_DEPTH);
         if (splittable.length === 0) break;
-        layout = withSplit(layout, splittable[next() % splittable.length]!);
+        const target = splittable[next() % splittable.length];
+        if (target === undefined) break;
+        layout = withSplit(layout, target);
         for (let b = 0; b < BUCKETS; b++) {
           expect(layout.shards.filter((l) => owns(l, b))).toHaveLength(1);
           expect(owns(ownerOf(layout, b), b)).toBe(true);

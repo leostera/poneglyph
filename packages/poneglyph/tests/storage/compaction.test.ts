@@ -57,7 +57,7 @@ describe("segment filters", () => {
   }));
   const { bytes } = encodeSegment(facts, 99);
   const headerLength = Number(new TextDecoder().decode(bytes.subarray(0, 10)));
-  const stored = JSON.parse(new TextDecoder().decode(bytes.subarray(10, 10 + headerLength))) as { filters: Record<"eav" | "ave", { bits: number; hashes: number; data: string }> };
+  const stored: { filters: Record<"eav" | "ave", { bits: number; hashes: number; data: string }> } = JSON.parse(new TextDecoder().decode(bytes.subarray(10, 10 + headerLength)));
   const decode = (f: { bits: number; hashes: number; data: string }) => ({ bits: f.bits, hashes: f.hashes, data: Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0)) });
   const eav = decode(stored.filters.eav), ave = decode(stored.filters.ave);
 

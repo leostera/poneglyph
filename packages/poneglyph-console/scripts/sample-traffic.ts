@@ -151,7 +151,9 @@ function cellsBetween(from: number, to: number, stepMs: number, now: number): Ce
       const slower = incident ? INCIDENT.slower : 1;
       const errors = Math.round(total * errorRate);
       const parts: [Outcome, number][] = [["ok", total - errors]];
-      for (const [outcome, share] of Object.entries(ERRORS) as [Exclude<Outcome, "ok">, number][]) {
+      const errorOutcomes: readonly Exclude<Outcome, "ok">[] = ["invalid", "denied", "failed", "unavailable"];
+      for (const outcome of errorOutcomes) {
+        const share = ERRORS[outcome];
         const n = Math.round(errors * (incident ? (outcome === "unavailable" ? 1 : 0) : share));
         if (n > 0) parts.push([outcome, n]);
       }
@@ -208,7 +210,7 @@ function normalCdf(z: number): number {
 
 function merged(cells: readonly Cell[]): number[] {
   const out = BOUNDS.map(() => 0);
-  for (const cell of cells) cell.hist.forEach((n, i) => (out[i]! += n));
+  for (const cell of cells) cell.hist.forEach((n, i) => { out[i] = (out[i] ?? 0) + n; });
   return out;
 }
 
@@ -218,15 +220,17 @@ function quantile(hist: readonly number[], q: number): number | null {
   if (total === 0) return null;
   let seen = 0;
   for (let i = 0; i < hist.length; i++) {
-    const n = hist[i]!;
+    const n = hist[i] ?? 0;
     if (seen + n >= q * total && n > 0) {
-      const low = i === 0 ? 0.5 : BOUNDS[i - 1]!, high = BOUNDS[i] === Infinity ? BOUNDS[i - 1]! * 2 : BOUNDS[i]!;
+      const prevBound = i === 0 ? 0.5 : (BOUNDS[i - 1] ?? 0.5);
+      const curBound = BOUNDS[i] ?? Infinity;
+      const low = prevBound, high = curBound === Infinity ? prevBound * 2 : curBound;
       const f = (q * total - seen) / n;
       return Math.exp(Math.log(low) + f * (Math.log(high) - Math.log(low)));
     }
     seen += n;
   }
-  return BOUNDS.at(-2)!;
+  return BOUNDS.at(-2) ?? 0;
 }
 
 function matches(c: Cell, f: Filters): boolean {

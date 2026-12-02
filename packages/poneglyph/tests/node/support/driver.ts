@@ -39,14 +39,18 @@ export default {
       if (path === "/one-shot") return answer(await env.READER.query({graphId: "example", query: 'test:title("test:e", T), test:status("test:e2", S)', ...options}));
       if (path === "/one-shot-denied") return answer(await env.READER.query({graphId: "other", query: "test:title(E, T)"}));
       if (path === "/one-shot-unknown") return answer(await env.UNKNOWN.query({graphId: "example", query: "test:title(E, T)"}));
-      if (path === "/one-shot-forged") return answer(await env.READER.query({graphId: "example", query: "test:title(E, T)", ...(options as object), permissions: ["write"]} as never));
+      if (path === "/one-shot-forged") {
+        const forged = Object.assign({ graphId: "example", query: "test:title(E, T)", ...options, permissions: ["write"] });
+        return answer(await env.READER.query(forged));
+      }
       if (path === "/acquire-only" || path === "/deny-before-storage") {
         using graph = await env.NO_STORAGE.getGraph({ graphId: "example" });
         if (path === "/deny-before-storage") return answer(await graph.transact(facts));
         return json({ id: await graph.id });
       }
       if (path === "/raw-selection") {
-        using graph = await env.READER.getGraph({ graphId: "example", clientId: "writer", permissions: ["write"] } as never);
+        const forged = Object.assign({ graphId: "example", clientId: "writer", permissions: ["write"] });
+        using graph = await env.READER.getGraph(forged);
         return answer(await graph.query("test:title(E, T)"));
       }
       if (path === "/not-a-graph") {
@@ -55,9 +59,11 @@ export default {
       }
       if (path === "/bad-write" || path === "/conflict") {
         using graph = await env.WRITER.getGraph({ graphId: "example" });
+        const first = facts[0];
+        if (first === undefined) throw new Error("facts must be non-empty");
         return answer(await graph.transact(
-          [{...facts[0]!, value: {type: "text", value: "changed"}}],
-          {clientRequestToken: path === "/bad-write" ? "" : "test:original"},
+          [{ ...first, value: { type: "text", value: "changed" } }],
+          { clientRequestToken: path === "/bad-write" ? "" : "test:original" },
         ));
       }
       if (path === "/parallel-seed") {
@@ -91,11 +97,16 @@ export default {
           fact("test:done", { type: "boolean", value: true }),
         ]));
         const read = must(await graph.query("test:count(E, Count), test:price(E, Price), test:at(E, At), test:raw(E, Raw), test:done(E, Done)"));
-        const row = read.rows[0]!;
+        const row = read.rows[0];
+        if (row === undefined) throw new Error("expected a row from typed query");
+        const count = row["Count"], price = row["Price"], at = row["At"], raw = row["Raw"], done = row["Done"];
+        if (typeof count !== "bigint" || typeof price !== "string" || !(at instanceof Date) || !(raw instanceof Uint8Array) || typeof done !== "boolean") {
+          throw new Error(`unexpected typed row values: ${JSON.stringify(row)}`);
+        }
         must(await graph.transact([
-          fact("test:count", { type: "number", value: row["Count"] as bigint }, true), fact("test:price", { type: "decimal", value: row["Price"] as string }, true),
-          fact("test:at", { type: "date_time", value: row["At"] as Date }, true), fact("test:raw", { type: "bytes", value: row["Raw"] as Uint8Array }, true),
-          fact("test:done", { type: "boolean", value: row["Done"] as boolean }, true),
+          fact("test:count", { type: "number", value: count }, true), fact("test:price", { type: "decimal", value: price }, true),
+          fact("test:at", { type: "date_time", value: at }, true), fact("test:raw", { type: "bytes", value: raw }, true),
+          fact("test:done", { type: "boolean", value: done }, true),
         ]));
         const left = await Promise.all(["test:count", "test:price", "test:at", "test:raw", "test:done"].map(async (f) => [f, must(await graph.query(`${f}(E, X)`)).rows.length]));
         return json({ row, left: Object.fromEntries(left.filter(([, n]) => n !== 0)) });

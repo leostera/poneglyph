@@ -11,15 +11,14 @@ export function stringify(value: unknown): string {
   });
 }
 
-export function parse(text: string): unknown {
+export function parse<T = unknown>(text: string): T {
   return JSON.parse(text, (_key, item: unknown) => {
     if (typeof item !== "object" || item === null || Array.isArray(item)) return item;
     const keys = Object.keys(item);
     if (keys.length !== 1) return item;
-    const tagged = item as { bigint?: unknown; date?: unknown; bytes?: unknown };
-    if (typeof tagged.bigint === "string") return BigInt(tagged.bigint);
-    if (typeof tagged.date === "string") return new Date(tagged.date);
-    if (Array.isArray(tagged.bytes)) return new Uint8Array(tagged.bytes as number[]);
+    if ("bigint" in item && typeof item.bigint === "string") return BigInt(item.bigint);
+    if ("date" in item && typeof item.date === "string") return new Date(item.date);
+    if ("bytes" in item && Array.isArray(item.bytes) && item.bytes.every((n): n is number => typeof n === "number")) return new Uint8Array(item.bytes);
     return item;
   });
 }

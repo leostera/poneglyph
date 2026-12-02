@@ -63,7 +63,11 @@ describe("strict fact and identifier parsing", () => {
   });
 
   it("keeps decimals of any precision in one written-out form, so equal decimals are one value", () => {
-    const decimal = (input: unknown) => (value(parseFactValue({ type: "decimal", value: input })) as { value: string }).value;
+    const decimal = (input: unknown): string => {
+      const parsed = value(parseFactValue({ type: "decimal", value: input }));
+      if (parsed.type !== "decimal") throw new Error("expected decimal");
+      return parsed.value;
+    };
     expect(["1.50", "15e-1", "1.5", 1.5, "0.15E1"].map(decimal)).toEqual(["1.5", "1.5", "1.5", "1.5", "1.5"]);
     expect(["0", "-0.000", "0e10", -0].map(decimal)).toEqual(["0", "0", "0", "0"]);
     expect(decimal("-120")).toBe("-120");
@@ -78,7 +82,13 @@ describe("strict fact and identifier parsing", () => {
   it("orders integers and decimals by value, whatever their size", () => {
     const sorted = ["-10", "-1.5", "-1.25", "0", "0.5", "0.51", "0.6", "2", "10", "10.01", "9".repeat(30)];
     for (let i = 0; i < sorted.length; i++) {
-      for (let j = 0; j < sorted.length; j++) expect(Math.sign(compareNumbers(sorted[i]!, sorted[j]!)), `${sorted[i]} vs ${sorted[j]}`).toBe(Math.sign(i - j));
+      const a = sorted[i];
+      if (a === undefined) continue;
+      for (let j = 0; j < sorted.length; j++) {
+        const b = sorted[j];
+        if (b === undefined) continue;
+        expect(Math.sign(compareNumbers(a, b)), `${a} vs ${b}`).toBe(Math.sign(i - j));
+      }
     }
   });
 
@@ -109,10 +119,17 @@ describe("strict fact and identifier parsing", () => {
     expect(natives[7]).toEqual(new Date("1997-07-22T00:00:00.000Z"));
     expect(natives[8]).toEqual(new Uint8Array([80, 79]));
     expect(natives[9]).toEqual([1n]);
-    expect({ ...(natives[10] as object) }).toEqual({ bounty: 3000000000n });
+    const mapNative = natives[10];
+    expect(typeof mapNative === "object" && mapNative !== null ? { ...mapNative } : null).toEqual({ bounty: 3000000000n });
     const back = (fact: FactValue, native: unknown): FactValue => {
-      if (fact.type === "list") return { type: "list", value: fact.value.map((item, i) => back(item, (native as unknown[])[i])) };
-      if (fact.type === "map") return { type: "map", value: Object.fromEntries(Object.entries(fact.value).map(([k, item]) => [k, back(item, (native as Record<string, unknown>)[k])])) };
+      if (fact.type === "list") {
+        if (!Array.isArray(native)) throw new Error("expected array");
+        return { type: "list", value: fact.value.map((item, i) => back(item, native[i])) };
+      }
+      if (fact.type === "map") {
+        if (typeof native !== "object" || native === null) throw new Error("expected object");
+        return { type: "map", value: Object.fromEntries(Object.entries(fact.value).map(([k, item]) => [k, back(item, Reflect.get(native, k))])) };
+      }
       return value(parseFactValue(fact.type === "null" ? { type: "null" } : { type: fact.type, value: native }));
     };
     expect(facts.map((fact, i) => back(fact, natives[i]))).toEqual(facts);

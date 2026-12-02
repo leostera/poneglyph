@@ -3,21 +3,26 @@
 // so the instance checks tokens exactly as it does behind Access.
 
 export type AccessKeys = Readonly<{
-  certs: Readonly<{ keys: readonly JsonWebKey[] }>;
+  certs: Readonly<{ keys: readonly (JsonWebKey & { kid?: string })[] }>;
   sign(claims: Readonly<Record<string, unknown>>): Promise<string>;
 }>;
 
 const encode = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString("base64url");
 
 export async function accessKeys(kid = "local-key"): Promise<AccessKeys> {
-  const pair = (await crypto.subtle.generateKey(
+  const generated = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
     true,
     ["sign", "verify"],
-  )) as CryptoKeyPair;
+  );
+  if (!("publicKey" in generated) || !("privateKey" in generated)) {
+    throw new Error("expected an RSA CryptoKeyPair");
+  }
+  const pair = generated;
   const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  const key: JsonWebKey & { kid: string } = { ...jwk, kid, alg: "RS256", use: "sig" };
   return {
-    certs: { keys: [{ ...jwk, kid, alg: "RS256", use: "sig" } as JsonWebKey] },
+    certs: { keys: [key] },
     async sign(claims) {
       const head = encode({ alg: "RS256", kid, typ: "JWT" });
       const body = encode(claims);

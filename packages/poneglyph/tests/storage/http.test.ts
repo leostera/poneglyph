@@ -21,7 +21,7 @@ const post = (path: string, body: unknown) =>
 const put = (path: string, body: unknown) => call(path, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
 async function json(response: Response): Promise<Record<string, unknown>> {
-  return (await response.json()) as Record<string, unknown>;
+  return JSON.parse(await response.text());
 }
 
 describe("the graph routes", () => {

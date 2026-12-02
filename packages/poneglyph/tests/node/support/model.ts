@@ -74,8 +74,11 @@ export function native(value: Value): unknown {
 }
 
 function unicodeOrder(a: string, b: string): number {
-  const left = [...a].map((char) => char.codePointAt(0)!), right = [...b].map((char) => char.codePointAt(0)!);
-  for (let i = 0; i < Math.min(left.length, right.length); i++) if (left[i] !== right[i]) return left[i]! - right[i]!;
+  const left = [...a].map((char) => char.codePointAt(0) ?? 0), right = [...b].map((char) => char.codePointAt(0) ?? 0);
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    const l = left[i] ?? 0, r = right[i] ?? 0;
+    if (l !== r) return l - r;
+  }
   return left.length - right.length;
 }
 

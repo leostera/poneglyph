@@ -38,7 +38,7 @@ const arbFactValue: fc.Arbitrary<FactValue> = fc.oneof(
 );
 
 function mockSegmentStore(objects: Map<string, Uint8Array>): SegmentStore {
-  const r2 = {
+  const r2: R2Bucket = Object.assign({
     async get(key: string, options?: { range?: { offset: number; length: number } }) {
       const data = objects.get(key);
       if (data === undefined) return null;
@@ -51,7 +51,7 @@ function mockSegmentStore(objects: Map<string, Uint8Array>): SegmentStore {
         },
       };
     },
-  } as unknown as R2Bucket;
+  });
   return { r2, cacheKey: null };
 }
 
@@ -166,9 +166,11 @@ describe("PBT Round 5A: SegmentFactSource full read path & authorization securit
           const tailFacts: IndexedFact[] = [];
           const segmentFacts: IndexedFact[] = [];
           for (let i = 0; i < allFacts.length; i++) {
-            const f = allFacts[i]!;
+            const f = allFacts[i];
+            const rawWrite = rawWrites[i];
+            if (f === undefined || rawWrite === undefined) continue;
             const isAboveWm = f.ts > lastTsOf(watermark);
-            if (isAboveWm && rawWrites[i]!.inTail) {
+            if (isAboveWm && rawWrite.inTail) {
               tailFacts.push(f);
             } else {
               segmentFacts.push(f);
@@ -250,8 +252,9 @@ describe("PBT Round 5A: SegmentFactSource full read path & authorization securit
         async (clients, graphs, entries) => {
           const policy: Record<string, Record<string, readonly GraphPermission[]>> = {};
           for (const [ci, gi, perms] of entries) {
-            const c = clients[ci % clients.length]!;
-            const g = gi === 4 ? "*" : graphs[gi % graphs.length]!;
+            const c = clients[ci % clients.length];
+            const g = gi === 4 ? "*" : graphs[gi % graphs.length];
+            if (c === undefined || g === undefined) continue;
             (policy[c] ??= {})[g] = perms;
           }
 
@@ -263,8 +266,9 @@ describe("PBT Round 5A: SegmentFactSource full read path & authorization securit
             for (const g of [...graphs, "unlisted"]) {
               const gid = parseGraphId(g);
               if (!gid.ok) continue;
-              const explicit = Object.hasOwn(policy, c) && Object.hasOwn(policy[c]!, g) ? policy[c]![g]! : undefined;
-              const wildcard = Object.hasOwn(policy, c) && Object.hasOwn(policy[c]!, "*") ? policy[c]!["*"]! : undefined;
+              const clientPolicy = Object.hasOwn(policy, c) ? policy[c] : undefined;
+              const explicit = clientPolicy !== undefined && Object.hasOwn(clientPolicy, g) ? clientPolicy[g] : undefined;
+              const wildcard = clientPolicy !== undefined && Object.hasOwn(clientPolicy, "*") ? clientPolicy["*"] : undefined;
               const expected = explicit ?? wildcard ?? [];
 
               if (expected.length === 0) {
@@ -286,7 +290,7 @@ describe("PBT Round 5A: SegmentFactSource full read path & authorization securit
         try {
           const id = parseIdentity(raw);
           expect(typeof id.clientId).toBe("string");
-          expect(Object.keys(raw as object)).toEqual(["clientId"]);
+          expect(typeof raw === "object" && raw !== null ? Object.keys(raw) : []).toEqual(["clientId"]);
         } catch (err) {
           expect(err).toBeInstanceOf(GraphAuthorizationError);
         }

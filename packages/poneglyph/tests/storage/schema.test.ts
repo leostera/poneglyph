@@ -1,16 +1,14 @@
 // The schema a graph shows: exactly the (field, value tag) pairs some active fact holds, at the
 // watermark plus the caller's own writes.
-import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { FactValue } from "../../src/domain/fact-value.js";
-import type { StorageEnv } from "../../src/storage/environment.js";
 import { resolveActive, type IndexedFact } from "../../src/storage/facts.js";
 import { epochOf } from "../../src/storage/keys.js";
 import { schema, status, tagsOf, transact, type TransactReceipt } from "../../src/storage/operations.js";
 import { schemaOf } from "../../src/storage/segment.js";
-import { freshGraph as makeGraph } from "./support/graphs.js";
+import { freshGraph as makeGraph, getTestEnv } from "./support/graphs.js";
 
-const testEnv = env as unknown as StorageEnv;
+const testEnv = getTestEnv();
 const freshGraph = () => makeGraph("s", 4);
 
 const fact = (entity: string, field: string, value: FactValue, retraction = false) => ({ source: "test:source", entity, field, value, retraction });
@@ -103,7 +101,7 @@ describe("tag counts", () => {
         const layers: IndexedFact[][] = [[]];
         facts.forEach((f, i) => {
           if (i > 0 && (cuts >> (i - 1)) & 1) layers.push([]);
-          layers.at(-1)!.push(f);
+          layers.at(-1)?.push(f);
         });
         const counted = tagsOf(layers.map((layer) => schemaOf(layer)["f"] ?? {}));
         for (const tag of counted.active) expect(expected.has(tag)).toBe(true);

@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { createRequire } from "node:module";
 import { test } from "vitest";
-import { accessHeaders, appUrl, nextMessage, passphraseOf, smoke, type Socket } from "../scripts/smoke.ts";
+import { accessHeaders, appUrl, nextMessage, passphraseOf, smoke, WebSocketClient, type Socket } from "../scripts/smoke.ts";
 import { PASSPHRASE, startTodo } from "./runtime.ts";
 
 test("two pages share the list: a move reaches both, its mover reads it at once, and a snapshot read converges", { timeout: 60_000 }, async () => {
@@ -31,7 +30,7 @@ test("the API refuses cross-origin writes and sockets and bad consistencies, and
   assert.equal(graphRoute.status, 404, "the instance has no HTTP routes, and the app serves none for it");
   const badConsistency = await fetch(new URL("/api/todo/snapshot", app.url), { headers: { cookie, "poneglyph-consistency": "eventually" } });
   assert.equal(badConsistency.status, 400);
-  const WebSocketClient = createRequire(import.meta.url)("ws") as new (url: string, options: { headers: Record<string, string> }) => Socket;
+
   const socket = new WebSocketClient(new URL("/api/todo/ws", app.url).toString().replace(/^http/, "ws"), { headers: { cookie, Origin: "https://attacker.example" } });
   const status = await new Promise<number>((resolve, reject) => {
     socket.once("unexpected-response", (_request, response) => { response.resume(); socket.terminate(); resolve(response.statusCode ?? 0); });

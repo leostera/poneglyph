@@ -8,17 +8,23 @@ export type Refusal = { refused: number };
  * Makes an object's SQL storage refuse the first statement `picks` matches: it throws instead of
  * running, inside whatever transaction it was in, which rolls back. Later statements run.
  */
+function hasSqlStorage(value: unknown): value is { sql: SqlStorage } {
+  return typeof value === "object" && value !== null && "sql" in value && typeof value.sql === "object" && value.sql !== null;
+}
+
 export function refuseOnce(object: unknown, picks: (query: string, bindings: readonly unknown[]) => boolean): Refusal {
-  const sql = (object as { sql: SqlStorage }).sql;
+  if (!hasSqlStorage(object)) throw new Error("expected a Durable Object with sql storage");
+  const sql = object.sql;
   const exec = sql.exec.bind(sql);
   const refusal: Refusal = { refused: 0 };
-  (sql as { exec: (query: string, ...bindings: unknown[]) => unknown }).exec = (query, ...bindings) => {
+  const wrapped: SqlStorage["exec"] = (query, ...bindings) => {
     if (refusal.refused === 0 && picks(query, bindings)) {
       refusal.refused++;
       throw new Error("storage refused the write (test)");
     }
-    return exec(query, ...(bindings as SqlStorageValue[]));
+    return exec(query, ...bindings);
   };
+  Reflect.set(sql, "exec", wrapped);
   return refusal;
 }
 

@@ -46,14 +46,14 @@ describe("poneglyph({ projections }) config validation & bindings", () => {
     // Shared worker + entrypoint is deduplicated onto the same binding.
     expect(worker.env["PROJECTION_WORKER_1"]).toBeUndefined();
     expect(worker.env["PROJECTION_R2_0"]).toEqual({ type: "r2", name: "my-export-bucket" });
-    const cfgValue = worker.env.PROJECTIONS_CONFIG?.value as unknown as readonly { select: { whereEntityVar: string | null; whereFields: readonly string[] } }[];
+    const cfgValue: readonly { select: { whereEntityVar: string | null; whereFields: readonly string[] } }[] = JSON.parse(JSON.stringify(worker.env.PROJECTIONS_CONFIG?.value ?? []));
     expect(cfgValue.length).toBe(3);
     expect(cfgValue[2]?.select.whereEntityVar).toBe("E");
     expect(cfgValue[2]?.select.whereFields).toEqual(["app:status"]);
   });
 
   test("rejects malformed projection configs with clear RangeErrors", () => {
-    const bad = (projections: unknown) => () => poneglyph({ name: "my-db", entrypoint: "./index.ts", projections: projections as never });
+    const bad = (projections: unknown) => () => poneglyph(Object.assign({ name: "my-db", entrypoint: "./index.ts", projections }));
     expect(bad({ "Bad Name": { graph: "g", sink: { kind: "r2", bucket: "abc" } } })).toThrow(RangeError);
     expect(bad({ p: { graph: ["*", "g"], sink: { kind: "r2", bucket: "abc" } } })).toThrow(RangeError);
     expect(bad({ p: { graph: "Not A Graph", sink: { kind: "r2", bucket: "abc" } } })).toThrow(RangeError);
@@ -218,12 +218,12 @@ test("cross-Worker RPC projection sink delivers batches, retries failures, dead-
     const driver = async <T>(path: string, body: unknown): Promise<T> => {
       const res = await mf.dispatchFetch(`https://driver.test${path}`, { method: "POST", body: JSON.stringify(body) });
       assert.equal(res.status, 200);
-      return await res.json() as T;
+      return JSON.parse(await res.text());
     };
     const sinkCall = async <T>(path: string, body?: unknown): Promise<T> => {
       const res = await mf.dispatchFetch(`https://driver.test/sink${path}`, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
       assert.equal(res.status, 200);
-      return await res.json() as T;
+      return JSON.parse(await res.text());
     };
     const waitUntil = async (fn: () => Promise<boolean>, label: string, timeoutMs = 20_000) => {
       const deadline = Date.now() + timeoutMs;
@@ -270,7 +270,8 @@ test("cross-Worker RPC projection sink delivers batches, retries failures, dead-
     }, "dead-lettering zoro batch");
 
     const dlq = await driver<ProjectionDeadLetter[]>("/proj", { graph: "onepiece", projection: "crew-dlq", op: "deadLetters" });
-    const zoroDlq = dlq.find((d) => d.entities.includes("onepiece:zoro"))!;
+    const zoroDlq = dlq.find((d) => d.entities.includes("onepiece:zoro"));
+    if (zoroDlq === undefined) throw new Error("expected zoro dead letter");
     expect(zoroDlq.attempts).toBe(2);
     expect(zoroDlq.lastError).toContain("sink worker exploded");
 
@@ -319,7 +320,8 @@ test("cross-Worker RPC projection sink delivers batches, retries failures, dead-
     }, "dead-lettering nami batch");
 
     const dlq2 = await driver<ProjectionDeadLetter[]>("/proj", { graph: "onepiece", projection: "crew-dlq", op: "deadLetters" });
-    const namiDlq = dlq2.find((d) => d.entities.includes("onepiece:nami"))!;
+    const namiDlq = dlq2.find((d) => d.entities.includes("onepiece:nami"));
+    if (namiDlq === undefined) throw new Error("expected nami dead letter");
     const discarded = await driver<{ discarded: number }>("/proj", {
       graph: "onepiece", projection: "crew-dlq", op: "discardDeadLetters", arg: { deliveryIds: [namiDlq.deliveryId] },
     });

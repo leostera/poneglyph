@@ -1,0 +1,139 @@
+{
+  "version": 1,
+  "violations": [
+    {
+      "rule": "typescript/no-console",
+      "bindings": {
+        "Call": "packages/poneglyph/src/storage/root.ts#GraphRootDO.considerGrowth~e79",
+        "Console": "packages/poneglyph/src/storage/root.ts#GraphRootDO.considerGrowth~e82",
+        "Member": "packages/poneglyph/src/storage/root.ts#GraphRootDO.considerGrowth~e80",
+        "Method": "info"
+      }
+    },
+    {
+      "rule": "typescript/no-console",
+      "bindings": {
+        "Call": "packages/poneglyph/src/storage/root.ts#GraphRootDO.considerSplit~e60",
+        "Console": "packages/poneglyph/src/storage/root.ts#GraphRootDO.considerSplit~e63",
+        "Member": "packages/poneglyph/src/storage/root.ts#GraphRootDO.considerSplit~e61",
+        "Method": "info"
+      }
+    },
+    {
+      "rule": "typescript/no-console",
+      "bindings": {
+        "Call": "packages/poneglyph/src/storage/shard.ts#IndexShardDO.split~e93",
+        "Console": "packages/poneglyph/src/storage/shard.ts#IndexShardDO.split~e96",
+        "Member": "packages/poneglyph/src/storage/shard.ts#IndexShardDO.split~e94",
+        "Method": "info"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "http://console.localhost"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://cloudflare.com/cdn-cgi/trace"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://github.com/leostera/poneglyph"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://github.com/leostera/poneglyph/blob/main/docs/rfds/RFD0009-self-hosted-instances.md"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://github.com/leostera/poneglyph/blob/main/docs/rfds/RFD0012-console-and-agents.md"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://github.com/leostera/poneglyph/blob/main/docs/walkthrough.md"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://github.com/leostera/poneglyph/tree/main/docs/rfds"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://github.com/leostera/poneglyph/tree/main/examples/client-quickstart"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://github.com/leostera/poneglyph/tree/main/packages/poneglyph"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://github.com/leostera/poneglyph/tree/main/packages/poneglyph#readme"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://loader.local/"
+      },
+      "count": 2
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://onepiece.poneglyph.dev"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://onepiece.poneglyph.dev/mcp"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://poneglyph.internal"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://todo-hub.internal/broadcast"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://todo-hub.internal/connect"
+      }
+    },
+    {
+      "rule": "typescript/no-non-null-assertion",
+      "bindings": {},
+      "count": 4
+    },
+    {
+      "rule": "typescript/no-sleep-in-tests",
+      "bindings": {},
+      "count": 41
+    }
+  ]
+}

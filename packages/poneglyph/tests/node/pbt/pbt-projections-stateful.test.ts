@@ -153,7 +153,7 @@ describe("PBT Round 5B: stateful ProjectionDO R2 export convergence", () => {
       const call = async <T>(body: unknown): Promise<T> => {
         const res = await mf.dispatchFetch("https://driver.test/", { method: "POST", body: JSON.stringify(body) });
         expect(res.status).toBe(200);
-        return await res.json() as T;
+        return JSON.parse(await res.text());
       };
       const waitUntil = async (fn: () => Promise<boolean>, label: string, timeoutMs = 20_000) => {
         const deadline = Date.now() + timeoutMs;
@@ -176,7 +176,8 @@ describe("PBT Round 5B: stateful ProjectionDO R2 export convergence", () => {
           for (const op of ops) {
             if (op.kind === "write") {
               const entity = `${graphId}:item:${op.slot}`;
-              const value = VALUES[op.valIdx]!;
+              const value = VALUES[op.valIdx];
+              if (value === undefined) throw new Error("value index out of bounds");
               const fact: FactInput = {
                 source: "app:pbt",
                 entity,
@@ -225,7 +226,7 @@ describe("PBT Round 5B: stateful ProjectionDO R2 export convergence", () => {
           for (const entity of touched) {
             const key = projectionEntityKey("entities/", graphId, entity);
             const obj = await exportR2.get(key);
-            const doc = obj === null ? null : (await obj.json() as ProjectionEntityDocument);
+            const doc: ProjectionEntityDocument | null = obj === null ? null : JSON.parse(await obj.text());
             const expectedFacts = [...(active.get(entity)?.values() ?? [])]
               .map((f) => JSON.stringify([f.field, f.value]))
               .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -233,7 +234,8 @@ describe("PBT Round 5B: stateful ProjectionDO R2 export convergence", () => {
             // Active entities MUST exist with exact facts; fully retracted entities must exist as `{ facts: [] }` tombstone (or absent if never asserted before replay cleared R2).
             if (expectedFacts.length > 0) {
               expect(doc, `missing R2 doc for active entity ${entity} in ${graphId}`).not.toBeNull();
-              const actualFacts = doc!.facts.map((f) => JSON.stringify([f.field, f.value])).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+              if (doc === null) throw new Error(`missing R2 doc for active entity ${entity}`);
+              const actualFacts = doc.facts.map((f) => JSON.stringify([f.field, f.value])).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
               expect(actualFacts).toEqual(expectedFacts);
             } else if (doc !== null) {
               expect(doc.facts).toEqual([]);

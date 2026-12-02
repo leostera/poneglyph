@@ -1,21 +1,21 @@
 // The read path as a property: for random histories cut into segments the way shards cut them
 // (flushes, merged runs, a shard ahead of the graph's watermark), a reader at a random watermark
 // with some of its own newer writes answers every query like the oracle.
-import { env } from "cloudflare:workers";
+import { getTestEnv } from "./support/graphs.js";
 import { describe, expect, it } from "vitest";
 import { parseDatalogQuery } from "../../src/datalog/parser.js";
 import { evaluateDatalog } from "../../src/datalog/evaluator.js";
 import type { FactSource } from "../../src/datalog/fact-source.js";
 import type { FactValue } from "../../src/domain/fact-value.js";
-import type { StorageEnv } from "../../src/storage/environment.js";
+
 import { BUCKETS, bucketOf, compareFacts, lastWrites, resolveActive, type IndexedFact } from "../../src/storage/facts.js";
 import { ActiveFacts } from "./support/active-facts.js";
 import { epochOf, firstTsOf } from "../../src/storage/keys.js";
 import { emptyReadMetrics, encodeSegment, type SegmentRef } from "../../src/storage/segment.js";
 import { SegmentFactSource, TupleBudgetExceeded } from "../../src/storage/source.js";
-import type { Uri } from "../../src/domain/identifiers.js";
+import { parseUri } from "../../src/domain/identifiers.js";
 
-const testEnv = env as unknown as StorageEnv;
+const testEnv = getTestEnv();
 
 function rng(seed: number): () => number {
   let a = seed;
@@ -28,7 +28,11 @@ function rng(seed: number): () => number {
 }
 
 const FIELDS = ["f:status", "f:owner", "f:tags", "f:n"];
-const pick = <T>(random: () => number, xs: readonly T[]): T => xs[Math.floor(random() * xs.length)]!;
+const pick = <T>(random: () => number, xs: readonly T[]): T => {
+  const chosen = xs[Math.floor(random() * xs.length)];
+  if (chosen === undefined) throw new Error("pick called on empty array");
+  return chosen;
+};
 
 function valueFor(random: () => number, field: string): FactValue {
   switch (field) {
@@ -51,7 +55,8 @@ function history(random: () => number): IndexedFact[] {
       const partition = Math.floor(random() * 3);
       let f: IndexedFact;
       if (live.length > 0 && random() < 0.35) {
-        const victim = live.splice(Math.floor(random() * live.length), 1)[0]!;
+        const victim = live.splice(Math.floor(random() * live.length), 1)[0];
+        if (victim === undefined) continue;
         f = { ...victim, ts, partition, offset: offset++, index: 0, retraction: true };
       } else if (random() < 0.1) {
         f = { ts, partition, offset: offset++, index: 0, source: "s:1", entity: "e:9", field: "f:status", value: { type: "text", value: "ghost" }, retraction: true };
@@ -82,10 +87,12 @@ async function segmentsOf(random: () => number, writes: readonly IndexedFact[], 
   // Flushes need not end at the graph's watermark: another shard sets it, so a segment may straddle it.
   const cuts = [...new Set([0, ...Array.from({ length: 6 }, () => Math.floor(random() * shardWatermark)), shardWatermark])].sort((a, b) => a - b);
   for (let i = 1; i < cuts.length; i++) {
-    const inFlush = writes.filter((f) => epochOf(f.ts) > cuts[i - 1]! && epochOf(f.ts) <= cuts[i]!);
+    const lo = cuts[i - 1], hi = cuts[i];
+    if (lo === undefined || hi === undefined) continue;
+    const inFlush = writes.filter((f) => epochOf(f.ts) > lo && epochOf(f.ts) <= hi);
     const byBucket = new Map<number, IndexedFact[]>();
     for (const f of inFlush) byBucket.set(bucketOf(f.field, BUCKETS), [...(byBucket.get(bucketOf(f.field, BUCKETS)) ?? []), f]);
-    for (const [b, facts] of byBucket) (buckets[String(b)] ??= []).push(await put(facts, cuts[i]!, `${tag}/${b}/${i}.seg`));
+    for (const [b, facts] of byBucket) (buckets[String(b)] ??= []).push(await put(facts, hi, `${tag}/${b}/${i}.seg`));
   }
   for (const [b, refs] of Object.entries(buckets)) {
     const below = refs.filter((r) => r.maxEpoch <= graphWatermark).length;
@@ -145,8 +152,10 @@ describe("SegmentFactSource", () => {
     const ref = await put(facts.sort(compareFacts), 1, `budget/${Date.now()}/big.seg`);
     const metrics = { ...emptyReadMetrics(), scans: 0, tuplesRead: 0, segmentsTouched: 0 };
     const source = new SegmentFactSource({ r2: testEnv.INDEX, cacheKey: null }, { [String(bucketOf("f:big", BUCKETS))]: [ref] }, 1, [], metrics);
+    const bigField = parseUri("f:big");
+    if (!bigField.ok) throw new Error("invalid URI");
     const drain = async () => {
-      for await (const _ of source.scan({ field: "f:big" as Uri })) { /* the scan fails before its first row */ }
+      for await (const _ of source.scan({ field: bigField.value })) { /* the scan fails before its first row */ }
     };
     await expect(drain()).rejects.toBeInstanceOf(TupleBudgetExceeded);
     expect(metrics.blocksRead).toBe(0);

@@ -1,10 +1,8 @@
 // The prototype end to end in workerd: real partitions, the indexer's alarm, and R2.
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { textOf } from "../support/values.js";
-import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { GraphError, query, status, transact, type TransactReceipt } from "../../src/storage/operations.js";
-import type { StorageEnv } from "../../src/storage/environment.js";
 import { decodeToken, epochOf } from "../../src/storage/keys.js";
 import type { PartitionDO } from "../../src/storage/partition.js";
 import type { GraphRootDO, ShardReport } from "../../src/storage/root.js";
@@ -13,9 +11,9 @@ import { rootStub, shardStub } from "../../src/storage/environment.js";
 import type { IndexShardDO } from "../../src/storage/shard.js";
 import { refuseOnce, waitUntil, type Refusal } from "./support/refuse.js";
 import { partitionLayout } from "../../src/storage/layout.js";
-import { freshGraph as makeGraph } from "./support/graphs.js";
+import { callInternal, freshGraph as makeGraph, getTestEnv, readInternal, sqlOf, writeInternal } from "./support/graphs.js";
 
-const testEnv = env as unknown as StorageEnv;
+const testEnv = getTestEnv();
 const freshGraph = (partitions = 4, shards = 1) => makeGraph("t", partitions, shards);
 
 const fact = (entity: string, value: string, retraction = false) => ({
@@ -102,9 +100,9 @@ describe("a read racing a trim", () => {
     const stub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
     await runInDurableObject(stub, async (partition: PartitionDO) => {
       await partition.watermark({ watermark: s.root.watermark });
-      (partition as unknown as { trim(now: number): void }).trim(Date.now() + 3_600_000);
+      await callInternal(partition, "trim", Date.now() + 3_600_000);
     });
-    expect((await status(testEnv, graph)).partitions[0]!.floor).toBeGreaterThanOrEqual(epochOf(receipt.key.ts));
+    expect((await status(testEnv, graph)).partitions[0]?.floor).toBeGreaterThanOrEqual(epochOf(receipt.key.ts));
     primeManifest(graph, null); // this reader still holds the manifest from before the write
     const read = await statusOf(graph, "app:task:1", { readToken: receipt.readToken });
     expect(read.answer.metrics.restarts).toBe(1);
@@ -122,14 +120,14 @@ describe("a read racing a trim", () => {
     await runInDurableObject(stub, async (partition: PartitionDO) => {
       refusal = refuseOnce(partition, (query, bindings) => query.startsWith("INSERT INTO state") && bindings[0] === "floor");
       await partition.watermark({ watermark: s.root.watermark });
-      await (partition as unknown as { trim(now: number): Promise<void> }).trim(Date.now() + 3_600_000).catch(() => undefined);
+      await callInternal<Promise<void>>(partition, "trim", Date.now() + 3_600_000).catch(() => undefined);
     });
     expect(refusal.refused).toBe(1);
     await evictDurableObject(stub);
     const stored = await runInDurableObject(stub, (partition: PartitionDO) => {
-      const sql = (partition as unknown as { sql: SqlStorage }).sql;
+      const sql = sqlOf(partition);
       const floor = sql.exec<{ value: number }>("SELECT value FROM state WHERE name = 'floor'").toArray()[0]?.value ?? 0;
-      const rows = sql.exec<{ n: number }>("SELECT count(*) AS n FROM log").toArray()[0]!.n;
+      const rows = sql.exec<{ n: number }>("SELECT count(*) AS n FROM log").toArray()[0]?.n ?? 0;
       return { floor, rows };
     });
     // The row is still held, or the floor says it was deleted.
@@ -231,14 +229,13 @@ describe("the index", () => {
     // manifest followed, while the shards' reports kept it in memory.
     const graph = await freshGraph(1);
     await runInDurableObject(rootStub(testEnv, graph), (_r: GraphRootDO, state) => {
-      const storage = state.storage as { setAlarm: DurableObjectStorage["setAlarm"] };
-      const setAlarm = storage.setAlarm.bind(state.storage);
+      const setAlarm = state.storage.setAlarm.bind(state.storage);
       let refused = false;
-      storage.setAlarm = (...args) => {
+      writeInternal(state.storage, "setAlarm", (...args: Parameters<DurableObjectStorage["setAlarm"]>) => {
         if (refused) return setAlarm(...args);
         refused = true;
         return Promise.reject(new Error("storage refused the alarm"));
-      };
+      });
     });
     const receipt = await write(graph, [fact("app:task:1", "open")]);
     await waitForWatermark(graph, epochOf(receipt.key.ts));
@@ -256,44 +253,40 @@ describe("the index", () => {
     const setByTheAlarm: number[] = [];
     let injected = false;
     await runInDurableObject(rootStub(testEnv, graph), (r: GraphRootDO, state) => {
-      const root = r as unknown as {
-        putManifest(layout: unknown, watermark: number): Promise<void>;
-        report(input: ShardReport): Promise<unknown>;
-        shards: Map<number, Omit<ShardReport, "graph" | "leaf"> & { depth: number }>;
-      };
-      const storage = state.storage as { setAlarm: DurableObjectStorage["setAlarm"] };
-      const setAlarm = storage.setAlarm.bind(state.storage);
+      const shards = readInternal<Map<number, Omit<ShardReport, "graph" | "leaf"> & { depth: number }>>(r, "shards");
+      const setAlarm = state.storage.setAlarm.bind(state.storage);
       let reporting = false;
       let injectedRun = false;
-      storage.setAlarm = (...args) => {
+      writeInternal(state.storage, "setAlarm", (...args: Parameters<DurableObjectStorage["setAlarm"]>) => {
         if (reporting) setDuring.push(Number(args[0]));
         else if (injectedRun) setByTheAlarm.push(Number(args[0]));
         return setAlarm(...args);
-      };
+      });
       const alarm = r.alarm.bind(r);
-      (r as { alarm(): Promise<void> }).alarm = async () => {
+      writeInternal(r, "alarm", async () => {
         try {
           await alarm();
         } finally {
           injectedRun = false;
         }
-      };
-      const putManifest = root.putManifest.bind(r);
-      root.putManifest = async (layout, watermark) => {
+      });
+      const origPutManifest = readInternal<(layout: unknown, watermark: number) => Promise<void>>(r, "putManifest").bind(r);
+      writeInternal(r, "putManifest", async (layout: unknown, watermark: number) => {
         if (!injected) {
           // The shard reports again, as it does every second, while the manifest is being written.
           injected = true;
           injectedRun = true;
-          const last = root.shards.get(0)!;
+          const last = shards.get(0);
+          if (last === undefined) throw new Error("expected shard 0 report");
           reporting = true;
           try {
-            await root.report({ graph, leaf: { depth: last.depth, prefix: 0 }, watermark: last.watermark, facts: last.facts, buckets: last.buckets });
+            await r.report({ graph, leaf: { depth: last.depth, prefix: 0 }, watermark: last.watermark, facts: last.facts, buckets: last.buckets });
           } finally {
             reporting = false;
           }
         }
-        return putManifest(layout, watermark);
-      };
+        return origPutManifest(layout, watermark);
+      });
     });
     const second = await write(graph, [fact("app:task:2", "open")]);
     await waitForWatermark(graph, epochOf(second.key.ts));
@@ -313,7 +306,7 @@ describe("the index", () => {
     await waitForWatermark(graph, epochOf(first.key.ts));
     let refusal: Refusal = { refused: 0 };
     await runInDurableObject(shardStub(testEnv, graph, 0), (shard: IndexShardDO) => {
-      const stored = (shard as unknown as { meta: { facts: number } }).meta.facts;
+      const stored = readInternal<{ facts: number }>(shard, "meta").facts;
       // The metadata of the first flush with facts, after the rows of its segments.
       refusal = refuseOnce(shard, (query, bindings) => query.startsWith("INSERT INTO shard") && Number(bindings[6]) > stored);
     });
@@ -330,14 +323,16 @@ describe("the index", () => {
     // closed in memory only, and the next handoff in that epoch answered it without storing it.
     const graph = await freshGraph(1);
     await write(graph, [fact("app:task:1", "open")]);
-    const layout = partitionLayout((await status(testEnv, graph)).root.layout!);
+    const rootLayout = (await status(testEnv, graph)).root.layout;
+    if (rootLayout === null) throw new Error("expected root layout");
+    const layout = partitionLayout(rootLayout);
     const stub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
     await runInDurableObject(stub, async (partition: PartitionDO) => {
       const refusal = refuseOnce(partition, (query, bindings) => query.startsWith("INSERT INTO state") && bindings[0] === "closed");
       const input = { partition: 0, from: 0, maxFacts: 1_000, maxBytes: 1_000_000, shard: 0, shards: 1, layout };
       await expect(partition.handoff(input)).rejects.toThrow("storage refused");
       const answer = await partition.handoff(input);
-      const sql = (partition as unknown as { sql: SqlStorage }).sql;
+      const sql = sqlOf(partition);
       const stored = sql.exec<{ value: number }>("SELECT value FROM state WHERE name = 'closed'").toArray()[0]?.value ?? -1;
       expect(refusal.refused).toBe(1);
       expect(stored).toBeGreaterThanOrEqual(answer.closed);
@@ -348,7 +343,7 @@ describe("the index", () => {
     const graph = await freshGraph(1);
     const first = await write(graph, [fact("app:task:1", "open")]);
     await waitForWatermark(graph, epochOf(first.key.ts));
-    const closed = (await status(testEnv, graph)).partitions[0]!.closed;
+    const closed = (await status(testEnv, graph)).partitions[0]?.closed ?? 0;
     await evictDurableObject(testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`)));
     const second = await write(graph, [fact("app:task:2", "open")]);
     expect(epochOf(second.key.ts)).toBeGreaterThan(closed);
@@ -404,7 +399,7 @@ describe("the index check", () => {
     const stub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
     // As if the shards had just been started, and then stopped: the write below does not start them.
     await runInDurableObject(stub, (p: PartitionDO) => {
-      (p as unknown as { lastIndexerStart: number }).lastIndexerStart = Date.now();
+      writeInternal(p, "lastIndexerStart", Date.now());
     });
     const receipt = await write(graph, [fact("app:task:1", "open")]);
     await new Promise((resolve) => setTimeout(resolve, 1_500));

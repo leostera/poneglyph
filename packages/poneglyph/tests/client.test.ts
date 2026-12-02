@@ -42,7 +42,8 @@ function createFetch(response: (request: RecordedRequest) => Response | Promise<
   const requests: RecordedRequest[] = [];
   const fetch: FetchFunction = async (input, init = {}) => {
     const url = input instanceof URL ? input.href : String(input);
-    const request = Object.freeze({ url, init, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+    const parsedBody: Record<string, unknown> = JSON.parse(String(init.body));
+    const request = Object.freeze({ url, init, body: parsedBody });
     requests.push(request);
     return response(request);
   };
@@ -134,9 +135,9 @@ describe("Poneglyph TypeScript HTTP client", () => {
     const sent = network.requests.map((r) => parseReadToken(r.body["readToken"]));
     const sessions = new Set(sent.map((t) => (t.ok ? t.value.session : undefined)));
     expect(sessions.size).toBe(1);
-    const last = sent[2]!;
-    expect(last.ok && last.value.partitions).toEqual([0, 1]);
-    expect(last.ok && last.value.after).toBe(7);
+    const last = sent[2];
+    expect(last !== undefined && last.ok && last.value.partitions).toEqual([0, 1]);
+    expect(last !== undefined && last.ok && last.value.after).toBe(7);
   });
 
   it("sends a given read token as it is, and leaves its own as it was", async () => {
@@ -236,15 +237,15 @@ describe("Poneglyph TypeScript HTTP client", () => {
     const entity = failure(await graph.transact([{ source: "agent:release-assistant", entity: "not-a-uri", field: "app:task:status", value: { type: "text", value: "open" } }]));
     expect(entity).toMatchObject({ kind: "invalid", path: expect.stringMatching(/entity/) });
     expect(failure(await graph.transact([]))).toMatchObject({ kind: "invalid" });
-    expect(failure(await graph.transact("facts" as never))).toMatchObject({ kind: "invalid" });
+    expect(failure(await Reflect.apply(graph.transact, graph, ["facts"]))).toMatchObject({ kind: "invalid" });
     expect(failure(await graph.query("not a datalog query"))).toMatchObject({ kind: "invalid", offset: expect.any(Number) });
-    expect(failure(await graph.query(42 as never))).toMatchObject({ kind: "invalid", path: "query" });
-    expect(failure(await graph.query("app:task:status(T, S)", { consistency: "eventual" as never }))).toMatchObject({ kind: "invalid", path: "options.consistency" });
-    expect(failure(await graph.transact(facts, null as never))).toMatchObject({ kind: "invalid", path: "options" });
-    expect(failure(await graph.query("app:task:status(T, S)", null as never))).toMatchObject({ kind: "invalid", path: "options" });
-    expect(failure(await graph.getSchema(null as never))).toMatchObject({ kind: "invalid", path: "options" });
-    expect(failure(await graph.transact(facts, { signal: "nope" as never }))).toMatchObject({ kind: "invalid", path: "options.signal" });
-    expect(failure(await graph.query("app:task:status(T, S)", { signal: "nope" as never }))).toMatchObject({ kind: "invalid", path: "options.signal" });
+    expect(failure(await Reflect.apply(graph.query, graph, [42]))).toMatchObject({ kind: "invalid", path: "query" });
+    expect(failure(await Reflect.apply(graph.query, graph, ["app:task:status(T, S)", { consistency: "eventual" }]))).toMatchObject({ kind: "invalid", path: "options.consistency" });
+    expect(failure(await Reflect.apply(graph.transact, graph, [facts, null]))).toMatchObject({ kind: "invalid", path: "options" });
+    expect(failure(await Reflect.apply(graph.query, graph, ["app:task:status(T, S)", null]))).toMatchObject({ kind: "invalid", path: "options" });
+    expect(failure(await Reflect.apply(graph.getSchema, graph, [null]))).toMatchObject({ kind: "invalid", path: "options" });
+    expect(failure(await Reflect.apply(graph.transact, graph, [facts, { signal: "nope" }]))).toMatchObject({ kind: "invalid", path: "options.signal" });
+    expect(failure(await Reflect.apply(graph.query, graph, ["app:task:status(T, S)", { signal: "nope" }]))).toMatchObject({ kind: "invalid", path: "options.signal" });
     expect(network.requests).toHaveLength(0);
   });
 

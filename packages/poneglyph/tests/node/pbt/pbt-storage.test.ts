@@ -24,7 +24,7 @@ import {
 function decodeEncodedSegment(bytes: Uint8Array): { header: SegmentHeader; dataStart: number } {
   const decoder = new TextDecoder();
   const headerLen = Number(decoder.decode(bytes.subarray(0, 10)));
-  const raw = JSON.parse(decoder.decode(bytes.subarray(10, 10 + headerLen))) as {
+  const raw: {
     format: 3;
     watermark: number;
     minEpoch: number;
@@ -34,7 +34,7 @@ function decodeEncodedSegment(bytes: Uint8Array): { header: SegmentHeader; dataS
     ave: BlockRef[];
     filters: { eav: { bits: number; hashes: number; data: string }; ave: { bits: number; hashes: number; data: string } };
     schema: SegmentHeader["schema"];
-  };
+  } = JSON.parse(decoder.decode(bytes.subarray(10, 10 + headerLen)));
   const decodeFilter = (f: { bits: number; hashes: number; data: string }) => {
     const bin = atob(f.data);
     const data = new Uint8Array(bin.length);
@@ -52,7 +52,7 @@ function decodeEncodedSegment(bytes: Uint8Array): { header: SegmentHeader; dataS
 
 function readBlockFromBytes(bytes: Uint8Array, dataStart: number, block: BlockRef): unknown[] {
   const decoder = new TextDecoder();
-  return JSON.parse(decoder.decode(bytes.subarray(dataStart + block.offset, dataStart + block.offset + block.length))) as unknown[];
+  return JSON.parse(decoder.decode(bytes.subarray(dataStart + block.offset, dataStart + block.offset + block.length)));
 }
 
 const arbAdversarialText = fc.oneof(
@@ -181,7 +181,8 @@ describe("PBT Round 3: HLC keys, layouts, ByteLru, segments & LWW compaction", (
               counts.push({ count: prevCount, endedAt: now });
               const next = withEra(layout, prevCount + op.delta, now);
               // Stamp a monotonically increasing `since` like Partition 0 does
-              const since = (layout.eras[layout.eras.length - 1]!.since) + 10;
+              const lastEra = layout.eras[layout.eras.length - 1];
+              const since = (lastEra?.since ?? 0) + 10;
               layout = {
                 ...next,
                 eras: next.eras.map((e, i) => (i === next.eras.length - 1 ? { ...e, since } : e)),
@@ -189,7 +190,8 @@ describe("PBT Round 3: HLC keys, layouts, ByteLru, segments & LWW compaction", (
             } else {
               const splittable = layout.shards.filter((l) => l.depth < MAX_DEPTH);
               if (splittable.length === 0) continue;
-              const target = splittable[op.pick % splittable.length]!;
+              const target = splittable[op.pick % splittable.length];
+              if (target === undefined) continue;
               layout = withSplit(layout, target);
             }
 
@@ -284,7 +286,9 @@ describe("PBT Round 3: HLC keys, layouts, ByteLru, segments & LWW compaction", (
           eavPairs.set(k, list);
         }
         for (const [, expectedList] of eavPairs) {
-          const { field, entity } = expectedList[0]!;
+          const firstExpected = expectedList[0];
+          if (firstExpected === undefined) continue;
+          const { field, entity } = firstExpected;
           const prefix = eavPrefix(field, entity);
           expect(segmentMayHold(header, "eav", prefix)).toBe(true);
           const candidateBlocks = blocksFor(header.eav, prefix);

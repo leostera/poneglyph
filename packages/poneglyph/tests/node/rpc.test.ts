@@ -51,15 +51,15 @@ test("graph-scoped native RPC preserves writes and results, reads the caller's w
     ] });
     await runtime.ready;
     const active = runtime;
-    const call = async (path: string, body?: Record<string, unknown>) => {
+    const call = async <T = unknown>(path: string, body?: Record<string, unknown>): Promise<{ status: number; body: T }> => {
       const response = await active.dispatchFetch(`https://driver.test${path}`, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
-      return { status: response.status, body: await response.json() as never };
+      return { status: response.status, body: JSON.parse(await response.text()) };
     };
     // Every failure is an answer (RFD0015): a plain object that crossed RPC, with the kind of failure.
     const failure = async (path: string) => {
-      const response = await call(path);
+      const response = await call<{ kind: string; message: string; path?: string; offset?: number; retryAfter?: number }>(path);
       assert.equal(response.status, 400, `${path}: ${JSON.stringify(response.body)}`);
-      return response.body as { kind: string; message: string; path?: string; offset?: number; retryAfter?: number };
+      return response.body;
     };
     for (const path of ["/unknown", "/missing", "/malformed", "/forbidden-graph", "/write", "/deny-before-storage", "/one-shot-denied", "/one-shot-unknown"]) {
       assert.equal((await failure(path)).kind, "denied", path);
@@ -81,64 +81,64 @@ test("graph-scoped native RPC preserves writes and results, reads the caller's w
 
     // Two sessions write the same request at once: one stores it, the other gets the same write,
     // answered once the index covers it, since that session's reads would not find it in a tail.
-    const concurrent = await call("/parallel-seed");
+    const concurrent = await call<Receipt[]>("/parallel-seed");
     assert.equal(concurrent.status, 200, JSON.stringify(concurrent.body));
-    const [a, b] = concurrent.body as Receipt[];
+    const [a, b] = concurrent.body;
     assert.ok(a !== undefined && b !== undefined);
     assert.match(a.txId, /^poneglyph:tx:[0-9A-Za-z]{22}$/);
     assert.equal(a.txId, b.txId, "simultaneous identical token requests share one durable outcome");
     assert.deepEqual([a.replayed, b.replayed].sort((x, y) => Number(x) - Number(y)), [false, true]);
-    const seeded = await call("/seed"); // a later replay, from a third session
+    const seeded = await call<Receipt>("/seed"); // a later replay, from a third session
     assert.equal(seeded.status, 200);
-    assert.equal((seeded.body as Receipt).txId, a.txId);
-    assert.equal((seeded.body as Receipt).replayed, true);
+    assert.equal(seeded.body.txId, a.txId);
+    assert.equal(seeded.body.replayed, true);
 
     const rows = [
       { E: "test:e", T: "hello" },
       { E: "test:e", T: "hello" },
     ];
-    for (const receipt of [a, b, seeded.body as Receipt]) {
-      const title = await call("/query", { readToken: receipt.readToken });
+    for (const receipt of [a, b, seeded.body]) {
+      const title = await call<Answer>("/query", { readToken: receipt.readToken });
       assert.equal(title.status, 200, JSON.stringify(title.body));
-      assert.deepEqual((title.body as Answer).rows, rows, "every receipt's token reads the write, with duplicate rows from two sources");
-      assert.equal((title.body as Answer).consistency, "own-writes");
-      assert.ok(parseReadToken((title.body as Answer).readToken).ok);
-      assert.equal(typeof (title.body as Answer).metrics["totalMs"], "number");
+      assert.deepEqual(title.body.rows, rows, "every receipt's token reads the write, with duplicate rows from two sources");
+      assert.equal(title.body.consistency, "own-writes");
+      assert.ok(parseReadToken(title.body.readToken).ok);
+      assert.equal(typeof title.body.metrics["totalMs"], "number");
     }
-    const integer = await call("/integer", { readToken: a.readToken });
-    assert.deepEqual((integer.body as Answer).rows, [{ Value: { bigint: "9007199254740993" } }], "a number crosses RPC as a bigint, every digit kept");
-    const pointed = await call("/pointed-join", { readToken: a.readToken });
+    const integer = await call<Answer>("/integer", { readToken: a.readToken });
+    assert.deepEqual(integer.body.rows, [{ Value: { bigint: "9007199254740993" } }], "a number crosses RPC as a bigint, every digit kept");
+    const pointed = await call<Answer>("/pointed-join", { readToken: a.readToken });
     assert.equal(pointed.status, 200, JSON.stringify(pointed.body));
-    assert.deepEqual((pointed.body as Answer).rows, [
+    assert.deepEqual(pointed.body.rows, [
       { T: "hello", S: "active" },
       { T: "hello", S: "active" },
     ]);
-    const oneShot = await call("/one-shot", { readToken: a.readToken });
+    const oneShot = await call<Answer>("/one-shot", { readToken: a.readToken });
     assert.equal(oneShot.status, 200, JSON.stringify(oneShot.body));
-    assert.deepEqual((oneShot.body as Answer).rows, (pointed.body as Answer).rows);
+    assert.deepEqual(oneShot.body.rows, pointed.body.rows);
 
-    const snapshot = await call("/query", { readToken: a.readToken, consistency: "snapshot" });
+    const snapshot = await call<Answer>("/query", { readToken: a.readToken, consistency: "snapshot" });
     assert.equal(snapshot.status, 200, JSON.stringify(snapshot.body));
     const write = parseReadToken(a.readToken);
     assert.ok(write.ok);
-    assert.ok((snapshot.body as Answer).watermark >= epochOf(write.value.after), "a snapshot read waits for the watermark to pass the caller's writes");
-    assert.deepEqual((snapshot.body as Answer).rows, rows);
+    assert.ok(snapshot.body.watermark >= epochOf(write.value.after), "a snapshot read waits for the watermark to pass the caller's writes");
+    assert.deepEqual(snapshot.body.rows, rows);
 
-    const change = await call("/change-pointed", { readToken: a.readToken });
+    const change = await call<Receipt>("/change-pointed", { readToken: a.readToken });
     assert.equal(change.status, 200, JSON.stringify(change.body));
-    const changed = await call("/one-shot", { readToken: (change.body as Receipt).readToken });
-    assert.deepEqual((changed.body as Answer).rows, [
+    const changed = await call<Answer>("/one-shot", { readToken: change.body.readToken });
+    assert.deepEqual(changed.body.rows, [
       { T: "hello", S: "inactive" },
       { T: "hello", S: "inactive" },
     ], "a retraction stamped after the read it followed wins");
 
-    const own = await call("/own-writes");
+    const own = await call<{ read: Answer }>("/own-writes");
     assert.equal(own.status, 200, JSON.stringify(own.body));
-    assert.deepEqual((own.body as { read: Answer }).read.rows, [{ T: "fresh" }], "a handle reads its own writes");
+    assert.deepEqual(own.body.read.rows, [{ T: "fresh" }], "a handle reads its own writes");
 
-    const schema = await call("/schema", { readToken: a.readToken });
+    const schema = await call<{ fields: { field: string; valueTags: string[] }[]; watermark: number; readToken: string }>("/schema", { readToken: a.readToken });
     assert.equal(schema.status, 200, JSON.stringify(schema.body));
-    const observed = schema.body as { fields: { field: string; valueTags: string[] }[]; watermark: number; readToken: string };
+    const observed = schema.body;
     assert.ok(observed.fields.some((field) => field.field === "test:title" && field.valueTags.includes("text")));
     assert.ok(observed.fields.some((field) => field.field === "test:bytes" && field.valueTags.includes("number")));
     assert.equal(typeof observed.watermark, "number");
@@ -147,8 +147,8 @@ test("graph-scoped native RPC preserves writes and results, reads the caller's w
     assert.equal(invalid.kind, "invalid");
     assert.equal(typeof invalid.offset, "number");
     assert.equal((await call("/second")).status, 200); // the same request token on another graph, with other facts
-    const isolated = await call("/query", { readToken: a.readToken });
-    assert.deepEqual((isolated.body as Answer).rows, rows, "no cross-graph leak");
+    const isolated = await call<Answer>("/query", { readToken: a.readToken });
+    assert.deepEqual(isolated.body.rows, rows, "no cross-graph leak");
     const typed = await call("/typed");
     assert.equal(typed.status, 200, JSON.stringify(typed.body));
     assert.deepEqual(typed.body, {

@@ -12,10 +12,19 @@ import { createGraph, forgetLayouts, status, transact } from "../../src/storage/
 import type { PartitionDO } from "../../src/storage/partition.js";
 import type { ProjectionDO } from "../../src/storage/projection.js";
 import type { IndexShardDO } from "../../src/storage/shard.js";
+import { callInternal, getTestEnv } from "./support/graphs.js";
 import { refuseOnce, type Refusal } from "./support/refuse.js";
 
 type TestEnv = StorageEnv & Readonly<{ PROJECTION_R2_0: R2Bucket }>;
-const testEnv = env as unknown as TestEnv;
+function isProjectionTestEnv(value: unknown): value is TestEnv {
+  return typeof value === "object" && value !== null && "PROJECTION_R2_0" in value;
+}
+function getProjectionTestEnv(): TestEnv {
+  const base = getTestEnv();
+  if (!isProjectionTestEnv(base)) throw new Error("missing PROJECTION_R2_0 binding");
+  return base;
+}
+const testEnv = getProjectionTestEnv();
 
 const textFact = (entity: string, field: string, value: string, retraction = false) => ({
   source: "app:test", entity, field, value: { type: "text" as const, value }, retraction,
@@ -78,10 +87,11 @@ describe("projections (storage & built-in R2 exporter)", () => {
 
     const doc1 = await readR2Doc("entities/", graph, "onepiece:luffy");
     expect(doc1).not.toBeNull();
-    expect(doc1!.id).toBe("onepiece:luffy");
-    expect(doc1!.graph).toBe(graph);
-    expect(doc1!.watermark).toBeGreaterThanOrEqual(epochOf(w1.key.ts));
-    expect(doc1!.facts).toEqual([
+    if (doc1 === null) throw new Error("expected doc1");
+    expect(doc1.id).toBe("onepiece:luffy");
+    expect(doc1.graph).toBe(graph);
+    expect(doc1.watermark).toBeGreaterThanOrEqual(epochOf(w1.key.ts));
+    expect(doc1.facts).toEqual([
       { field: "onepiece:name", value: { type: "text", value: "Monkey D. Luffy" }, source: "app:test" },
       { field: "onepiece:role", value: { type: "text", value: "Captain" }, source: "app:test" },
     ]);
@@ -98,8 +108,9 @@ describe("projections (storage & built-in R2 exporter)", () => {
 
     const doc2 = await readR2Doc("entities/", graph, "onepiece:luffy");
     expect(doc2).not.toBeNull();
-    expect(doc2!.id).toBe("onepiece:luffy");
-    expect(doc2!.facts).toEqual([]);
+    if (doc2 === null) throw new Error("expected doc2");
+    expect(doc2.id).toBe("onepiece:luffy");
+    expect(doc2.facts).toEqual([]);
   });
 
   it("selects by entityKind on create, subsequent attribute update, and type retraction", async () => {
@@ -214,7 +225,7 @@ describe("projections (storage & built-in R2 exporter)", () => {
     const w2 = await transact(testEnv, graph, { facts: [textFact("app:e:1", "app:tag", "v1", true)] });
     await waitForWatermark(graph, epochOf(w2.key.ts));
     await runInDurableObject(shardStub(testEnv, graph, 0), async (sh: IndexShardDO) => {
-      await (sh as unknown as { compactOnce(): Promise<void> }).compactOnce();
+      await callInternal<Promise<void>>(sh, "compactOnce");
     });
 
     // Resume projection: must read the retraction from the durable log and write the empty-facts tombstone.
@@ -244,7 +255,7 @@ describe("projections (storage & built-in R2 exporter)", () => {
     await runInDurableObject(partitionStub(testEnv, graph, 0), async (p: PartitionDO) => {
       await p.watermark({ watermark: epochOf(w2.key.ts) });
       // Archive & trim rows as if token window has elapsed.
-      await (p as unknown as { archiveAndTrim(now: number): Promise<void> }).archiveAndTrim(Date.now() + 60_000);
+      await callInternal<Promise<void>>(p, "archiveAndTrim", Date.now() + 60_000);
     });
 
     // Resume projection: must find chunk 000000000001.json via last_chunk_key="" and deliver app:a:2!
@@ -448,12 +459,11 @@ describe("projections (storage & built-in R2 exporter)", () => {
     expect((await readR2Doc("entities/", graph, "onepiece:brook"))?.facts.length).toBe(1);
 
     // Concurrent stop() while alarm() is running must remain stopped after alarm finishes!
-    await runInDurableObject(stub, async (proj) => {
-      const p = proj as unknown as { alarm(): Promise<void>; stop(input: { graph: string; projection: string }): Promise<ProjectionState>; status(input: { graph: string; projection: string }): Promise<ProjectionState> };
-      const alarmPromise = p.alarm();
-      await p.stop({ graph, projection: "r2-all" });
+    await runInDurableObject(stub, async (proj: ProjectionDO) => {
+      const alarmPromise = proj.alarm();
+      await proj.stop({ graph, projection: "r2-all" });
       await alarmPromise;
-      const st = await p.status({ graph, projection: "r2-all" });
+      const st = await proj.status({ graph, projection: "r2-all" });
       expect(st.status).toBe("stopped");
     });
   });
@@ -509,7 +519,7 @@ describe("projections (storage & built-in R2 exporter)", () => {
     const p0 = partitionStub(testEnv, graph, 0);
     await p0.watermark({ watermark: epochOf(w2.key.ts) });
     await runInDurableObject(p0, async (p: PartitionDO) => {
-      await (p as unknown as { archiveAndTrim(now: number): Promise<void> }).archiveAndTrim(Date.now() + 60_000);
+      await callInternal<Promise<void>>(p, "archiveAndTrim", Date.now() + 60_000);
     });
 
     // Clear both exported objects, then backfill since `cutoffMs` across archived R2 chunks!

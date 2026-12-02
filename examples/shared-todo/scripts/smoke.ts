@@ -20,8 +20,8 @@ export type Socket = {
   close(): void;
   terminate(): void;
 };
-type SocketConstructor = new (url: string, options: Readonly<{ headers: Record<string, string>; handshakeTimeout?: number }>) => Socket;
-const WebSocketClient = createRequire(import.meta.url)("ws") as SocketConstructor;
+export type SocketConstructor = new (url: string, options: Readonly<{ headers: Record<string, string>; handshakeTimeout?: number }>) => Socket;
+export const WebSocketClient: SocketConstructor = createRequire(import.meta.url)("ws");
 
 export type SmokeOptions = Readonly<{ url: URL; passphrase: string; headers?: Readonly<Record<string, string>> }>;
 
@@ -68,7 +68,7 @@ export async function smoke(options: SmokeOptions): Promise<Record<string, unkno
       }
     }
     const isDone = (body: Record<string, unknown>) => Array.isArray(body["tasks"]) &&
-      body["tasks"].some((task: unknown) => typeof task === "object" && task !== null && (task as Record<string, unknown>)["id"] === taskId && (task as Record<string, unknown>)["list"] === "todo:list:done");
+      body["tasks"].some((task: unknown) => isRecord(task) && task["id"] === taskId && task["list"] === "todo:list:done");
     // The page that moved it reads its own write at once.
     const own = await getJson(`${base}/api/todo/snapshot`, { ...session, "poneglyph-read-token": movedToken });
     if (!isDone(own)) throw new Error("a read with the move's read token did not see the move");
@@ -118,7 +118,7 @@ async function refusedSocket(url: string, headers: Record<string, string>): Prom
     });
     socket.once("error", (error) => {
       clearTimeout(timer);
-      if ((error as { code?: string }).code === "ECONNRESET") resolve("closed");
+      if ("code" in error && error.code === "ECONNRESET") resolve("closed");
       else reject(error);
     });
   });
@@ -140,8 +140,8 @@ export async function nextMessage(socket: Socket): Promise<Record<string, unknow
       try {
         const text = typeof data === "string" ? data : Buffer.from(data instanceof ArrayBuffer ? new Uint8Array(data) : data).toString("utf8");
         const message: unknown = JSON.parse(text);
-        if (typeof message !== "object" || message === null || Array.isArray(message)) throw new Error("the WebSocket message was not an object");
-        resolve(message as Record<string, unknown>);
+        if (!isRecord(message)) throw new Error("the WebSocket message was not an object");
+        resolve(message);
       } catch (error) { reject(error); }
     };
     const timer = setTimeout(() => failed(new Error("timed out waiting for a TODO invalidation")), 10_000);
@@ -161,10 +161,14 @@ async function postJson(url: string, body: unknown, headers: Record<string, stri
   return await objectBody(url, response);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 async function objectBody(url: string, response: Response): Promise<Record<string, unknown>> {
   const value: unknown = await response.json().catch(() => undefined);
-  if (!response.ok || typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`HTTP ${response.status} from ${url}: ${JSON.stringify(value)}`);
-  return value as Record<string, unknown>;
+  if (!response.ok || !isRecord(value)) throw new Error(`HTTP ${response.status} from ${url}: ${JSON.stringify(value)}`);
+  return value;
 }
 
 /** The app's origin: HTTPS, or plain HTTP to this machine, with no credentials, path, query or hash. */

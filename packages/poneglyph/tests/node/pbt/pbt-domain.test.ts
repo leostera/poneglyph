@@ -70,13 +70,13 @@ const arbScalarFactValueInput: fc.Arbitrary<FactValueInput> = fc.oneof(
   arbInstant.map((value) => ({ type: "date_time" as const, value })),
 );
 
-const arbFactValueInput: fc.Arbitrary<FactValueInput> = fc.letrec((tie) => ({
+const arbFactValueInput: fc.Arbitrary<FactValueInput> = fc.letrec<{ value: FactValueInput }>((tie) => ({
   value: fc.oneof(
     { depthSize: "small" },
     arbScalarFactValueInput,
-    fc.array(tie("value") as fc.Arbitrary<FactValueInput>, { maxLength: 4 }).map((value) => ({ type: "list" as const, value })),
+    fc.array(tie("value"), { maxLength: 4 }).map((value) => ({ type: "list" as const, value })),
     fc
-      .dictionary(fc.stringMatching(/^[a-z_][a-z0-9_]{0,8}$/), tie("value") as fc.Arbitrary<FactValueInput>, { maxKeys: 4 })
+      .dictionary(fc.stringMatching(/^[a-z_][a-z0-9_]{0,8}$/), tie("value"), { maxKeys: 4 })
       .map((value) => ({ type: "map" as const, value })),
   ),
 })).value;
@@ -172,11 +172,12 @@ describe("PBT Round 1: domain numbers, values, ordering, identifiers & read toke
       fc.constantFrom("", "\u0000", "\u0001", "\uD83D\uDE00", "\uE000", "\uFFFF", "🏴‍☠️", "é").map((extra) => ascii + extra),
     );
     const refCompare = (a: string, b: string): number => {
-      const ca = Array.from(a, (ch) => ch.codePointAt(0)!);
-      const cb = Array.from(b, (ch) => ch.codePointAt(0)!);
+      const ca = Array.from(a, (ch) => ch.codePointAt(0) ?? 0);
+      const cb = Array.from(b, (ch) => ch.codePointAt(0) ?? 0);
       const len = Math.min(ca.length, cb.length);
       for (let i = 0; i < len; i++) {
-        if (ca[i]! !== cb[i]!) return ca[i]! < cb[i]! ? -1 : 1;
+        const la = ca[i] ?? 0, lb = cb[i] ?? 0;
+        if (la !== lb) return la < lb ? -1 : 1;
       }
       return ca.length < cb.length ? -1 : ca.length > cb.length ? 1 : 0;
     };

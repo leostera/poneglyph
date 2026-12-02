@@ -1,22 +1,20 @@
 // Queries on the index, checked against an oracle: the same Datalog engine over every write held in
 // memory (ActiveFacts), resolved by key order. Writes go through the real path (partitions, index
 // shards, the root's manifest, R2 segments), so what is tested is the index and how queries read it.
-import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { parseDatalogQuery } from "../../src/datalog/parser.js";
 import { evaluateDatalog } from "../../src/datalog/evaluator.js";
 import type { FactValue } from "../../src/domain/fact-value.js";
 import { GraphError, query, status, transact, type TransactReceipt } from "../../src/storage/operations.js";
-import type { StorageEnv } from "../../src/storage/environment.js";
 import { compareFacts, resolveActive, type IndexedFact } from "../../src/storage/facts.js";
 import { ActiveFacts } from "./support/active-facts.js";
 import { epochOf } from "../../src/storage/keys.js";
 import { aveEntriesOf, avePrefix, blockMayHold, blocksFor, eavPrefix, encodeSegment, entriesUnder, readEavFacts, type SegmentHeader, type SegmentRef } from "../../src/storage/segment.js";
 import { factValueToDatalogValues } from "../../src/datalog/value.js";
 import { fromWire } from "../../src/storage/facts.js";
-import { freshGraph as makeGraph } from "./support/graphs.js";
+import { freshGraph as makeGraph, getTestEnv } from "./support/graphs.js";
 
-const testEnv = env as unknown as StorageEnv;
+const testEnv = getTestEnv();
 const freshGraph = (partitions: number, shards = 1) => makeGraph("q", partitions, shards);
 
 type Draft = { source: string; entity: string; field: string; value: FactValue; retraction: boolean };
@@ -96,7 +94,7 @@ describe("queries on the index", () => {
     const statuses = ["open", "done", "blocked"];
     const valueFor = (field: string): FactValue => {
       switch (field) {
-        case "app:task:status": return { type: "text", value: statuses[Math.floor(random() * 3)]! };
+        case "app:task:status": return { type: "text", value: statuses[Math.floor(random() * 3)] ?? "open" };
         case "app:task:owner": return { type: "reference", value: `app:person:${Math.floor(random() * 4)}` };
         case "app:task:tags": return { type: "list", value: [{ type: "text", value: `t${Math.floor(random() * 3)}` }, { type: "text", value: `t${Math.floor(random() * 3)}` }] };
         case "app:task:points": return { type: "number", value: String(Math.floor(random() * 5)) };
@@ -108,7 +106,7 @@ describe("queries on the index", () => {
           if (pick < 0.4) return { type: "text", value: String(Math.floor(random() * 6) / 2) };
           return { type: "decimal", value: String(Math.floor(random() * 12) / 4) };
         }
-        default: return { type: "reference", value: entities[Math.floor(random() * entities.length)]! };
+        default: return { type: "reference", value: entities[Math.floor(random() * entities.length)] ?? "app:task:0" };
       }
     };
     const all: IndexedFact[] = [];
@@ -121,11 +119,12 @@ describe("queries on the index", () => {
       const batch: Draft[] = [];
       for (let i = 0; i < 6; i++) {
         if (active.length > 0 && random() < 0.3) {
-          const victim = active.splice(Math.floor(random() * active.length), 1)[0]!;
-          batch.push({ ...victim, retraction: true });
+          const victim = active.splice(Math.floor(random() * active.length), 1)[0];
+          if (victim !== undefined) batch.push({ ...victim, retraction: true });
         } else {
-          const field = fields[Math.floor(random() * fields.length)]!;
-          const f: Draft = { source: `agent:${Math.floor(random() * 2)}`, entity: entities[Math.floor(random() * entities.length)]!, field, value: valueFor(field), retraction: false };
+          const field = fields[Math.floor(random() * fields.length)] ?? "app:task:status";
+          const entity = entities[Math.floor(random() * entities.length)] ?? "app:task:0";
+          const f: Draft = { source: `agent:${Math.floor(random() * 2)}`, entity, field, value: valueFor(field), retraction: false };
           batch.push(f);
           active.push(f);
         }
@@ -179,7 +178,7 @@ describe("queries on the index", () => {
     // Now, above the watermark: close five tasks and open one more, in one session.
     const change: Draft[] = [
       ...seed.slice(0, 5).map((f) => ({ ...f, retraction: true })),
-      ...seed.slice(0, 5).map((f) => ({ ...f, value: { type: "text", value: "done" } as FactValue })),
+      ...seed.slice(0, 5).map((f): Draft => ({ ...f, value: { type: "text", value: "done" } })),
       { source: "agent:0", entity: "app:task:20", field: "app:task:status", value: { type: "text", value: "open" }, retraction: false },
     ];
     const second = await write(graph, change, first.readToken);
@@ -204,13 +203,13 @@ describe("queries on the index", () => {
     await new Promise((resolve) => setTimeout(resolve, 600));
     const point = await query(testEnv, graph, { query: `'app:task:status'("app:task:0501", S)` });
     expect(point.rows).toEqual([{ S: { type: "text", value: "done" } }]);
-    expect(point.metrics.source!.tuplesRead).toBeLessThanOrEqual(2 * 256); // one block, two if the entity straddles them
+    expect(point.metrics.source?.tuplesRead).toBeLessThanOrEqual(2 * 256); // one block, two if the entity straddles them
     const byValue = await query(testEnv, graph, { query: `'app:task:status'(T, "open")` });
     expect(byValue.rows).toHaveLength(100);
-    expect(byValue.metrics.source!.tuplesRead).toBeLessThanOrEqual(2 * 256);
+    expect(byValue.metrics.source?.tuplesRead).toBeLessThanOrEqual(2 * 256);
     const scan = await query(testEnv, graph, { query: `'app:task:status'(T, S)` });
     expect(scan.rows).toHaveLength(1_000);
-    expect(scan.metrics.source!.tuplesRead).toBe(1_000);
+    expect(scan.metrics.source?.tuplesRead).toBe(1_000);
   });
 
   it("refuse a query that reads more than the tuple budget", { timeout: 60_000 }, async () => {
@@ -244,9 +243,9 @@ describe("finding a prefix by binary search", () => {
   const { bytes } = encodeSegment(facts, 99);
   // Lengths count bytes, and bounds may hold U+FFFF (three bytes): decode from the bytes.
   const headerLength = Number(new TextDecoder().decode(bytes.subarray(0, 10)));
-  const header = JSON.parse(new TextDecoder().decode(bytes.subarray(10, 10 + headerLength))) as SegmentHeader;
+  const header: SegmentHeader = JSON.parse(new TextDecoder().decode(bytes.subarray(10, 10 + headerLength)));
   const body = bytes.subarray(10 + headerLength);
-  const blockOf = (b: SegmentHeader["eav"][number]) => JSON.parse(new TextDecoder().decode(body.subarray(b.offset, b.offset + b.length))) as unknown[];
+  const blockOf = (b: SegmentHeader["eav"][number]): unknown[] => JSON.parse(new TextDecoder().decode(body.subarray(b.offset, b.offset + b.length)));
   const found = (section: "eav" | "ave", prefix: string) => blocksFor(header[section], prefix).flatMap((b) => entriesUnder(section, blockOf(b), prefix));
 
   it("reads several blocks with truncated bounds", () => {

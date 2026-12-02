@@ -156,12 +156,12 @@ traceDescribe("spock trace runtime conformance", () => {
       const driver = async <T>(path: string, body: unknown): Promise<T> => {
         const res = await mf.dispatchFetch(`https://driver.test${path}`, { method: "POST", body: JSON.stringify(body) });
         expect(res.status).toBe(200);
-        return await res.json() as T;
+        return JSON.parse(await res.text());
       };
       const sinkCall = async <T>(path: string, body?: unknown): Promise<T> => {
         const res = await mf.dispatchFetch(`https://driver.test/sink${path}`, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
         expect(res.status).toBe(200);
-        return await res.json() as T;
+        return JSON.parse(await res.text());
       };
       const waitUntil = async (fn: () => Promise<boolean>, label: string, timeoutMs = 20_000) => {
         const deadline = Date.now() + timeoutMs;
@@ -193,8 +193,9 @@ traceDescribe("spock trace runtime conformance", () => {
       }, "batch 1 dead-lettered");
 
       const dlqBefore = await driver<ProjectionDeadLetter[]>("/proj", { graph: "gdlq", projection: "trace-dlq", op: "deadLetters" });
-      const b0 = dlqBefore.find((d) => d.entities.includes("app:item:0"))!;
-      const b1 = dlqBefore.find((d) => d.entities.includes("app:item:1"))!;
+      const b0 = dlqBefore.find((d) => d.entities.includes("app:item:0"));
+      const b1 = dlqBefore.find((d) => d.entities.includes("app:item:1"));
+      if (b0 === undefined || b1 === undefined) throw new Error("expected both dead letters");
 
       // Heal sink, replay batch 0, discard batch 1.
       await sinkCall("/fail", { always: false, count: 0 });
@@ -367,10 +368,11 @@ traceDescribe("spock trace runtime conformance", () => {
         ],
       });
       await runtime.ready;
+      const activeRuntime = runtime;
       const call = async <T>(body: unknown): Promise<T> => {
-        const res = await runtime!.dispatchFetch("https://driver.test/", { method: "POST", body: JSON.stringify(body) });
+        const res = await activeRuntime.dispatchFetch("https://driver.test/", { method: "POST", body: JSON.stringify(body) });
         expect(res.status).toBe(200);
-        return await res.json() as T;
+        return JSON.parse(await res.text());
       };
 
       const p1 = [{ source: "app:test", entity: "app:e:1", field: "app:v", value: { type: "text", value: "P1" } }];

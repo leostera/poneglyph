@@ -17,11 +17,17 @@ export class InMemoryFactSource implements FactSource {
 
   async *scan(lookup: FactLookup, signal?: AbortSignal): AsyncGenerator<FactTuple> {
     // What the lookup matches by: a bound variable's value also carries its fact value.
-    const match = (v: DatalogValue | undefined) => (v === undefined ? {} : { type: v.type, value: v.value });
+    const match = (v: DatalogValue): DatalogValue => {
+      switch (v.type) {
+        case "string": return { type: "string", value: v.value };
+        case "integer": return { type: "integer", value: v.value };
+        case "decimal": return { type: "decimal", value: v.value };
+      }
+    };
     this.lookups.push(Object.freeze({
       field: lookup.field,
-      ...(lookup.entity === undefined ? {} : { entity: match(lookup.entity) as DatalogValue }),
-      ...(lookup.value === undefined ? {} : { value: match(lookup.value) as DatalogValue }),
+      ...(lookup.entity === undefined ? {} : { entity: match(lookup.entity) }),
+      ...(lookup.value === undefined ? {} : { value: match(lookup.value) }),
     }));
     for (const row of this.tuples) {
       if (signal?.aborted) {

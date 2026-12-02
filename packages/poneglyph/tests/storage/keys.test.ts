@@ -102,8 +102,8 @@ describe("resolveActive", () => {
   });
 
   it("treats maps with the same entries as one value", () => {
-    const a = canonicalValue({ type: "map", value: { x: { type: "number", value: 1 }, y: { type: "null" } } } as never);
-    const b = canonicalValue({ type: "map", value: { y: { type: "null" }, x: { type: "number", value: 1 } } } as never);
+    const a = canonicalValue({ type: "map", value: { x: { type: "number", value: "1" }, y: { type: "null" } } });
+    const b = canonicalValue({ type: "map", value: { y: { type: "null" }, x: { type: "number", value: "1" } } });
     expect(a).toBe(b);
   });
 });

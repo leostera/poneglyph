@@ -195,7 +195,10 @@ describe("PBT Round 2: Datalog parser, value algebra & evaluator oracle", () => 
           expect(equalDatalogValues(a, b)).toBe(false);
         } else {
           expect(ab).not.toBeUndefined();
-          expect(Math.sign(ab!)).toBe(ba === 0 ? 0 : -Math.sign(ba!));
+          expect(ba).not.toBeUndefined();
+          if (ab !== undefined && ba !== undefined) {
+            expect(Math.sign(ab)).toBe(ba === 0 ? 0 : -Math.sign(ba));
+          }
           expect(ab === 0).toBe(equalDatalogValues(a, b));
         }
       }),
@@ -204,11 +207,13 @@ describe("PBT Round 2: Datalog parser, value algebra & evaluator oracle", () => 
   });
 
   test("evaluator never crashes on arbitrary parser-accepted queries (datafox fuzz pattern)", async () => {
+    const [f0, f1, f2] = FIELDS;
+    if (f0 === undefined || f1 === undefined || f2 === undefined) throw new Error("FIELDS missing");
     const sampleFacts: RawFact[] = [
-      { entity: "app:e:0", field: FIELDS[0]!, value: { type: "text", value: "alpha" } },
-      { entity: "app:e:0", field: FIELDS[1]!, value: { type: "number", value: "42" } },
-      { entity: "app:e:1", field: FIELDS[0]!, value: { type: "reference", value: "app:e:0" } },
-      { entity: "app:e:1", field: FIELDS[2]!, value: { type: "decimal", value: "3.14" } },
+      { entity: "app:e:0", field: f0, value: { type: "text", value: "alpha" } },
+      { entity: "app:e:0", field: f1, value: { type: "number", value: "42" } },
+      { entity: "app:e:1", field: f0, value: { type: "reference", value: "app:e:0" } },
+      { entity: "app:e:1", field: f2, value: { type: "decimal", value: "3.14" } },
     ];
     const source = makeFactSource(sampleFacts, true);
     const arbCandidate = fc

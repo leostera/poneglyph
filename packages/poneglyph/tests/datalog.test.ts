@@ -75,9 +75,11 @@ describe("bounded positive Datalog subset", () => {
 
     const rows = await collect(evaluateDatalog(query, source));
     expect(rows).toHaveLength(1);
-    expect(stringValue(rows[0]!, "Crew")).toBe("wiki:crew:straw-hats");
-    expect(stringValue(rows[0]!, "CaptainName")).toBe("Monkey D. Luffy");
-    expect(stringValue(rows[0]!, "SecondName")).toBe("Roronoa Zoro");
+    const first = rows[0];
+    if (first === undefined) throw new Error("expected row");
+    expect(stringValue(first, "Crew")).toBe("wiki:crew:straw-hats");
+    expect(stringValue(first, "CaptainName")).toBe("Monkey D. Luffy");
+    expect(stringValue(first, "SecondName")).toBe("Roronoa Zoro");
 
     expect(source.lookups[0]?.field).toBe("wiki:crew:captain");
     expect(source.lookups).toContainEqual({
@@ -253,7 +255,9 @@ describe("bounded positive Datalog subset", () => {
 
     const rows = await collect(evaluateDatalog(query, source));
     expect(rows).toHaveLength(1);
-    expect(stringValue(rows[0]!, "Crew")).toBe("wiki:crew:straw-hats");
+    const first = rows[0];
+    if (first === undefined) throw new Error("expected row");
+    expect(stringValue(first, "Crew")).toBe("wiki:crew:straw-hats");
   });
 
   it("enforces repeated-variable joins and typed integer comparisons", async () => {
@@ -268,7 +272,9 @@ describe("bounded positive Datalog subset", () => {
 
     const rows = await collect(evaluateDatalog(query, source));
     expect(rows).toHaveLength(1);
-    expect(stringValue(rows[0]!, "Person")).toBe("wiki:person:luffy");
+    const first = rows[0];
+    if (first === undefined) throw new Error("expected row");
+    expect(stringValue(first, "Person")).toBe("wiki:person:luffy");
     expect(rows[0]?.get("Age")).toEqual({ type: "integer", value: "19", fact: { type: "number", value: "19" } });
     expect(rows[0]?.get("Parent")?.fact).toEqual({ type: "reference", value: "wiki:person:dragon" });
 

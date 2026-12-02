@@ -96,7 +96,8 @@ describe("PBT Round 4: projections R2 keys, config validation & graph matching",
         };
         const parsed = parseProjectionsConfig(raw);
         expect(parsed.configs.length).toBe(1);
-        const cfg = parsed.configs[0]!;
+        const cfg = parsed.configs[0];
+        if (cfg === undefined) throw new Error("expected config");
         expect(cfg.name).toBe(c.name);
         expect(cfg.batch.maxEntities).toBe(c.maxEntities);
         expect(cfg.retry.maxAttempts).toBe(c.maxAttempts);
@@ -126,7 +127,7 @@ describe("PBT Round 4: projections R2 keys, config validation & graph matching",
     fc.assert(
       fc.property(fc.anything(), (x) => {
         try {
-          const res = parseProjectionsConfig(x as never);
+          const res = Reflect.apply(parseProjectionsConfig, undefined, [x]);
           expect(Array.isArray(res.configs)).toBe(true);
         } catch (error) {
           expect(error).toBeInstanceOf(Error);

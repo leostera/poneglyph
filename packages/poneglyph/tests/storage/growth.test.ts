@@ -4,9 +4,8 @@
 // rule of specs/growing-partitions.ts it exercises in the code.
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { textOf } from "../support/values.js";
-import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { partitionStub, rootStub, shardStub, type StorageEnv } from "../../src/storage/environment.js";
+import { partitionStub, rootStub, shardStub } from "../../src/storage/environment.js";
 import { epochOf, hash32 } from "../../src/storage/keys.js";
 import { homeOf, partitionCount, partitionLayout } from "../../src/storage/layout.js";
 import { readLog } from "../../src/storage/log.js";
@@ -15,10 +14,10 @@ import type { PartitionDO } from "../../src/storage/partition.js";
 import type { GraphRootDO } from "../../src/storage/root.js";
 import type { IndexShardDO } from "../../src/storage/shard.js";
 import { BUCKETS, bucketOf } from "../../src/storage/facts.js";
-import { freshGraph } from "./support/graphs.js";
+import { callInternal, freshGraph, getTestEnv, readInternal, writeInternal } from "./support/graphs.js";
 import { refuseOnce, type Refusal } from "./support/refuse.js";
 
-const testEnv = env as unknown as StorageEnv;
+const testEnv = getTestEnv();
 
 const fact = (entity: string, value: string, field = "test:status") => ({
   source: "test:source", entity, field, value: { type: "text", value }, retraction: false,
@@ -60,7 +59,8 @@ describe("growing", () => {
     const before = await Promise.all(Array.from({ length: 40 }, (_, i) => write(graph, [fact(`app:task:${i}`, "open")], `before-${i}`)));
     const grown = await rootStub(testEnv, graph).resize({ graph, partitions: 6 });
     expect(partitionCount(grown)).toBe(6);
-    const era = grown.eras.at(-1)!;
+    const era = grown.eras.at(-1);
+    if (era === undefined) throw new Error("expected era");
     expect(era).toMatchObject({ version: 2, from: 2, count: 4 });
     // Partition 0 chose the era's first epoch: past every epoch it had closed, so past the watermark.
     expect(era.since).toBeGreaterThan((await status(testEnv, graph)).root.watermark);
@@ -90,7 +90,7 @@ describe("growing", () => {
     // The new home keeps the claimed record for the token window, and still refuses other facts.
     expect((await write(graph, [fact("app:task:1", "open")], token)).txId).toBe(first.txId);
     await expect(write(graph, [fact("app:task:1", "done")], token)).rejects.toMatchObject({ status: 409 });
-    expect((await status(testEnv, graph)).partitions[after]!.txs).toBe(0);
+    expect((await status(testEnv, graph)).partitions[after]?.txs).toBe(0);
     expect((await readLog(testEnv, graph)).filter((tx) => tx.txId === first.txId)).toHaveLength(1);
   });
 
@@ -122,7 +122,8 @@ describe("growing", () => {
     await new Promise((resolve) => setTimeout(resolve, 200)); // more epochs close
     await write(graph, [fact("app:task:2", "open")]);
     const asked = partitionLayout({ ...grown, eras: grown.eras.map((e) => (e.version === 2 ? { ...e, since: 0 } : e)) });
-    expect(await p0.install({ graph, partition: 0, layout: asked })).toEqual({ since: grown.eras.at(-1)!.since, at: grown.eras.at(-1)!.at });
+    const lastEra = grown.eras.at(-1);
+    expect(await p0.install({ graph, partition: 0, layout: asked })).toEqual({ since: lastEra?.since, at: lastEra?.at });
   });
 });
 
@@ -135,17 +136,20 @@ describe("growing while storage fails", () => {
     const zero = partitionStub(testEnv, graph, 0);
     let refusal: Refusal = { refused: 0 };
     await runInDurableObject(zero, (partition: PartitionDO) => {
-      refusal = refuseOnce(partition, (query, bindings) =>
-        query.startsWith("INSERT INTO layout") && (JSON.parse(String(bindings[0])) as { eras: unknown[] }).eras.length > 1);
+      refusal = refuseOnce(partition, (query, bindings) => {
+        if (!query.startsWith("INSERT INTO layout")) return false;
+        const parsed: { eras: unknown[] } = JSON.parse(String(bindings[0]));
+        return parsed.eras.length > 1;
+      });
     });
     await expect(runInDurableObject(rootStub(testEnv, graph), (root: GraphRootDO) => root.resize({ graph, partitions: 4 }))).rejects.toThrow("storage refused");
     const grown = await rootStub(testEnv, graph).resize({ graph, partitions: 4 });
     expect(refusal.refused).toBe(1);
     await evictDurableObject(zero);
     const known = await runInDurableObject(zero, (partition: PartitionDO) =>
-      (partition as unknown as { known: ReturnType<typeof partitionLayout> | null }).known);
+      readInternal<ReturnType<typeof partitionLayout> | null>(partition, "known"));
     expect(known?.version).toBe(grown.version);
-    expect(known?.eras.at(-1)?.since).toBe(grown.eras.at(-1)!.since);
+    expect(known?.eras.at(-1)?.since).toBe(grown.eras.at(-1)?.since);
   });
 });
 
@@ -236,19 +240,17 @@ describe("splitting an index shard while storage fails", () => {
     await waitForWatermark(graph, lastEpoch(first));
     let lost = 0;
     await runInDurableObject(shardStub(testEnv, graph, 1), (half: IndexShardDO) => {
-      const h = half as unknown as { report(): Promise<void> };
-      const report = h.report.bind(half);
-      h.report = () => (lost++ === 0 ? Promise.reject(new Error("the report was lost (test)")) : report());
+      const report = readInternal<() => Promise<void>>(half, "report").bind(half);
+      writeInternal(half, "report", () => (lost++ === 0 ? Promise.reject(new Error("the report was lost (test)")) : report()));
     });
     type Leaves = Readonly<{ shards: readonly unknown[] }>;
     const named: string[][] = [];
     await runInDurableObject(rootStub(testEnv, graph), (root: GraphRootDO) => {
-      const r = root as unknown as { putManifest(layout: Leaves, watermark: number): Promise<void>; manifestBuckets(layout: Leaves): Record<string, unknown> };
-      const putManifest = r.putManifest.bind(root);
-      r.putManifest = (layout, watermark) => {
-        if (layout.shards.length === 2) named.push(Object.keys(r.manifestBuckets(layout)));
+      const putManifest = readInternal<(layout: Leaves, watermark: number) => Promise<void>>(root, "putManifest").bind(root);
+      writeInternal(root, "putManifest", (layout: Leaves, watermark: number) => {
+        if (layout.shards.length === 2) named.push(Object.keys(callInternal<Record<string, unknown>>(root, "manifestBuckets", layout)));
         return putManifest(layout, watermark);
-      };
+      });
     });
     await rootStub(testEnv, graph).split({ graph, prefix: 0 });
     const second = await Promise.all(fields.map((field, i) => write(graph, [fact(`app:task:b${i}`, "b", field)])));
@@ -288,7 +290,7 @@ describe("splitting an index shard while storage fails", () => {
     // Inject a pending growth in SQLite (simulating crash before publishGrowth finished), then evict & restart root.
     await runInDurableObject(root, (_r: GraphRootDO, state) => {
       const row = state.storage.sql.exec<{ layout: string }>("SELECT layout FROM root WHERE id = 1").one();
-      const cur = JSON.parse(row.layout) as { version: number; eras: { version: number; from: number; count: number; since: number; at?: number }[]; shards: unknown[]; firstDepth: number };
+      const cur: { version: number; eras: { version: number; from: number; count: number; since: number; at?: number }[]; shards: unknown[]; firstDepth: number } = JSON.parse(row.layout);
       const pending = {
         ...cur,
         version: cur.version + 1,
@@ -315,8 +317,8 @@ describe("splitting an index shard while storage fails", () => {
       published = await root.layout({ graph });
     }
     expect(published.eras.length).toBe(2);
-    expect(published.eras[1]!.count).toBe(2);
-    expect(published.eras[1]!.at).toBeGreaterThanOrEqual(beforeNow - 5_000);
+    expect(published.eras[1]?.count).toBe(2);
+    expect(published.eras[1]?.at).toBeGreaterThanOrEqual(beforeNow - 5_000);
 
     // After growth is published, splitting shard 0 now succeeds cleanly and keeps all 4 partitions!
     const afterSplit = await root.split({ graph, prefix: 0 });
@@ -382,6 +384,6 @@ describe("a partition", () => {
     await p1.claim({ graph, partition: 1, tokenHash: "0".repeat(32), layout: grown });
     await evictDurableObject(p1);
     expect((await p1.stats()).layoutVersion).toBe(2);
-    await runInDurableObject(p1, (p: PartitionDO) => expect((p as unknown as { known: unknown }).known).toEqual(grown));
+    await runInDurableObject(p1, (p: PartitionDO) => expect(readInternal(p, "known")).toEqual(grown));
   });
 });

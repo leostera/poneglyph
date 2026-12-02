@@ -32,12 +32,12 @@ test("a console gives the instance its hostname, and binds the Access applicatio
   const worker = poneglyph({ name: "my-db", entrypoint: "./index.ts", console: { hostname: "db.example.com", access: { teamDomain: "acme.cloudflareaccess.com", aud } } });
   assert.deepEqual(worker.domains, ["db.example.com"]);
   assert.equal(worker.workersDev, false);
-  assert.deepEqual((worker.env as Record<string, unknown>)["CONSOLE"], {
+  assert.deepEqual(Reflect.get(worker.env, "CONSOLE"), {
     type: "json", value: { hostname: "db.example.com", teamDomain: "acme.cloudflareaccess.com", aud, clientId: "console", name: "my-db", bucket: "my-db-index" },
   });
   const named = poneglyph({ name: "my-db", entrypoint: "./index.ts", console: { hostname: "db.example.com", access: { teamDomain: "acme.cloudflareaccess.com", aud }, clientId: "ops" } });
   assert.equal(named.env.CONSOLE?.value.clientId, "ops");
-  const bad = (console: unknown) => () => poneglyph({ name: "db", entrypoint: "./index.ts", console: console as never });
+  const bad = (console: unknown) => () => poneglyph(Object.assign({ name: "db", entrypoint: "./index.ts", console }));
   assert.throws(bad({ hostname: "https://db.example.com", access: { teamDomain: "acme.cloudflareaccess.com", aud } }), /console\.hostname "https:\/\/db\.example\.com" must be a hostname/);
   assert.throws(bad({ hostname: "db.example.com", access: { teamDomain: "acme.example.com", aud } }), /console\.access\.teamDomain "acme\.example\.com" must be your Access team's domain/);
   assert.throws(bad({ hostname: "db.example.com", access: { teamDomain: "acme.cloudflareaccess.com", aud: "nope" } }), /console\.access\.aud must be the Access application's AUD tag/);
@@ -46,9 +46,9 @@ test("a console gives the instance its hostname, and binds the Access applicatio
 
 test("options name the bucket and the location, and no grants deny every call", () => {
   const worker = poneglyph({ name: "db", entrypoint: "./index.ts", bucket: "my-graphs", locationHint: "weur" });
-  assert.deepEqual((worker.env as Record<string, unknown>)["INDEX"], { type: "r2", name: "my-graphs" });
-  assert.deepEqual((worker.env as Record<string, unknown>)["LOCATION_HINT"], { type: "text", value: "weur" });
-  assert.deepEqual((worker.env as Record<string, unknown>)["GRAPH_GRANTS"], { type: "json", value: {} });
+  assert.deepEqual(Reflect.get(worker.env, "INDEX"), { type: "r2", name: "my-graphs" });
+  assert.deepEqual(Reflect.get(worker.env, "LOCATION_HINT"), { type: "text", value: "weur" });
+  assert.deepEqual(Reflect.get(worker.env, "GRAPH_GRANTS"), { type: "json", value: {} });
 });
 
 test("a bad name, bucket or grant fails the config, naming what is wrong", () => {
@@ -64,5 +64,5 @@ test("a dev instance runs the package's own instance Worker, in dev only", () =>
   assert.equal(dev.devOnly, true);
   assert.equal(dev.config.name, "my-db");
   assert.match(String(dev.config.entrypoint), /[\\/]server[\\/]index\.js$/);
-  assert.deepEqual((dev.config.env as Record<string, unknown>)["GRAPH_GRANTS"], { type: "json", value: { "my-app": { "*": ["read"] } } });
+  assert.deepEqual(Reflect.get(dev.config.env, "GRAPH_GRANTS"), { type: "json", value: { "my-app": { "*": ["read"] } } });
 });

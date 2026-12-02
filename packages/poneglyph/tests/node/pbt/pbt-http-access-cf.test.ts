@@ -11,7 +11,7 @@ import { authenticate, consoleConfig, isCrossSiteWrite, isRefusal } from "../../
 import { handleGraphRequest, readJsonBody } from "../../../src/storage/http.js";
 import type { StorageEnv } from "../../../src/storage/environment.js";
 
-const stubEnv = {} as unknown as StorageEnv;
+const stubEnv: StorageEnv = Object.assign({});
 
 describe("PBT Round 7: HTTP routes, body limits, Access/CSRF & Cloudflare config builder", () => {
   test("readJsonBody strictly enforces byte limits (UTF-8 bytes, not UTF-16 chars) and never throws on arbitrary payloads", async () => {
@@ -138,8 +138,9 @@ describe("PBT Round 7: HTTP routes, body limits, Access/CSRF & Cloudflare config
       clientId: "console",
       name: "my-db",
       bucket: "my-db-index",
-    })!;
+    });
     expect(validCfg).not.toBeNull();
+    if (validCfg === null) throw new Error("expected valid consoleConfig");
 
     const noFetch: typeof fetch = async () => new Response(JSON.stringify({ keys: [] }), { status: 200 });
 

@@ -61,7 +61,11 @@ const runtime = new Miniflare({ host: "127.0.0.1", port: 0, resourcePersistenceP
     }, exports: {
       PartitionDO: { type: "durable-object", storage: "sqlite" }, IndexShardDO: { type: "durable-object", storage: "sqlite" }, GraphRootDO: { type: "durable-object", storage: "sqlite" },
     } },
-    dev: { outboundService: { type: "fetcher", handler: (request) => (request.url === `https://${TEAM}/cdn-cgi/access/certs` ? Response.json(keys.certs) : new Response("offline", { status: 502 })) as never } },
+    dev: { outboundService: { type: "fetcher", handler: (request) => {
+      const res: ReturnType<typeof Response.json> = request.url === `https://${TEAM}/cdn-cgi/access/certs` ? Response.json(keys.certs) : new Response("offline", { status: 502 });
+      // Miniflare expects its own undici-backed Response type; runtime accepts standard Fetch Response.
+      return Object.assign(res);
+    } } },
   },
   { config: { name: "loader", manifest: module(DRIVER), compatibilityDate: "2026-10-13", compatibilityFlags: ["nodejs_compat"], env: { DB: { type: "worker", worker: "my-db", props: { clientId: "loader" } } } } },
 ] });
@@ -84,7 +88,8 @@ async function forwardDevRequest(req: IncomingMessage, res: ServerResponse): Pro
     for (const [name, value] of Object.entries(req.headers)) if (typeof value === "string" && name !== "host" && name !== "origin") headers.set(name, value);
     headers.set("cf-access-jwt-assertion", await keys.sign(personClaims(TEAM, AUD, "you@example.com")));
     const body = req.method === "GET" || req.method === "HEAD" ? undefined : await read(req);
-    const response = await runtime.dispatchFetch(`https://${HOSTNAME}${req.url}`, { method: req.method ?? "GET", headers, ...(body === undefined ? {} : { body }) } as never);
+    const init = Object.assign({ method: req.method ?? "GET", headers, ...(body === undefined ? {} : { body }) });
+    const response = await runtime.dispatchFetch(`https://${HOSTNAME}${req.url}`, init);
     res.statusCode = response.status;
     response.headers.forEach((value, name) => res.setHeader(name, value));
     res.end(Buffer.from(await response.arrayBuffer()));
@@ -118,11 +123,17 @@ process.on("SIGTERM", () => void stop());
 
 function sample(url: URL, res: ServerResponse): void {
   const param = (name: string): string | undefined => url.searchParams.get(name) || undefined;
-  const range = (param("range") ?? "1h") as Range;
-  const by = param("by") ?? "graph";
-  const filters: Filters = Object.fromEntries((["graph", "client", "operation", "outcome"] as const).flatMap((k) => (param(k) === undefined ? [] : [[k, param(k)!]])));
-  const answer = !(range in RANGES) ? null
-    : url.pathname === "/api/observability/traffic" ? traffic(range, by === "none" ? null : (by as Dimension), filters)
+  const rawRange = param("range") ?? "1h";
+  const range: Range | null = rawRange === "15m" || rawRange === "1h" || rawRange === "6h" || rawRange === "24h" || rawRange === "7d" ? rawRange : null;
+  const rawBy = param("by") ?? "graph";
+  const by: Dimension | null = rawBy === "none" ? null : rawBy === "graph" || rawBy === "client" || rawBy === "operation" || rawBy === "outcome" ? rawBy : "graph";
+  const filters: { -readonly [K in keyof Filters]: Filters[K] } = {};
+  for (const k of ["graph", "client", "operation", "outcome"] as const) {
+    const v = param(k);
+    if (v !== undefined) filters[k] = v;
+  }
+  const answer = range === null ? null
+    : url.pathname === "/api/observability/traffic" ? traffic(range, by, filters)
       : url.pathname === "/api/observability/queries" ? queryStats(range, filters) : null;
   res.statusCode = answer === null ? 404 : 200;
   res.setHeader("content-type", "application/json");

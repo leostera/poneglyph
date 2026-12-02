@@ -20,9 +20,10 @@ import type { PartitionDO } from "../../src/storage/partition.js";
 import type { GraphRootDO } from "../../src/storage/root.js";
 import { avePrefix, blocksFor, encodeSegment, entriesUnder, type SegmentRef } from "../../src/storage/segment.js";
 import type { IndexShardDO } from "../../src/storage/shard.js";
+import { callInternal, getTestEnv, readInternal, sqlOf, writeInternal } from "./support/graphs.js";
 import { refuseOnce, type Refusal } from "./support/refuse.js";
 
-const testEnv = env as unknown as StorageEnv;
+const testEnv = getTestEnv();
 let nextGraph = 0;
 
 async function freshGraph(partitions = 1, shards = 1): Promise<string> {
@@ -53,13 +54,15 @@ describe("storage invariants", () => {
     await waitForWatermark(graph, epochOf(first.key.ts));
     const root = rootStub(testEnv, graph);
     const before = await status(testEnv, graph);
-    const priorWm = before.root.shardWatermarks["0"]!;
-    const layout = before.root.layout!;
+    const priorWm = before.root.shardWatermarks["0"];
+    const layout = before.root.layout;
+    const shard0 = layout?.shards[0];
+    if (priorWm === undefined || shard0 === undefined) throw new Error("expected shard 0 state");
     let refusal: Refusal = { refused: 0 };
     await runInDurableObject(root, async (r: GraphRootDO) => {
       refusal = refuseOnce(r, (q) => q.startsWith("INSERT INTO shard_reports"));
       await expect(r.report({
-        graph, leaf: layout.shards[0]!, watermark: priorWm + 100, facts: 99, buckets: {},
+        graph, leaf: shard0, watermark: priorWm + 100, facts: 99, buckets: {},
       })).rejects.toThrow("storage refused");
     });
     expect(refusal.refused).toBe(1);
@@ -77,8 +80,9 @@ describe("storage invariants", () => {
 
     let refusal: Refusal = { refused: 0 };
     await runInDurableObject(root, async (r: GraphRootDO) => {
-      const layout = (await r.status()).layout!;
-      await r.report({ graph, leaf: layout.shards[0]!, watermark: targetWm, facts: 2, buckets: {} });
+      const shard0 = (await r.status()).layout?.shards[0];
+      if (shard0 === undefined) throw new Error("expected shard 0");
+      await r.report({ graph, leaf: shard0, watermark: targetWm, facts: 2, buckets: {} });
       refusal = refuseOnce(r, (q) => q.startsWith("UPDATE root SET published"));
       // Alarm writes targetWm to R2, then fails UPDATE root SET published!
       await r.alarm();
@@ -89,7 +93,8 @@ describe("storage invariants", () => {
     expect(refusal.refused).toBe(1);
     const obj = await testEnv.INDEX.get(manifestKey(graph));
     expect(obj).not.toBeNull();
-    const manifest = (await obj!.json()) as Manifest;
+    if (obj === null) throw new Error("expected manifest object");
+    const manifest: Manifest = JSON.parse(await obj.text());
     expect(manifest.watermark).toBeGreaterThanOrEqual(targetWm);
   });
 
@@ -110,30 +115,33 @@ describe("storage invariants", () => {
     const shard = shardStub(testEnv, graph, 0);
     await runInDurableObject(shard, async (s: IndexShardDO) => {
       await s.start({ graph, leaf: { depth: 0, prefix: 0 }, layout });
-      const sh = s as unknown as {
-        meta: { watermark: number; seq: number; facts: number };
-        buckets: Map<number, SegmentRef[]>;
-        positions: Map<string, number>;
-        graphWatermark: number;
-        sql: SqlStorage;
-        compactOnce(): Promise<void>;
-        deleteRetired(): Promise<void>;
-        report(): Promise<void>;
+      const meta = readInternal<{ watermark: number; seq: number; facts: number }>(s, "meta");
+      const buckets = readInternal<Map<number, SegmentRef[]>>(s, "buckets");
+      const positions = readInternal<Map<string, number>>(s, "positions");
+      const sql = sqlOf(s);
+      const sh = {
+        meta,
+        buckets,
+        positions,
+        sql,
+        compactOnce: () => callInternal<Promise<void>>(s, "compactOnce"),
+        deleteRetired: () => callInternal<Promise<void>>(s, "deleteRetired"),
+        report: () => callInternal<Promise<void>>(s, "report"),
       };
-      sh.meta.watermark = 5;
-      sh.meta.seq = 2;
-      sh.meta.facts = 2;
-      sh.graphWatermark = 5;
-      sh.sql.exec("UPDATE shard SET watermark = 5, seq = 2, facts = 2 WHERE id = 1");
-      sh.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, 1, 1, ?)", r1.name, bucket, JSON.stringify(r1));
-      sh.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, 2, 2, ?)", r2.name, bucket, JSON.stringify(r2));
-      sh.buckets.set(bucket, [r1, r2]);
-      sh.positions.set(r1.name, 1);
-      sh.positions.set(r2.name, 2);
+      meta.watermark = 5;
+      meta.seq = 2;
+      meta.facts = 2;
+      writeInternal(s, "graphWatermark", 5);
+      sql.exec("UPDATE shard SET watermark = 5, seq = 2, facts = 2 WHERE id = 1");
+      sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, 1, 1, ?)", r1.name, bucket, JSON.stringify(r1));
+      sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, 2, 2, ?)", r2.name, bucket, JSON.stringify(r2));
+      buckets.set(bucket, [r1, r2]);
+      positions.set(r1.name, 1);
+      positions.set(r2.name, 2);
 
       // Stub report so it fails during compaction (manifest still names r1, r2!).
-      const origReport = sh.report.bind(s);
-      sh.report = () => Promise.reject(new Error("root unreachable (test)"));
+      const origReport = readInternal<() => Promise<void>>(s, "report").bind(s);
+      writeInternal(s, "report", () => Promise.reject(new Error("root unreachable (test)")));
       await expect(sh.compactOnce()).rejects.toThrow("root unreachable");
 
       // Simulate > 60 s elapsed while the manifest has STILL not moved past compaction!
@@ -144,7 +152,7 @@ describe("storage invariants", () => {
       expect(await testEnv.INDEX.head(r2.name), "retired segment 2 deleted before manifest dropped it").not.toBeNull();
 
       // Now let report succeed, root publish manifest, and shard report again to learn manifest confirmed.
-      sh.report = origReport;
+      writeInternal(s, "report", origReport);
       await sh.report();
       await runInDurableObject(rootStub(testEnv, graph), (root: GraphRootDO) => root.alarm());
       await sh.report();
@@ -170,7 +178,7 @@ describe("storage invariants", () => {
       // Shard 1 adopts, then compacts bucket 1 to empty and restarts, so its report omits bucket "1"!
       // Shard 0's post-split report has NOT arrived yet (still holds stale bucket "1" in root.shards).
       await r.report({ graph, leaf: { depth: 1, prefix: 1 }, watermark: 12, facts: 0, buckets: {} });
-      const mb = (r as unknown as { manifestBuckets(l: Layout): Record<string, readonly SegmentRef[]> }).manifestBuckets(splitLayout);
+      const mb = callInternal<Record<string, readonly SegmentRef[]>>(r, "manifestBuckets", splitLayout);
       expect(mb["1"], "manifestBuckets resurrected stale segment from pre-split shard 0").toBeUndefined();
     });
   });
@@ -192,12 +200,13 @@ describe("storage invariants", () => {
       // Refuse the 3rd INSERT INTO log: insert 1 is a tiny warmup batch (holds flushing=true so f1
       // and f2 queue into ONE 2-row group commit batch); insert 2 is row 1 (f1); insert 3 is row 2 (f2).
       let inserts = 0;
-      const sql = (p as unknown as { sql: SqlStorage }).sql;
+      const sql = sqlOf(p);
       const origExec = sql.exec.bind(sql);
-      sql.exec = ((q: string, ...args: unknown[]) => {
+      const wrappedExec: SqlStorage["exec"] = (q, ...args) => {
         if (q.startsWith("INSERT INTO log") && ++inserts === 3) throw new Error("storage refused row 2 (test)");
         return origExec(q, ...args);
-      }) as SqlStorage["exec"];
+      };
+      writeInternal(sql, "exec", wrappedExec);
 
       const warmup = makeDraft("app:warm:0");
       const [w, r1, r2] = await Promise.allSettled([
@@ -229,13 +238,13 @@ describe("storage invariants", () => {
       mk("app:e:4", "a\u0001b", 3),
     ];
     const { bytes, ref } = encodeSegment(facts, 1);
-    const header = JSON.parse(new TextDecoder().decode(bytes.subarray(10, 10 + ref.headerBytes))) as { ave: { lo: string; hi: string; offset: number; length: number; entries: number }[] };
+    const header: { ave: { lo: string; hi: string; offset: number; length: number; entries: number }[] } = JSON.parse(new TextDecoder().decode(bytes.subarray(10, 10 + ref.headerBytes)));
     const bodyStart = 10 + ref.headerBytes;
     const lookup = (v: string) => {
       const prefix = avePrefix(field, stringValue(v));
       const matched: unknown[] = [];
       for (const b of blocksFor(header.ave, prefix)) {
-        const entries = JSON.parse(new TextDecoder().decode(bytes.subarray(bodyStart + b.offset, bodyStart + b.offset + b.length))) as unknown[];
+        const entries: unknown[] = JSON.parse(new TextDecoder().decode(bytes.subarray(bodyStart + b.offset, bodyStart + b.offset + b.length)));
         matched.push(...entriesUnder("ave", entries, prefix));
       }
       return matched;
@@ -253,10 +262,10 @@ describe("storage invariants", () => {
     await runInDurableObject(stub, async (p: PartitionDO, state) => {
       const origSetAlarm = state.storage.setAlarm.bind(state.storage);
       let refused = 0;
-      state.storage.setAlarm = (() => {
+      writeInternal(state.storage, "setAlarm", () => {
         refused++;
         return Promise.reject(new Error("setAlarm refused (test)"));
-      }) as typeof state.storage.setAlarm;
+      });
       try {
         await expect(p.alarm(), "PartitionDO.alarm resolved despite refused setAlarm").rejects.toThrow("setAlarm refused");
         expect(refused).toBe(1);
@@ -274,10 +283,11 @@ describe("storage invariants", () => {
     // Evict PartitionDO: in-memory `indexed` resets to 0 while root has already published & notified.
     await evictDurableObject(stub);
     await runInDurableObject(stub, async (p: PartitionDO) => {
-      const part = p as unknown as { rows: { createdAt: number }[]; sql: SqlStorage };
+      const rows = readInternal<{ createdAt: number }[]>(p, "rows");
+      const sql = sqlOf(p);
       // Age the row past the token window so trim is eligible once `indexed` is known.
-      part.rows[0]!.createdAt -= 10 * 60_000;
-      part.sql.exec("UPDATE log SET created_at = created_at - 600000");
+      if (rows[0] !== undefined) rows[0].createdAt -= 10 * 60_000;
+      sql.exec("UPDATE log SET created_at = created_at - 600000");
       await p.alarm();
       expect((await p.stats()).rows, "evicted partition never learned root's watermark and left expired row untrimmed").toBe(0);
     });

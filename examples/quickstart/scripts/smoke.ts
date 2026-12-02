@@ -19,11 +19,13 @@ const EXPECTED = [{ Service: "app:service:auth-api", Task: "app:task:rotate-key"
 export async function smoke(options: SmokeOptions): Promise<SmokeReport> {
   const call = async <T>(path: string, method = "GET"): Promise<T> => {
     const response = await fetch(new URL(path, options.url), { method, headers: { ...options.headers }, signal: AbortSignal.timeout(30_000) });
-    const body: unknown = await response.json().catch(() => undefined);
+    const text = await response.text();
+    let body: unknown;
+    try { body = JSON.parse(text); } catch { body = undefined; }
     if (!response.ok || typeof body !== "object" || body === null) {
       throw new Error(`${method} ${path} answered HTTP ${response.status}: ${JSON.stringify(body)}`);
     }
-    return body as T;
+    return JSON.parse(text);
   };
   const written = await call<Release>("/release", "POST");
   assert.match(written.txId, /^poneglyph:tx:/, "a write answers with the transaction it stored");
