@@ -30,7 +30,7 @@ import {
 import { SCHEMA } from "../domain/vocabulary.js";
 import { partitionStub, segmentStore, type StorageEnv } from "./environment.js";
 import { canonicalValue, type IndexedFact, type StoredTx } from "./facts.js";
-import { epochEndMs, epochOf, type Key } from "./keys.js";
+import { epochEndMs, epochOf, firstTsOf, wallEpoch, type Key } from "./keys.js";
 import { readLogChunksAfter } from "./log.js";
 import { readManifest, type Manifest } from "./manifest.js";
 import { emptyReadMetrics, readHeader, type SegmentRef } from "./segment.js";
@@ -490,20 +490,22 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
     const watermark = manifest?.watermark ?? meta.knownWatermark;
     const partitions = manifest?.partitions ?? meta.knownPartitions;
     const now = Date.now();
-    const sinceEpoch = sinceMs === 0 ? 0 : epochOf(sinceMs);
-
+    // `sinceMs` is Unix epoch milliseconds (from Console / API). Convert to the 50ms epoch slot
+    // (`wallEpoch`) and HLC `ts` (`firstTsOf`) so cursors compare in the exact same units as `tx.key.ts`.
+    const sinceEpoch = sinceMs === 0 ? 0 : wallEpoch(sinceMs);
     const prevEpoch = sinceMs === 0 ? 0 : Math.max(0, sinceEpoch - 1);
+    const sinceCursorTs = sinceEpoch === 0 ? 0 : firstTsOf(sinceEpoch) - 1;
     const newCursors: PartitionCursor[] = [];
     if (sinceMs > 0 && partitions > 0) {
       // Query strictly before `sinceEpoch` so rows inside the same 50ms epoch as `sinceMs`
-      // (which may contain transactions with `ts >= sinceMs`) are never skipped (specs/projection-time-backfill.spock).
+      // (which may contain transactions with `ts >= firstTsOf(sinceEpoch)`) are never skipped (specs/projection-time-backfill.spock).
       const heads = await Promise.all(
         Array.from({ length: partitions }, (_, p) =>
           partitionStub(this.env, input.graph, p).logHead({ watermark: prevEpoch }).then((head) => ({
             partition: p,
             // Only skip archived chunks when logHead found a row strictly past the archived frontier.
             lastSeq: head.seq > head.archived ? head.seq : 0,
-            lastTs: sinceMs - 1,
+            lastTs: sinceCursorTs,
             lastOffset: Number.MAX_SAFE_INTEGER,
             lastChunkKey: "",
           })),

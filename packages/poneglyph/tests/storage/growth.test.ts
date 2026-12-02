@@ -278,6 +278,51 @@ describe("splitting an index shard while storage fails", () => {
     expect(refusal.refused).toBe(1);
     expect((await status(testEnv, graph)).root.layout).toEqual(before);
   });
+
+  it("blocks shard splits while partition growth is pending and recovers pending growth across root restarts (specs/layout-evolution.spock)", async () => {
+    const graph = await freshGraph("g", 2, 1);
+    const first = await write(graph, [fact("app:task:a", "a")]);
+    await waitForWatermark(graph, epochOf(first.key.ts));
+    const root = rootStub(testEnv, graph);
+
+    // Inject a pending growth in SQLite (simulating crash before publishGrowth finished), then evict & restart root.
+    await runInDurableObject(root, (_r: GraphRootDO, state) => {
+      const row = state.storage.sql.exec<{ layout: string }>("SELECT layout FROM root WHERE id = 1").one();
+      const cur = JSON.parse(row.layout) as { version: number; eras: { version: number; from: number; count: number; since: number; at?: number }[]; shards: unknown[]; firstDepth: number };
+      const pending = {
+        ...cur,
+        version: cur.version + 1,
+        // Deliberately stamp a stale `at` far in the past to also verify publishGrowth re-stamps `at` (specs/token-claim-growth.spock).
+        eras: [...cur.eras, { version: cur.version + 1, from: 2, count: 2, since: 0, at: 1 }],
+      };
+      state.storage.sql.exec("UPDATE root SET pending = ? WHERE id = 1", JSON.stringify(pending));
+    });
+    await evictDurableObject(root);
+
+    // While pending is loaded from SQLite, a shard's split request (via report -> considerSplit) must wait without clobbering shards.
+    const beforePublish = await runInDurableObject(root, async (r: GraphRootDO) => {
+      const rep = await r.report({ graph, leaf: { depth: 0, prefix: 0 }, watermark: epochOf(first.key.ts), facts: 1, seq: 1, buckets: {}, split: true });
+      return rep.layout;
+    });
+    expect(beforePublish.shards.length).toBe(1);
+
+    // Next layout() triggers background recovery of pending from SQLite and publishes the 4-partition growth with a fresh era.at!
+    const beforeNow = Date.now();
+    await root.layout({ graph });
+    let published = await root.layout({ graph });
+    for (let i = 0; i < 40 && published.eras.length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      published = await root.layout({ graph });
+    }
+    expect(published.eras.length).toBe(2);
+    expect(published.eras[1]!.count).toBe(2);
+    expect(published.eras[1]!.at).toBeGreaterThanOrEqual(beforeNow - 5_000);
+
+    // After growth is published, splitting shard 0 now succeeds cleanly and keeps all 4 partitions!
+    const afterSplit = await root.split({ graph, prefix: 0 });
+    expect(afterSplit.shards.length).toBe(2);
+    expect(afterSplit.eras.length).toBe(2);
+  });
 });
 
 describe("a graph laid out by 0.1", () => {

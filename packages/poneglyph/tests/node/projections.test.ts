@@ -305,6 +305,26 @@ test("cross-Worker RPC projection sink delivers batches, retries failures, dead-
       const got = await sinkCall<ProjectionDelivery[]>("/deliveries");
       return got.some((d) => d.projection === "crew-nodlq" && d.entities.includes("marine:garp"));
     }, "crew-nodlq recovery delivery after start()");
+
+    // 5. discardDeadLetters permanently removes a dead-lettered batch without re-delivering it.
+    await sinkCall("/fail", { always: true });
+    await driver("/write", {
+      graphId: "onepiece",
+      facts: [{ source: "app:test", entity: "onepiece:nami", field: SCHEMA.type, value: { type: "reference", value: "onepiece:class:crew" } }],
+    });
+    await waitUntil(async () => {
+      const dlq2 = await driver<ProjectionDeadLetter[]>("/proj", { graph: "onepiece", projection: "crew-dlq", op: "deadLetters" });
+      return dlq2.some((d) => d.entities.includes("onepiece:nami"));
+    }, "dead-lettering nami batch");
+
+    const dlq2 = await driver<ProjectionDeadLetter[]>("/proj", { graph: "onepiece", projection: "crew-dlq", op: "deadLetters" });
+    const namiDlq = dlq2.find((d) => d.entities.includes("onepiece:nami"))!;
+    const discarded = await driver<{ discarded: number }>("/proj", {
+      graph: "onepiece", projection: "crew-dlq", op: "discardDeadLetters", arg: { deliveryIds: [namiDlq.deliveryId] },
+    });
+    expect(discarded.discarded).toBe(1);
+    const dlqFinal = await driver<ProjectionDeadLetter[]>("/proj", { graph: "onepiece", projection: "crew-dlq", op: "deadLetters" });
+    expect(dlqFinal.length).toBe(0);
   } finally {
     await runtime?.dispose();
     await rm(directory, { recursive: true, force: true });

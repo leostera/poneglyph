@@ -7,10 +7,12 @@ import { SCHEMA } from "../../src/domain/vocabulary.js";
 import { handleConsoleApi } from "../../src/server/console.js";
 import type { AdminEnv } from "../../src/server/admin.js";
 import { partitionStub, projectionStub, shardStub, type StorageEnv } from "../../src/storage/environment.js";
-import { epochOf } from "../../src/storage/keys.js";
+import { epochEndMs, epochOf } from "../../src/storage/keys.js";
 import { createGraph, forgetLayouts, status, transact } from "../../src/storage/operations.js";
 import type { PartitionDO } from "../../src/storage/partition.js";
+import type { ProjectionDO } from "../../src/storage/projection.js";
 import type { IndexShardDO } from "../../src/storage/shard.js";
+import { refuseOnce, type Refusal } from "./support/refuse.js";
 
 type TestEnv = StorageEnv & Readonly<{ PROJECTION_R2_0: R2Bucket }>;
 const testEnv = env as unknown as TestEnv;
@@ -376,7 +378,7 @@ describe("projections (storage & built-in R2 exporter)", () => {
     expect(sinceBackfill.status).toBe(200);
   });
 
-  it("supports time-bounded backfill({ since }) that skips earlier writes and replays later ones", async () => {
+  it("supports time-bounded backfill({ since }) in Unix epoch ms that skips earlier epochs and replays later ones", async () => {
     forgetLayouts();
     const graph = "proj-r2";
     await createGraph(testEnv, graph, { partitions: 1, shards: 1 });
@@ -384,18 +386,19 @@ describe("projections (storage & built-in R2 exporter)", () => {
     await waitForWatermark(graph, epochOf(w1.key.ts));
     await waitForProjection(graph, "r2-all", (s) => s.cursorWatermark >= epochOf(w1.key.ts) && s.counters.pendingBatches === 0);
 
-    const cutoff = w1.key.ts + 1;
-    await new Promise((r) => setTimeout(r, 10));
+    // Wait past w1's 50ms epoch boundary so cutoff falls in a strictly newer wall-clock epoch.
+    await new Promise((r) => setTimeout(r, 70));
+    const cutoffMs = Date.now();
     const w2 = await transact(testEnv, graph, { facts: [textFact("onepiece:character:new", "onepiece:name", "New")] });
     await waitForWatermark(graph, epochOf(w2.key.ts));
     await waitForProjection(graph, "r2-all", (s) => s.cursorWatermark >= epochOf(w2.key.ts) && s.counters.pendingBatches === 0);
 
-    // Clear both exported objects, then backfill since `cutoff` -> only the newer entity is re-exported!
+    // Clear both exported objects, then backfill since `cutoffMs` -> only the newer entity is re-exported!
     await testEnv.PROJECTION_R2_0.delete(projectionEntityKey("entities/", graph, "onepiece:character:old"));
     await testEnv.PROJECTION_R2_0.delete(projectionEntityKey("entities/", graph, "onepiece:character:new"));
 
     const stub = projectionStub(testEnv, graph, "r2-all");
-    await stub.backfill({ graph, projection: "r2-all", since: cutoff });
+    await stub.backfill({ graph, projection: "r2-all", since: cutoffMs });
     await waitForProjection(graph, "r2-all", (s) => s.cursorWatermark >= epochOf(w2.key.ts) && s.counters.pendingBatches === 0);
 
     expect(await readR2Doc("entities/", graph, "onepiece:character:old")).toBeNull();
@@ -403,14 +406,14 @@ describe("projections (storage & built-in R2 exporter)", () => {
 
     const detail = await stub.detail({ graph, projection: "r2-all" });
     expect(detail.events.some((e) => e.kind === "batch_delivered")).toBe(true);
-    expect(detail.events.some((e) => e.kind === "backfill_started" && e.detail?.startsWith("since "))).toBe(true);
+    expect(detail.events.some((e) => e.kind === "backfill_started" && e.detail === `since ${new Date(cutoffMs).toISOString()}`)).toBe(true);
   });
 
   it("re-delivers a write that shares a 50ms epoch with `since` (specs/projection-time-backfill.spock)", async () => {
     forgetLayouts();
     const graph = "proj-r2";
     await createGraph(testEnv, graph, { partitions: 1, shards: 1 });
-    // Single write whose ts lies inside epoch E; backfill since `w1.key.ts` (same epoch E) must NOT skip it!
+    // Single write whose ts lies inside epoch E; backfill since a wall-clock ms inside the same 50ms epoch E must NOT skip it!
     const w1 = await transact(testEnv, graph, { facts: [textFact("onepiece:character:same-epoch", "onepiece:name", "SameEpoch")] });
     await waitForWatermark(graph, epochOf(w1.key.ts));
     await waitForProjection(graph, "r2-all", (s) => s.cursorWatermark >= epochOf(w1.key.ts) && s.counters.pendingBatches === 0);
@@ -418,8 +421,9 @@ describe("projections (storage & built-in R2 exporter)", () => {
     await testEnv.PROJECTION_R2_0.delete(projectionEntityKey("entities/", graph, "onepiece:character:same-epoch"));
     expect(await readR2Doc("entities/", graph, "onepiece:character:same-epoch")).toBeNull();
 
+    const sameEpochMs = epochEndMs(epochOf(w1.key.ts)) - 1;
     const stub = projectionStub(testEnv, graph, "r2-all");
-    await stub.backfill({ graph, projection: "r2-all", since: w1.key.ts });
+    await stub.backfill({ graph, projection: "r2-all", since: sameEpochMs });
     await waitForProjection(graph, "r2-all", (s) => s.cursorWatermark >= epochOf(w1.key.ts) && s.counters.pendingBatches === 0);
 
     expect((await readR2Doc("entities/", graph, "onepiece:character:same-epoch"))?.facts.length).toBe(1);
@@ -452,5 +456,73 @@ describe("projections (storage & built-in R2 exporter)", () => {
       const st = await p.status({ graph, projection: "r2-all" });
       expect(st.status).toBe("stopped");
     });
+  });
+
+  it("rolls back cursor commit on SQLite refusal without losing entities, and re-arms on concurrent wake() (specs/projection-delivery.spock, specs/projection-alarm.spock)", async () => {
+    forgetLayouts();
+    const graph = "proj-r2";
+    await createGraph(testEnv, graph, { partitions: 1, shards: 1 });
+    const stub = projectionStub(testEnv, graph, "r2-all");
+    await stub.start({ graph, projection: "r2-all" });
+
+    // 1. Refuse the SQLite pending_batches INSERT once -> cursor + batch must roll back atomically and retry cleanly!
+    let refusal: Refusal = { refused: 0 };
+    await runInDurableObject(stub, (proj: ProjectionDO) => {
+      refusal = refuseOnce(proj, (q) => q.startsWith("INSERT INTO pending_batches"));
+    });
+
+    const w1 = await transact(testEnv, graph, { facts: [textFact("onepiece:character:atomic", "onepiece:name", "Atomic")] });
+    await waitForWatermark(graph, epochOf(w1.key.ts));
+    await waitForProjection(graph, "r2-all", (s) => s.cursorWatermark >= epochOf(w1.key.ts) && s.counters.pendingBatches === 0);
+    expect(refusal.refused).toBe(1);
+    expect((await readR2Doc("entities/", graph, "onepiece:character:atomic"))?.facts.length).toBe(1);
+
+    // 2. Concurrent wake() during a running alarm() must mark runningAlarm.woken so the follow-up alarm fires.
+    const w2 = await transact(testEnv, graph, { facts: [textFact("onepiece:character:woken", "onepiece:name", "Woken")] });
+    await waitForWatermark(graph, epochOf(w2.key.ts));
+    await runInDurableObject(stub, async (proj: ProjectionDO, state) => {
+      const alarmRun = proj.alarm();
+      await proj.wake({ graph, projection: "r2-all", watermark: epochOf(w2.key.ts) + 1, partitions: 1 });
+      await alarmRun;
+      const nextAlarm = await state.storage.getAlarm();
+      expect(nextAlarm).not.toBeNull();
+    });
+    await waitForProjection(graph, "r2-all", (s) => s.cursorWatermark >= epochOf(w2.key.ts) && s.counters.pendingBatches === 0);
+    expect((await readR2Doc("entities/", graph, "onepiece:character:woken"))?.facts.length).toBe(1);
+  });
+
+  it("backfills time-bounded `since` across archived R2 log chunks and cancels any running active-index backfill (specs/projection-time-backfill.spock)", async () => {
+    forgetLayouts();
+    const graph = "proj-archive";
+    await createGraph(testEnv, graph, { partitions: 1, shards: 1 });
+
+    const w1 = await transact(testEnv, graph, { facts: [textFact("app:a:before", "app:v", "1")] });
+    await new Promise((r) => setTimeout(r, 70));
+    const cutoffMs = Date.now();
+    const w2 = await transact(testEnv, graph, { facts: [textFact("app:a:after", "app:v", "2")] });
+    await waitForWatermark(graph, epochOf(w2.key.ts));
+
+    const stub = projectionStub(testEnv, graph, "r2-archive");
+    await waitForProjection(graph, "r2-archive", (s) => s.cursorWatermark >= epochOf(w2.key.ts) && s.counters.pendingBatches === 0);
+
+    // Archive both rows into R2 chunks and trim them out of PartitionDO SQLite!
+    const p0 = partitionStub(testEnv, graph, 0);
+    await p0.watermark({ watermark: epochOf(w2.key.ts) });
+    await runInDurableObject(p0, async (p: PartitionDO) => {
+      await (p as unknown as { archiveAndTrim(now: number): Promise<void> }).archiveAndTrim(Date.now() + 60_000);
+    });
+
+    // Clear both exported objects, then backfill since `cutoffMs` across archived R2 chunks!
+    await testEnv.PROJECTION_R2_0.delete(projectionEntityKey("arch/", graph, "app:a:before"));
+    await testEnv.PROJECTION_R2_0.delete(projectionEntityKey("arch/", graph, "app:a:after"));
+
+    await stub.backfill({ graph, projection: "r2-archive", since: cutoffMs });
+    await waitForProjection(graph, "r2-archive", (s) => s.cursorWatermark >= epochOf(w2.key.ts) && s.counters.pendingBatches === 0);
+
+    const st = await stub.status({ graph, projection: "r2-archive" });
+    const docAfter = await readR2Doc("arch/", graph, "app:a:after");
+    expect(st.backfill.status).toBe("idle");
+    expect(await readR2Doc("arch/", graph, "app:a:before")).toBeNull();
+    expect(docAfter?.facts.length).toBe(1);
   });
 });
