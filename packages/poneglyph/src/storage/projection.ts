@@ -21,9 +21,11 @@ import type { FactValue } from "../domain/fact-value.js";
 import type { Uri } from "../domain/identifiers.js";
 import {
   projectionEntityKey, projectionMatchesGraph, readProjectionsConfig,
-  type ProjectionBackfillStatus, type ProjectionDeadLetter, type ProjectionDelivery, type ProjectionDeliveryReason,
-  type ProjectionEntityDocument, type ProjectionSink, type ProjectionState, type ProjectionStatus,
-  type ResolvedProjectionConfig, type ResolvedProjectionR2Sink, type ResolvedProjectionSelector,
+  type ProjectionBackfillSince, type ProjectionBackfillStatus, type ProjectionDeadLetter, type ProjectionDelivery,
+  type ProjectionDeliveryReason, type ProjectionDetail, type ProjectionEntityDocument, type ProjectionEvent,
+  type ProjectionEventKind, type ProjectionPartitionCursor, type ProjectionPendingBatch, type ProjectionSink,
+  type ProjectionState, type ProjectionStatus, type ResolvedProjectionConfig, type ResolvedProjectionR2Sink,
+  type ResolvedProjectionSelector,
 } from "../domain/projection.js";
 import { SCHEMA } from "../domain/vocabulary.js";
 import { partitionStub, segmentStore, type StorageEnv } from "./environment.js";
@@ -39,6 +41,8 @@ const CHUNKS_PER_PARTITION_TICK = 4;
 const DELIVERIES_PER_TICK = 4;
 const BACKFILL_PAGE_LIMIT = 10_000;
 const IDLE_ALARM_GAP_MS = 250;
+const MAX_STORED_EVENTS = 200;
+const SAMPLE_ENTITY_COUNT = 5;
 
 type ProjectionMeta = {
   graph: string;
@@ -90,8 +94,36 @@ type DeadLetterRow = {
   failed_at: number;
 };
 
+type EventRow = {
+  id: number;
+  at: number;
+  kind: ProjectionEventKind;
+  reason: ProjectionDeliveryReason | null;
+  delivery_id: string | null;
+  watermark: number | null;
+  entity_count: number | null;
+  sample_entities: string;
+  duration_ms: number | null;
+  attempt: number | null;
+  detail: string | null;
+};
+
+type NewEvent = Readonly<{
+  at?: number;
+  kind: ProjectionEventKind;
+  reason?: ProjectionDeliveryReason | null;
+  deliveryId?: string | null;
+  watermark?: number | null;
+  entityCount?: number | null;
+  sampleEntities?: readonly string[];
+  durationMs?: number | null;
+  attempt?: number | null;
+  detail?: string | null;
+}>;
+
 export type WakeInput = Readonly<{ graph: string; projection: string; watermark: number; partitions: number }>;
 export type IdentityInput = Readonly<{ graph: string; projection: string }>;
+export type BackfillInput = IdentityInput & Readonly<{ since?: ProjectionBackfillSince }>;
 export type ReplayDeadLettersInput = IdentityInput & Readonly<{ deliveryIds?: readonly string[] }>;
 
 export class ProjectionDO extends DurableObject<StorageEnv> {
@@ -159,6 +191,19 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
       last_error TEXT NOT NULL,
       created_at INTEGER NOT NULL,
       failed_at INTEGER NOT NULL
+    )`);
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS projection_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      reason TEXT,
+      delivery_id TEXT,
+      watermark INTEGER,
+      entity_count INTEGER,
+      sample_entities TEXT NOT NULL,
+      duration_ms INTEGER,
+      attempt INTEGER,
+      detail TEXT
     )`);
 
     const row = this.sql.exec<{
@@ -246,6 +291,28 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
     return meta;
   }
 
+  private recordEvent(event: NewEvent): void {
+    const sample = event.sampleEntities === undefined ? [] : event.sampleEntities.slice(0, SAMPLE_ENTITY_COUNT);
+    this.sql.exec(
+      `INSERT INTO projection_events (at, kind, reason, delivery_id, watermark, entity_count, sample_entities, duration_ms, attempt, detail)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      event.at ?? Date.now(),
+      event.kind,
+      event.reason ?? null,
+      event.deliveryId ?? null,
+      event.watermark ?? null,
+      event.entityCount ?? null,
+      JSON.stringify(sample),
+      event.durationMs ?? null,
+      event.attempt ?? null,
+      event.detail ?? null,
+    );
+    this.sql.exec(
+      "DELETE FROM projection_events WHERE id <= (SELECT id FROM projection_events ORDER BY id DESC LIMIT 1 OFFSET ?)",
+      MAX_STORED_EVENTS - 1,
+    );
+  }
+
   private ensureMeta(graph: string, name: string): ProjectionMeta {
     if (this.meta !== null) {
       if (this.meta.graph !== graph || this.meta.name !== name) {
@@ -310,6 +377,9 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
       if (meta.status === "error") {
         this.sql.exec("UPDATE pending_batches SET attempts = 0, next_attempt_at = ?", now);
       }
+      if (meta.status !== "running") {
+        this.recordEvent({ at: now, kind: "started", watermark: next.cursorWatermark });
+      }
     });
     this.meta = next;
     await this.ensureAlarmSoon(now);
@@ -320,19 +390,36 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
   async stop(input: IdentityInput): Promise<ProjectionState> {
     const meta = this.ensureMeta(input.graph, input.projection);
     if (meta.status !== "stopped") {
-      this.storeMeta({ ...meta, status: "stopped" });
+      const now = Date.now();
+      const next: ProjectionMeta = { ...meta, status: "stopped" };
+      this.ctx.storage.transactionSync(() => {
+        this.writeMeta(next);
+        this.recordEvent({ at: now, kind: "stopped", watermark: next.cursorWatermark });
+      });
+      this.meta = next;
     }
     await this.ctx.storage.deleteAlarm();
     return this.status(input);
   }
 
   /**
-   * Starts an online backfill at the latest published manifest watermark.
-   * If this projection has never scanned live changes yet, anchors live partition cursors at the
-   * backfill watermark first so live writes after backfill starts are never missed (RFD0016).
+   * Starts a backfill:
+   * - `since: "current"` (default): scans currently active entities in the published R2 index once
+   *   (anchoring live partition cursors first if live tailing has not started yet).
+   * - `since: 0`: rewinds partition cursors to 0 and replays the entire durable partition log.
+   * - `since: <epochMs>`: rewinds partition cursors so every write & retraction with `ts >= since`
+   *   is reprocessed from the durable partition log.
    */
-  async backfill(input: IdentityInput): Promise<ProjectionState> {
+  async backfill(input: BackfillInput): Promise<ProjectionState> {
     const meta = this.ensureMeta(input.graph, input.projection);
+    const since = input.since ?? "current";
+    if (since !== "current") {
+      if (typeof since !== "number" || !Number.isFinite(since) || since < 0) {
+        throw new RangeError("backfill since must be \"current\" or a non-negative timestamp in milliseconds");
+      }
+      return this.backfillFromLog(input, Math.floor(since));
+    }
+
     const manifest = await readManifest(this.env, input.graph, true);
     const watermark = manifest?.watermark ?? meta.knownWatermark;
     const partitions = manifest?.partitions ?? meta.knownPartitions;
@@ -386,11 +473,74 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
         this.sql.exec("UPDATE pending_batches SET attempts = 0, next_attempt_at = ?", now);
       }
       this.writeMeta(next);
+      this.recordEvent({ at: now, kind: "backfill_started", reason: "backfill", watermark, detail: "current state" });
     });
     if (stillAnchor) {
       this.generation++;
       for (const c of snapped) this.cursors.set(c.partition, c);
     }
+    this.meta = next;
+    await this.ensureAlarmSoon(now);
+    return this.status(input);
+  }
+
+  private async backfillFromLog(input: IdentityInput, sinceMs: number): Promise<ProjectionState> {
+    const manifest = await readManifest(this.env, input.graph, true);
+    const meta = this.ensureMeta(input.graph, input.projection);
+    const watermark = manifest?.watermark ?? meta.knownWatermark;
+    const partitions = manifest?.partitions ?? meta.knownPartitions;
+    const now = Date.now();
+    const sinceEpoch = sinceMs === 0 ? 0 : epochOf(sinceMs);
+
+    const newCursors: PartitionCursor[] = [];
+    if (sinceMs > 0 && partitions > 0) {
+      const heads = await Promise.all(
+        Array.from({ length: partitions }, (_, p) =>
+          partitionStub(this.env, input.graph, p).logHead({ watermark: sinceEpoch }).then((head) => ({
+            partition: p,
+            // Only skip archived chunks when logHead found a row strictly past the archived frontier.
+            lastSeq: head.seq > head.archived ? head.seq : 0,
+            lastTs: sinceMs - 1,
+            lastOffset: Number.MAX_SAFE_INTEGER,
+            lastChunkKey: "",
+          })),
+        ),
+      );
+      newCursors.push(...heads);
+    }
+
+    const latest = this.meta!;
+    const next: ProjectionMeta = {
+      ...latest,
+      status: "running",
+      cursorWatermark: sinceMs === 0 ? 0 : Math.min(watermark, sinceEpoch),
+      knownWatermark: Math.max(latest.knownWatermark, watermark),
+      knownPartitions: Math.max(latest.knownPartitions, partitions),
+      backfillStatus: "idle",
+      backfillCursor: null,
+      backfillFinishedAt: null,
+      lastError: null,
+    };
+
+    const detail = sinceMs === 0 ? "from beginning" : `since ${new Date(sinceMs).toISOString()}`;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM partition_cursors");
+      for (const c of newCursors) {
+        this.sql.exec(
+          "INSERT INTO partition_cursors (partition, last_seq, last_ts, last_offset, last_chunk_key) VALUES (?, ?, ?, ?, ?)",
+          c.partition, c.lastSeq, c.lastTs, c.lastOffset, c.lastChunkKey,
+        );
+      }
+      this.sql.exec("DELETE FROM pending_batches WHERE reason = 'live'");
+      if (latest.status === "error") {
+        this.sql.exec("UPDATE pending_batches SET attempts = 0, next_attempt_at = ?", now);
+      }
+      this.writeMeta(next);
+      this.recordEvent({ at: now, kind: "backfill_started", reason: "replay", watermark: next.cursorWatermark, detail });
+    });
+    this.generation++;
+    this.cursors.clear();
+    for (const c of newCursors) this.cursors.set(c.partition, c);
     this.meta = next;
     await this.ensureAlarmSoon(now);
     return this.status(input);
@@ -414,6 +564,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
           );
           this.sql.exec("DELETE FROM dead_letters WHERE delivery_id = ?", r.delivery_id);
         }
+        this.recordEvent({ at: now, kind: "dead_letters_replayed", reason: "replay", entityCount: rows.length, detail: `${rows.length} dead-letter batch${rows.length === 1 ? "" : "es"}` });
       });
       if (this.meta!.status === "running") await this.ensureAlarmSoon(now);
     }
@@ -424,6 +575,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
   async discardDeadLetters(input: ReplayDeadLettersInput): Promise<Readonly<{ discarded: number; state: ProjectionState }>> {
     this.ensureMeta(input.graph, input.projection);
     const ids = input.deliveryIds;
+    const now = Date.now();
     let discarded = 0;
     this.ctx.storage.transactionSync(() => {
       if (ids === undefined) {
@@ -438,33 +590,16 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
           }
         }
       }
+      if (discarded > 0) {
+        this.recordEvent({ at: now, kind: "dead_letters_discarded", entityCount: discarded, detail: `${discarded} dead-letter batch${discarded === 1 ? "" : "es"}` });
+      }
     });
     return { discarded, state: await this.status(input) };
   }
 
   /** Resets partition cursors to 0 and replays the entire durable log from the start. */
   async replayFromStart(input: IdentityInput): Promise<ProjectionState> {
-    const meta = this.ensureMeta(input.graph, input.projection);
-    const now = Date.now();
-    const next: ProjectionMeta = {
-      ...meta,
-      status: "running",
-      cursorWatermark: 0,
-      lastError: null,
-    };
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec("DELETE FROM partition_cursors");
-      this.sql.exec("DELETE FROM pending_batches WHERE reason = 'live'");
-      if (meta.status === "error") {
-        this.sql.exec("UPDATE pending_batches SET attempts = 0, next_attempt_at = ?", now);
-      }
-      this.writeMeta(next);
-    });
-    this.generation++;
-    this.cursors.clear();
-    this.meta = next;
-    await this.ensureAlarmSoon(now);
-    return this.status(input);
+    return this.backfill({ ...input, since: 0 });
   }
 
   async deadLetters(input: IdentityInput & Readonly<{ limit?: number }>): Promise<readonly ProjectionDeadLetter[]> {
@@ -530,6 +665,68 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
       },
       lastDeliveryAt: meta.lastDeliveryAt,
       lastError: meta.lastError,
+    };
+  }
+
+  /** Rich operational snapshot for the `/projections/:id` Console page. */
+  async detail(input: IdentityInput & Readonly<{ limit?: number }>): Promise<ProjectionDetail> {
+    const state = await this.status(input);
+    const config = this.configFor(input.graph, input.projection)!;
+    const limit = Math.max(1, Math.min(MAX_STORED_EVENTS, Math.floor(input.limit ?? 100)));
+
+    const partitions: ProjectionPartitionCursor[] = [...this.cursors.values()]
+      .sort((a, b) => a.partition - b.partition)
+      .map((c) => ({ partition: c.partition, lastSeq: c.lastSeq, lastTs: c.lastTs, lastChunkKey: c.lastChunkKey }));
+
+    const pending: ProjectionPendingBatch[] = this.sql.exec<PendingBatchRow>(
+      "SELECT * FROM pending_batches ORDER BY next_attempt_at, created_at LIMIT 50",
+    ).toArray().map((row) => {
+      const entities = JSON.parse(row.entities) as string[];
+      return {
+        deliveryId: row.delivery_id,
+        watermark: row.watermark,
+        reason: row.reason,
+        entityCount: entities.length,
+        sampleEntities: entities.slice(0, SAMPLE_ENTITY_COUNT),
+        attempts: row.attempts,
+        nextAttemptAt: row.next_attempt_at,
+        lastError: row.last_error,
+        createdAt: row.created_at,
+      };
+    });
+
+    const deadLetters = await this.deadLetters({ graph: input.graph, projection: input.projection, limit: 100 });
+
+    const events: ProjectionEvent[] = this.sql.exec<EventRow>(
+      "SELECT * FROM projection_events ORDER BY id DESC LIMIT ?",
+      limit,
+    ).toArray().map((row) => ({
+      id: row.id,
+      at: row.at,
+      kind: row.kind,
+      reason: row.reason,
+      deliveryId: row.delivery_id,
+      watermark: row.watermark,
+      entityCount: row.entity_count,
+      sampleEntities: JSON.parse(row.sample_entities) as string[],
+      durationMs: row.duration_ms,
+      attempt: row.attempt,
+      detail: row.detail,
+    }));
+
+    return {
+      state,
+      config: {
+        graphs: config.graphs,
+        batch: config.batch,
+        retry: config.retry,
+        deadLetter: config.deadLetter,
+        autoStart: config.autoStart,
+      },
+      partitions,
+      pending,
+      deadLetters,
+      events,
     };
   }
 
@@ -738,6 +935,24 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
           "INSERT INTO pending_batches (delivery_id, watermark, reason, entities, attempts, next_attempt_at, last_error, created_at) VALUES (?, ?, 'backfill', ?, 0, ?, NULL, ?)",
           crypto.randomUUID(), manifest.watermark, JSON.stringify(page.entities), now, now,
         );
+        this.recordEvent({
+          at: now,
+          kind: "backfill_page",
+          reason: "backfill",
+          watermark: manifest.watermark,
+          entityCount: page.entities.length,
+          sampleEntities: page.entities,
+        });
+      }
+      if (page.done) {
+        this.recordEvent({
+          at: now,
+          kind: "backfill_completed",
+          reason: "backfill",
+          watermark: manifest.watermark,
+          entityCount: nextMeta.backfillProcessed,
+          durationMs: nextMeta.backfillStartedAt === null ? null : Math.max(0, now - nextMeta.backfillStartedAt),
+        });
       }
       this.writeMeta(nextMeta);
     });
@@ -764,6 +979,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
         reason: row.reason,
         entities,
       };
+      const startedAt = Date.now();
       try {
         if (config.sink.kind === "worker") {
           await deliverToWorker(this.env, config.sink.binding, delivery);
@@ -781,12 +997,24 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
         this.ctx.storage.transactionSync(() => {
           this.sql.exec("DELETE FROM pending_batches WHERE delivery_id = ?", row.delivery_id);
           this.writeMeta(nextMeta);
+          this.recordEvent({
+            at: doneAt,
+            kind: "batch_delivered",
+            reason: row.reason,
+            deliveryId: row.delivery_id,
+            watermark: row.watermark,
+            entityCount: entities.length,
+            sampleEntities: entities,
+            durationMs: Math.max(0, doneAt - startedAt),
+            attempt: row.attempts + 1,
+          });
         });
         this.meta = nextMeta;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const attempts = row.attempts + 1;
         const failedAt = Date.now();
+        const durationMs = Math.max(0, failedAt - startedAt);
         console.error(JSON.stringify({
           event: "projection.delivery_failed",
           graph: this.meta!.graph,
@@ -810,6 +1038,18 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
               attempts, failedAt + backoff, message, row.delivery_id,
             );
             this.writeMeta(nextMeta);
+            this.recordEvent({
+              at: failedAt,
+              kind: "batch_failed",
+              reason: row.reason,
+              deliveryId: row.delivery_id,
+              watermark: row.watermark,
+              entityCount: entities.length,
+              sampleEntities: entities,
+              durationMs,
+              attempt: attempts,
+              detail: message,
+            });
           });
           this.meta = nextMeta;
         } else if (config.deadLetter) {
@@ -825,6 +1065,18 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
             );
             this.sql.exec("DELETE FROM pending_batches WHERE delivery_id = ?", row.delivery_id);
             this.writeMeta(nextMeta);
+            this.recordEvent({
+              at: failedAt,
+              kind: "batch_dead_lettered",
+              reason: row.reason,
+              deliveryId: row.delivery_id,
+              watermark: row.watermark,
+              entityCount: entities.length,
+              sampleEntities: entities,
+              durationMs,
+              attempt: attempts,
+              detail: message,
+            });
           });
           this.meta = nextMeta;
         } else {
@@ -840,6 +1092,18 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
               attempts, message, row.delivery_id,
             );
             this.writeMeta(nextMeta);
+            this.recordEvent({
+              at: failedAt,
+              kind: "batch_failed",
+              reason: row.reason,
+              deliveryId: row.delivery_id,
+              watermark: row.watermark,
+              entityCount: entities.length,
+              sampleEntities: entities,
+              durationMs,
+              attempt: attempts,
+              detail: message,
+            });
           });
           this.meta = nextMeta;
           return;

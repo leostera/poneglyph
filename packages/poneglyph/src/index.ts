@@ -6,11 +6,13 @@ export * from "./domain/query-metrics.js";
 export * from "./domain/read-token.js";
 export * from "./domain/schema-observation.js";
 export {
-  PROJECTION_NAME, projectionEntityKey, projectionMatchesGraph,
-  type ProjectionBackfillStatus, type ProjectionBatchOptions, type ProjectionConfig, type ProjectionDeadLetter,
-  type ProjectionDefinitions, type ProjectionDelivery, type ProjectionDeliveryReason, type ProjectionEntityDocument,
-  type ProjectionR2SinkConfig, type ProjectionRetryOptions, type ProjectionSelector, type ProjectionSink,
-  type ProjectionSinkConfig, type ProjectionState, type ProjectionStatus, type ProjectionWorkerSinkConfig,
+  DEFAULT_R2_PREFIX, PROJECTION_NAME, projectionEntityKey, projectionMatchesGraph,
+  type ProjectionBackfillSince, type ProjectionBackfillStatus, type ProjectionBatchOptions, type ProjectionConfig,
+  type ProjectionDeadLetter, type ProjectionDefinitions, type ProjectionDelivery, type ProjectionDeliveryReason,
+  type ProjectionDetail, type ProjectionEntityDocument, type ProjectionEvent, type ProjectionEventKind,
+  type ProjectionPartitionCursor, type ProjectionPendingBatch, type ProjectionR2SinkConfig,
+  type ProjectionRetryOptions, type ProjectionSelector, type ProjectionSink, type ProjectionSinkConfig,
+  type ProjectionState, type ProjectionStatus, type ProjectionWorkerSinkConfig,
   type ResolvedProjectionConfig, type ResolvedProjectionSelector, type ResolvedProjectionSink,
 } from "./domain/projection.js";
 export { SCHEMA, valueType, type SchemaTerm, type TermKind } from "./domain/vocabulary.js";

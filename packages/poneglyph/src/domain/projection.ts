@@ -121,6 +121,52 @@ export type ProjectionEntityDocument = Readonly<{
 
 export type ProjectionStatus = "running" | "stopped" | "error";
 export type ProjectionBackfillStatus = "idle" | "running" | "completed";
+export type ProjectionBackfillSince = "current" | number;
+
+export type ProjectionEventKind =
+  | "started"
+  | "stopped"
+  | "backfill_started"
+  | "backfill_page"
+  | "backfill_completed"
+  | "batch_delivered"
+  | "batch_failed"
+  | "batch_dead_lettered"
+  | "dead_letters_replayed"
+  | "dead_letters_discarded";
+
+export type ProjectionEvent = Readonly<{
+  id: number;
+  at: number;
+  kind: ProjectionEventKind;
+  reason: ProjectionDeliveryReason | null;
+  deliveryId: string | null;
+  watermark: number | null;
+  entityCount: number | null;
+  sampleEntities: readonly string[];
+  durationMs: number | null;
+  attempt: number | null;
+  detail: string | null;
+}>;
+
+export type ProjectionPendingBatch = Readonly<{
+  deliveryId: string;
+  watermark: number;
+  reason: ProjectionDeliveryReason;
+  entityCount: number;
+  sampleEntities: readonly string[];
+  attempts: number;
+  nextAttemptAt: number;
+  lastError: string | null;
+  createdAt: number;
+}>;
+
+export type ProjectionPartitionCursor = Readonly<{
+  partition: number;
+  lastSeq: number;
+  lastTs: number;
+  lastChunkKey: string;
+}>;
 
 export type ProjectionDeadLetter = Readonly<{
   deliveryId: string;
@@ -183,6 +229,21 @@ export type ProjectionState = Readonly<{
   }>;
   lastDeliveryAt: number | null;
   lastError: string | null;
+}>;
+
+export type ProjectionDetail = Readonly<{
+  state: ProjectionState;
+  config: Readonly<{
+    graphs: readonly string[];
+    batch: Readonly<{ maxEntities: number }>;
+    retry: Readonly<{ maxAttempts: number; initialBackoffMs: number; maxBackoffMs: number }>;
+    deadLetter: boolean;
+    autoStart: boolean;
+  }>;
+  partitions: readonly ProjectionPartitionCursor[];
+  pending: readonly ProjectionPendingBatch[];
+  deadLetters: readonly ProjectionDeadLetter[];
+  events: readonly ProjectionEvent[];
 }>;
 
 export type ParsedProjections = Readonly<{

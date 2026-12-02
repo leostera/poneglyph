@@ -4,7 +4,7 @@ import {
   RobotIcon, ShieldCheckIcon, TerminalWindowIcon,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useGraphs, useInstance } from "./api.ts";
+import { useAllProjections, useGraphs, useInstance } from "./api.ts";
 import { HeaderTarget } from "./layout.tsx";
 import { graphPath, navigate } from "./router.ts";
 import { DOCS, Highlighting, isEntityId } from "./ui.tsx";
@@ -143,10 +143,22 @@ type PaletteGroup = Readonly<{ id: string; label: string; items: PaletteItem[] }
 function Palette({ open, onOpenChange, graph }: { open: boolean; onOpenChange: (open: boolean) => void; graph?: string }) {
   const [query, setQuery] = useState("");
   const { data: graphs } = useGraphs();
+  const { data: projections } = useAllProjections();
   const needle = query.trim();
   const groups = useMemo<PaletteGroup[]>(() => {
+    const projCounts = new Map<string, number>();
+    for (const p of projections ?? []) projCounts.set(p.name, (projCounts.get(p.name) ?? 0) + 1);
     const all: PaletteGroup[] = [
       { id: "graphs", label: "Graphs", items: (graphs ?? []).map((g) => ({ id: `g:${g.id}`, title: g.id, href: graphPath(g.id), icon: <GraphIcon size={16} /> })) },
+      {
+        id: "projections",
+        label: "Projections",
+        items: (projections ?? []).map((p) => {
+          const multi = (projCounts.get(p.name) ?? 0) > 1;
+          const href = `/projections/${encodeURIComponent(p.name)}${multi ? `?graph=${encodeURIComponent(p.graph)}` : ""}`;
+          return { id: `pr:${p.graph}/${p.name}`, title: p.name, breadcrumbs: [p.graph], href, icon: <BroadcastIcon size={16} /> };
+        }),
+      },
       { id: "pages", label: "Pages", items: [
         { id: "p:graphs", title: "Graphs", href: "/graphs", icon: <GraphIcon size={16} /> },
         { id: "p:projections", title: "Projections", href: "/projections", icon: <BroadcastIcon size={16} /> },
@@ -169,7 +181,7 @@ function Palette({ open, onOpenChange, graph }: { open: boolean; onOpenChange: (
       matching.unshift({ id: "entity", label: "Entity", items: [{ id: `e:${needle}`, title: needle, breadcrumbs: [graph], href: graphPath(graph, "entities", needle), icon: <CubeIcon size={16} /> }] });
     }
     return matching;
-  }, [graphs, graph, needle]);
+  }, [graphs, projections, graph, needle]);
   const go = (item: PaletteItem, newTab = false): void => {
     onOpenChange(false);
     setQuery("");

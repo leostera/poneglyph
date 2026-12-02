@@ -1,7 +1,7 @@
 import { env, evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
-  projectionEntityKey, type ProjectionEntityDocument, type ProjectionState,
+  projectionEntityKey, type ProjectionDetail, type ProjectionEntityDocument, type ProjectionState,
 } from "../../src/domain/projection.js";
 import { SCHEMA } from "../../src/domain/vocabulary.js";
 import { handleConsoleApi } from "../../src/server/console.js";
@@ -350,6 +350,60 @@ describe("projections (storage & built-in R2 exporter)", () => {
       body: JSON.stringify({ mode: "from-start" }),
     }), adminEnv, cfg("writer"), viewer);
     expect(replayed.status).toBe(200);
+
+    // Projection detail endpoint returns live events, partitions, pending, and config.
+    const detailRes = await handleConsoleApi(new Request(`https://db.test/api/graphs/${graph}/projections/r2-console`), adminEnv, cfg("reader"), viewer);
+    expect(detailRes.status).toBe(200);
+    const detail = await detailRes.json<ProjectionDetail>();
+    expect(detail.state.name).toBe("r2-console");
+    expect(detail.config.batch.maxEntities).toBeGreaterThan(0);
+    const kinds = detail.events.map((e) => e.kind);
+    expect(kinds).toContain("stopped");
+    expect(kinds).toContain("started");
+    expect(kinds).toContain("backfill_started");
+
+    // Time-based backfill accepts { since: <epochMs> } and rejects invalid since values.
+    const badSince = await handleConsoleApi(new Request(`https://db.test/api/graphs/${graph}/projections/r2-console/backfill`, {
+      method: "POST",
+      body: JSON.stringify({ since: -5 }),
+    }), adminEnv, cfg("writer"), viewer);
+    expect(badSince.status).toBe(400);
+
+    const sinceBackfill = await handleConsoleApi(new Request(`https://db.test/api/graphs/${graph}/projections/r2-console/backfill`, {
+      method: "POST",
+      body: JSON.stringify({ since: Date.now() - 60_000 }),
+    }), adminEnv, cfg("writer"), viewer);
+    expect(sinceBackfill.status).toBe(200);
+  });
+
+  it("supports time-bounded backfill({ since }) that skips earlier writes and replays later ones", async () => {
+    forgetLayouts();
+    const graph = "proj-r2";
+    await createGraph(testEnv, graph, { partitions: 1, shards: 1 });
+    const w1 = await transact(testEnv, graph, { facts: [textFact("onepiece:character:old", "onepiece:name", "Old")] });
+    await waitForWatermark(graph, epochOf(w1.key.ts));
+    await waitForProjection(graph, "r2-all", (s) => s.cursorWatermark >= epochOf(w1.key.ts) && s.counters.pendingBatches === 0);
+
+    const cutoff = w1.key.ts + 1;
+    await new Promise((r) => setTimeout(r, 10));
+    const w2 = await transact(testEnv, graph, { facts: [textFact("onepiece:character:new", "onepiece:name", "New")] });
+    await waitForWatermark(graph, epochOf(w2.key.ts));
+    await waitForProjection(graph, "r2-all", (s) => s.cursorWatermark >= epochOf(w2.key.ts) && s.counters.pendingBatches === 0);
+
+    // Clear both exported objects, then backfill since `cutoff` -> only the newer entity is re-exported!
+    await testEnv.PROJECTION_R2_0.delete(projectionEntityKey("entities/", graph, "onepiece:character:old"));
+    await testEnv.PROJECTION_R2_0.delete(projectionEntityKey("entities/", graph, "onepiece:character:new"));
+
+    const stub = projectionStub(testEnv, graph, "r2-all");
+    await stub.backfill({ graph, projection: "r2-all", since: cutoff });
+    await waitForProjection(graph, "r2-all", (s) => s.cursorWatermark >= epochOf(w2.key.ts) && s.counters.pendingBatches === 0);
+
+    expect(await readR2Doc("entities/", graph, "onepiece:character:old")).toBeNull();
+    expect((await readR2Doc("entities/", graph, "onepiece:character:new"))?.facts.length).toBe(1);
+
+    const detail = await stub.detail({ graph, projection: "r2-all" });
+    expect(detail.events.some((e) => e.kind === "batch_delivered")).toBe(true);
+    expect(detail.events.some((e) => e.kind === "backfill_started" && e.detail?.startsWith("since "))).toBe(true);
   });
 
   it("re-delivers every entity on replayFromStart after R2 export is cleared, and preserves concurrent stop()", async () => {

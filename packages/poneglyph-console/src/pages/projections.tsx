@@ -1,10 +1,10 @@
-import { Badge, Banner, Breadcrumbs, Button, Empty, LayerCard, Table, Tooltip } from "@cloudflare/kumo";
-import { ArrowsClockwiseIcon, PauseIcon, PlayIcon, TrashIcon } from "@phosphor-icons/react";
+import { Badge, Banner, Breadcrumbs, Button, Dialog, Empty, Input, LayerCard, Table } from "@cloudflare/kumo";
+import { ArrowsClockwiseIcon, ClockCounterClockwiseIcon, PauseIcon, PlayIcon, TrashIcon } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import {
   backfillProjectionApi, discardDeadLettersApi, loadDeadLettersApi, replayProjectionApi,
   startProjectionApi, stopProjectionApi, useAllProjections, useGraphs, useProjections,
-  type GraphDetail, type ProjectionDeadLetter, type ProjectionState, type Resource,
+  type GraphDetail, type ProjectionBackfillSince, type ProjectionDeadLetter, type ProjectionState, type Resource,
 } from "../api.ts";
 import { compact, duration, since, whole } from "../format.ts";
 import { Crumbs, Page, PageHeader, SectionTitle, Stat, TableCard } from "../layout.tsx";
@@ -35,6 +35,13 @@ export default defineConfig({
 });`;
 
 type SelectedDlq = Readonly<{ graph: string; name: string }>;
+type BackfillTarget = Readonly<{ graph: string; name: string }>;
+
+export function projectionHref(name: string, graph?: string, includeGraphQuery = false): string {
+  const base = `/projections/${encodeURIComponent(name)}`;
+  if (!includeGraphQuery || graph === undefined) return base;
+  return `${base}?graph=${encodeURIComponent(graph)}`;
+}
 
 export function ProjectionsPage() {
   const projections = useAllProjections();
@@ -94,11 +101,16 @@ function ProjectionsPanel({
   const [expanded, setExpanded] = useState<SelectedDlq | null>(null);
   const [deadLetters, setDeadLetters] = useState<readonly ProjectionDeadLetter[] | null>(null);
   const [loadingDlq, setLoadingDlq] = useState(false);
+  const [backfillTarget, setBackfillTarget] = useState<BackfillTarget | null>(null);
 
   const items = projections.data ?? [];
   const runningCount = items.filter((p) => p.status === "running").length;
   const deliveredEntities = items.reduce((n, p) => n + p.counters.deliveredEntities, 0);
   const totalDeadLetters = items.reduce((n, p) => n + p.counters.deadLetters, 0);
+
+  // If a wildcard projection name appears on multiple graphs, include ?graph= in its link.
+  const nameCounts = new Map<string, number>();
+  for (const item of items) nameCounts.set(item.name, (nameCounts.get(item.name) ?? 0) + 1);
 
   async function refreshDeadLetters(target: SelectedDlq) {
     setLoadingDlq(true);
@@ -203,10 +215,16 @@ function ProjectionsPanel({
                 const rowKey = `${p.graph}/${p.name}`;
                 const canWrite = canWriteGraph(p.graph);
                 const isOpen = expanded !== null && expanded.graph === p.graph && expanded.name === p.name;
+                const multiGraph = (nameCounts.get(p.name) ?? 0) > 1;
+                const detailHref = projectionHref(p.name, p.graph, multiGraph || !showGraphColumn);
                 return (
                   <Table.Row key={rowKey}>
                     <Table.Cell className="font-mono text-sm font-medium text-kumo-default">
-                      <div>{p.name}</div>
+                      <div>
+                        <a className="text-kumo-link hover:underline" href={detailHref}>
+                          {p.name}
+                        </a>
+                      </div>
                       {p.lastDeliveryAt !== null && (
                         <div className="text-xs font-normal text-kumo-subtle">last delivered {since(p.lastDeliveryAt)}</div>
                       )}
@@ -282,32 +300,15 @@ function ProjectionsPanel({
                             Start
                           </Button>
                         )}
-                        <Tooltip
-                          content="Scan currently active entities in the index once (fast; skips retracted entities)"
-                          render={(
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              disabled={!canWrite || busy !== null}
-                              onClick={() => void runAction(`backfill:${rowKey}`, () => backfillProjectionApi(p.graph, p.name))}
-                            >
-                              Backfill
-                            </Button>
-                          )}
-                        />
-                        <Tooltip
-                          content="Reset cursor to 0 and reprocess every historical write & retraction from the partition log"
-                          render={(
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={!canWrite || busy !== null}
-                              onClick={() => void runAction(`replay:${rowKey}`, () => replayProjectionApi(p.graph, p.name, { mode: "from-start" }))}
-                            >
-                              Replay log
-                            </Button>
-                          )}
-                        />
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={!canWrite || busy !== null}
+                          icon={<ClockCounterClockwiseIcon />}
+                          onClick={() => setBackfillTarget({ graph: p.graph, name: p.name })}
+                        >
+                          Backfill
+                        </Button>
                       </div>
                     </Table.Cell>
                   </Table.Row>
@@ -422,11 +423,189 @@ function ProjectionsPanel({
           </TableCard>
         </section>
       )}
+
+      <BackfillDialog
+        open={backfillTarget !== null}
+        onOpenChange={(open) => { if (!open) setBackfillTarget(null); }}
+        graph={backfillTarget?.graph ?? ""}
+        projection={backfillTarget?.name ?? ""}
+        busy={busy !== null}
+        onConfirm={async (sinceValue) => {
+          if (backfillTarget === null) return;
+          const target = backfillTarget;
+          await runAction(`backfill:${target.graph}/${target.name}`, () => backfillProjectionApi(target.graph, target.name, sinceValue));
+          setBackfillTarget(null);
+        }}
+      />
     </>
   );
 }
 
-function ProjectionLag({ projection }: { projection: ProjectionState }) {
+type BackfillPreset = "current" | "1h" | "24h" | "7d" | "custom" | "beginning";
+
+const BACKFILL_OPTIONS: readonly Readonly<{
+  id: BackfillPreset;
+  label: string;
+  description: string;
+}>[] = [
+  {
+    id: "current",
+    label: "Current state (active entities)",
+    description: "Scan the published index once and deliver every active matching entity. Fastest; skips retracted entities.",
+  },
+  {
+    id: "1h",
+    label: "Last 1 hour",
+    description: "Reprocess every write and retraction in the partition log from the past hour.",
+  },
+  {
+    id: "24h",
+    label: "Last 24 hours",
+    description: "Reprocess every write and retraction in the partition log from the past 24 hours.",
+  },
+  {
+    id: "7d",
+    label: "Last 7 days",
+    description: "Reprocess every write and retraction in the partition log from the past 7 days.",
+  },
+  {
+    id: "custom",
+    label: "Custom date & time",
+    description: "Pick an exact point in time to replay the partition log from.",
+  },
+  {
+    id: "beginning",
+    label: "From the beginning",
+    description: "Reset partition cursors to 0 and replay every historical write and retraction from watermark 0.",
+  },
+];
+
+function defaultCustomLocal(): string {
+  const d = new Date(Date.now() - 3_600_000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function BackfillDialog({
+  open,
+  onOpenChange,
+  graph,
+  projection,
+  busy,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  graph: string;
+  projection: string;
+  busy: boolean;
+  onConfirm: (since: ProjectionBackfillSince) => Promise<void>;
+}) {
+  const [preset, setPreset] = useState<BackfillPreset>("current");
+  const [customTime, setCustomTime] = useState<string>(defaultCustomLocal);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setPreset("current");
+      setCustomTime(defaultCustomLocal());
+      setValidationError(null);
+    }
+  }, [open]);
+
+  function resolveSince(): ProjectionBackfillSince | null {
+    const now = Date.now();
+    switch (preset) {
+      case "current": return "current";
+      case "1h": return Math.max(0, now - 3_600_000);
+      case "24h": return Math.max(0, now - 86_400_000);
+      case "7d": return Math.max(0, now - 7 * 86_400_000);
+      case "beginning": return 0;
+      case "custom": {
+        const parsed = Date.parse(customTime);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          setValidationError("Choose a valid date and time.");
+          return null;
+        }
+        return Math.floor(parsed);
+      }
+    }
+  }
+
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog className="w-[540px] max-w-[calc(100vw-2rem)] p-6">
+        <Dialog.Title className="text-lg font-semibold">Backfill {projection}</Dialog.Title>
+        <Dialog.Description className="mt-1 text-sm text-kumo-subtle">
+          Choose how far back to backfill <span className="font-mono text-kumo-default">{graph}</span>. Live updates continue while the backfill runs.
+        </Dialog.Description>
+
+        <div className="mt-4 flex flex-col gap-2">
+          {BACKFILL_OPTIONS.map((opt) => {
+            const selected = preset === opt.id;
+            return (
+              <label
+                key={opt.id}
+                className={`flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors ${
+                  selected
+                    ? "border-kumo-brand bg-kumo-elevated"
+                    : "border-kumo-line hover:bg-kumo-recessed"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="backfill-range"
+                  className="mt-1 accent-kumo-brand"
+                  checked={selected}
+                  onChange={() => {
+                    setPreset(opt.id);
+                    setValidationError(null);
+                  }}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-medium text-kumo-default">{opt.label}</div>
+                  <div className="text-xs text-kumo-subtle">{opt.description}</div>
+                  {opt.id === "custom" && selected && (
+                    <div className="mt-2">
+                      <Input
+                        type="datetime-local"
+                        aria-label="Backfill start date and time"
+                        value={customTime}
+                        onChange={(e) => {
+                          setCustomTime(e.target.value);
+                          setValidationError(null);
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              </label>
+            );
+          })}
+        </div>
+
+        {validationError && <div className="mt-2 text-xs text-kumo-danger">{validationError}</div>}
+
+        <div className="mt-5 flex justify-end gap-2">
+          <Dialog.Close render={<Button variant="secondary" disabled={busy}>Cancel</Button>} />
+          <Button
+            variant="primary"
+            disabled={busy}
+            icon={<ClockCounterClockwiseIcon />}
+            onClick={() => {
+              const value = resolveSince();
+              if (value !== null) void onConfirm(value);
+            }}
+          >
+            {busy ? "Starting…" : "Start backfill"}
+          </Button>
+        </div>
+      </Dialog>
+    </Dialog.Root>
+  );
+}
+
+export function ProjectionLag({ projection }: { projection: ProjectionState }) {
   if (projection.lagMs === null) {
     return projection.graphWatermark > 0
       ? <Badge variant="outline">Not synced</Badge>
@@ -435,13 +614,13 @@ function ProjectionLag({ projection }: { projection: ProjectionState }) {
   return <Lag ms={projection.lagMs} />;
 }
 
-function StatusBadge({ status }: { status: ProjectionState["status"] }) {
+export function StatusBadge({ status }: { status: ProjectionState["status"] }) {
   if (status === "running") return <Badge variant="primary" appearance="dot">Running</Badge>;
   if (status === "error") return <Badge variant="error" appearance="dot">Error</Badge>;
   return <Badge variant="neutral" appearance="dot">Stopped</Badge>;
 }
 
-function BackfillBadge({ backfill }: { backfill: ProjectionState["backfill"] }) {
+export function BackfillBadge({ backfill }: { backfill: ProjectionState["backfill"] }) {
   if (backfill.status === "idle") return <None />;
   if (backfill.status === "running") {
     return <Badge variant="warning" appearance="dot">Running · {compact(backfill.processed)}</Badge>;
@@ -452,7 +631,7 @@ function BackfillBadge({ backfill }: { backfill: ProjectionState["backfill"] }) 
   return <Badge variant="outline">Done · {compact(backfill.processed)}{elapsed}</Badge>;
 }
 
-function SelectorSummary({ select }: { select: ProjectionState["select"] }) {
+export function SelectorSummary({ select }: { select: ProjectionState["select"] }) {
   const parts: string[] = [];
   if (select.entityKinds.length > 0) parts.push(`kind: ${select.entityKinds.join(", ")}`);
   if (select.fields.length > 0) parts.push(`fields: ${select.fields.join(", ")}`);

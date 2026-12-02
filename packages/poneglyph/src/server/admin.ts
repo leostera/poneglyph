@@ -6,7 +6,8 @@ import type { FactValue } from "../domain/fact-value.js";
 import { parseGraphId } from "../domain/graph-id.js";
 import {
   projectionMatchesGraph, readProjectionsConfig,
-  type ProjectionDeadLetter, type ProjectionState, type ResolvedProjectionConfig,
+  type ProjectionBackfillSince, type ProjectionDeadLetter, type ProjectionDetail, type ProjectionState,
+  type ResolvedProjectionConfig,
 } from "../domain/projection.js";
 import { ANNOTATIONS, below, DEFINITIONS, KINDS, labelFields, SCHEMA, schemaTerms, typeFields, VALUE_TAGS, valueType, type SchemaStatement, type SchemaTerm } from "../domain/vocabulary.js";
 import { latencyOf, type Latency } from "../storage/histogram.js";
@@ -491,6 +492,14 @@ export async function listAllProjections(env: AdminEnv, clientId: string): Promi
   return Promise.all(pairs.map(({ graph, name }) => projectionStub(env, graph, name).status({ graph, projection: name })));
 }
 
+export async function projectionDetail(
+  env: AdminEnv, clientId: string, graphId: string, name: string, limit?: number,
+): Promise<ProjectionDetail> {
+  await permissions(env, clientId, graphId);
+  requireProjectionConfig(env, graphId, name);
+  return projectionStub(env, graphId, name).detail({ graph: graphId, projection: name, ...(limit === undefined ? {} : { limit }) });
+}
+
 export async function projectionDeadLetters(
   env: AdminEnv, clientId: string, graphId: string, name: string, limit?: number,
 ): Promise<readonly ProjectionDeadLetter[]> {
@@ -511,10 +520,12 @@ export async function stopProjection(env: AdminEnv, clientId: string, graphId: s
   return projectionStub(env, graphId, name).stop({ graph: graphId, projection: name });
 }
 
-export async function backfillProjection(env: AdminEnv, clientId: string, graphId: string, name: string): Promise<ProjectionState> {
+export async function backfillProjection(
+  env: AdminEnv, clientId: string, graphId: string, name: string, since?: ProjectionBackfillSince,
+): Promise<ProjectionState> {
   await requireWrite(env, clientId, graphId);
   requireProjectionConfig(env, graphId, name);
-  return projectionStub(env, graphId, name).backfill({ graph: graphId, projection: name });
+  return projectionStub(env, graphId, name).backfill({ graph: graphId, projection: name, ...(since === undefined ? {} : { since }) });
 }
 
 export async function replayProjection(

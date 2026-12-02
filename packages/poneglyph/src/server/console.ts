@@ -20,8 +20,8 @@ import { VERSION } from "../version.js";
 import type { ConsoleConfig, Viewer } from "./access.js";
 import {
   backfillProjection, describeEntity, describeTerm, discardProjectionDeadLetters, graphDetail, graphSchema, grantsOf,
-  listAllProjections, listGraphs, listProjections, makeGraph, projectionDeadLetters, replayProjection, runQuery,
-  startProjection, stopProjection, type AdminEnv,
+  listAllProjections, listGraphs, listProjections, makeGraph, projectionDeadLetters, projectionDetail, replayProjection,
+  runQuery, startProjection, stopProjection, type AdminEnv,
 } from "./admin.js";
 import { GraphAuthorizationError } from "./authorization.js";
 import { CONSOLE_ASSETS } from "./console-assets.js";
@@ -130,6 +130,14 @@ export async function handleConsoleApi(request: Request, env: AdminEnv, config: 
       const name = decode(match[3]);
       const sub = match[4];
       const sub2 = match[5];
+      if (sub === undefined && method === "GET") {
+        const limitParam = new URL(request.url).searchParams.get("limit");
+        const limit = limitParam === null ? undefined : Number(limitParam);
+        if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 200)) {
+          throw new GraphError(400, "limit must be an integer between 1 and 200");
+        }
+        return projectionDetail(env, client, graph, name, limit);
+      }
       if (sub === "dead-letters" && sub2 === undefined && method === "GET") {
         return projectionDeadLetters(env, client, graph, name);
       }
@@ -141,7 +149,17 @@ export async function handleConsoleApi(request: Request, env: AdminEnv, config: 
       if (sub2 === undefined && method === "POST") {
         if (sub === "start") return startProjection(env, client, graph, name);
         if (sub === "stop") return stopProjection(env, client, graph, name);
-        if (sub === "backfill") return backfillProjection(env, client, graph, name);
+        if (sub === "backfill") {
+          const payload = await body(request);
+          const rawSince = payload["since"];
+          if (rawSince === undefined || rawSince === "current") {
+            return backfillProjection(env, client, graph, name, "current");
+          }
+          if (typeof rawSince === "number" && Number.isFinite(rawSince) && rawSince >= 0) {
+            return backfillProjection(env, client, graph, name, rawSince);
+          }
+          throw new GraphError(400, 'since must be "current" or a non-negative timestamp in milliseconds');
+        }
         if (sub === "replay") {
           const payload = await body(request);
           const mode = payload["mode"] ?? "dead-letters";

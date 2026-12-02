@@ -93,8 +93,14 @@ export type QueryStats = Readonly<{ sample?: boolean; from: number; to: number; 
 
 import type { SchemaTerm } from "../../poneglyph/src/domain/vocabulary.ts";
 export type { SchemaTerm, TermKind } from "../../poneglyph/src/domain/vocabulary.ts";
-import type { ProjectionDeadLetter, ProjectionState } from "../../poneglyph/src/domain/projection.ts";
-export type { ProjectionDeadLetter, ProjectionState } from "../../poneglyph/src/domain/projection.ts";
+import type {
+  ProjectionBackfillSince, ProjectionDeadLetter, ProjectionDetail, ProjectionEvent, ProjectionPartitionCursor,
+  ProjectionPendingBatch, ProjectionState,
+} from "../../poneglyph/src/domain/projection.ts";
+export type {
+  ProjectionBackfillSince, ProjectionDeadLetter, ProjectionDetail, ProjectionEvent, ProjectionPartitionCursor,
+  ProjectionPendingBatch, ProjectionState,
+} from "../../poneglyph/src/domain/projection.ts";
 
 /** The graph's classes, fields and value types: what its schema declares, and the fields its facts use. */
 export type Schema = Readonly<{ watermark: number; terms: readonly SchemaTerm[] }>;
@@ -248,6 +254,8 @@ export const useGraphs = () => useResource<readonly GraphSummary[]>("/api/graphs
 export const useAllProjections = () => useResource<readonly ProjectionState[]>("/api/projections", 3_000);
 export const useSchema = (graphId: string) => useResource<Schema>(graphUrl(graphId, "schema"), 30_000);
 export const useProjections = (graphId: string) => useResource<readonly ProjectionState[]>(graphUrl(graphId, "projections"), 3_000);
+export const useProjectionDetail = (graphId: string | null, name: string | null) =>
+  useResource<ProjectionDetail>(graphId !== null && name !== null ? graphUrl(graphId, "projections", name) : null, 2_000);
 
 function invalidateProjections(graphId: string): void {
   invalidate(graphUrl(graphId, "projections"));
@@ -266,8 +274,15 @@ export async function stopProjectionApi(graphId: string, name: string): Promise<
   return res;
 }
 
-export async function backfillProjectionApi(graphId: string, name: string): Promise<ProjectionState> {
-  const res = await api<ProjectionState>(graphUrl(graphId, "projections", name, "backfill"), { method: "POST" });
+export async function backfillProjectionApi(
+  graphId: string,
+  name: string,
+  since: ProjectionBackfillSince = "current",
+): Promise<ProjectionState> {
+  const res = await api<ProjectionState>(graphUrl(graphId, "projections", name, "backfill"), {
+    method: "POST",
+    body: JSON.stringify({ since }),
+  });
   invalidateProjections(graphId);
   return res;
 }
