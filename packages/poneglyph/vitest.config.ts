@@ -1,5 +1,7 @@
+import { resolve } from "node:path";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { spockServiceBinding } from "vitest-spock/cloudflare";
 import { parseProjectionsConfig } from "./src/domain/projection.js";
 
 const testProjections = parseProjectionsConfig({
@@ -68,10 +70,14 @@ export default defineConfig({
           PROJECTIONS: { className: "ProjectionDO", useSQLite: true },
         },
         r2Buckets: ["INDEX", "PROJECTION_R2_0"],
+        serviceBindings: {
+          ...spockServiceBinding({ rootDir: resolve(import.meta.dirname, "../..") }),
+        },
       },
     }),
   ],
   test: {
+    setupFiles: ["vitest-spock/cloudflare/setup"],
     restoreMocks: true,
     testTimeout: 30_000,
     hookTimeout: 30_000,

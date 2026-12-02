@@ -1,15 +1,15 @@
-// Runtime conformance tests using `spock trace` (spock 0.5): runs real Miniflare Workers +
-// Durable Objects, records the observed transitions as NDJSON, and checks each run step-for-step
-// against its `.spock` specification in `specs/`.
+// Runtime conformance tests using `vitest-spock`: runs real Miniflare Workers + Durable Objects,
+// records observed transitions with `createTrace`, and checks each run step-for-step against its
+// `.spock` specification in `specs/` via `await expect(trace).toConformTo(...)`.
 
-import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { build } from "esbuild";
 import { Log, LogLevel, Miniflare } from "miniflare";
 import { describe, expect, test } from "vitest";
+import { createTrace, type TraceLine } from "vitest-spock";
+import { findSpockBinary } from "vitest-spock/node";
 import {
   parseProjectionsConfig,
   type ProjectionDeadLetter,
@@ -20,84 +20,11 @@ import {
 import { parseReadToken } from "../../src/domain/read-token.js";
 import { SCHEMA } from "../../src/domain/vocabulary.js";
 
-const REPO_ROOT = resolve(import.meta.dirname, "../../../..");
-
-function findSpockBinary(): string | null {
-  const candidates = [
-    process.env["SPOCK_BIN"],
-    resolve(homedir(), ".cargo/bin/spock"),
-    "spock",
-  ].filter((c): c is string => Boolean(c));
-  for (const bin of candidates) {
-    if (bin.includes("/") && !existsSync(bin)) continue;
-    try {
-      execFileSync(bin, ["--version"], { stdio: "pipe" });
-      return bin;
-    } catch {
-      // try next candidate
-    }
-  }
-  return null;
-}
-
-const SPOCK = findSpockBinary();
-
-type TraceLine = Readonly<{
-  action?: string;
-  args?: unknown;
-  state?: Readonly<Record<string, unknown>>;
-}>;
-
-type SpockTraceReport = Readonly<{
-  outcomeKind: string;
-  matched: number;
-}>;
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function parseTraceReport(raw: string): SpockTraceReport | null {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) return null;
-    const outcome = parsed["outcome"];
-    const matched = parsed["matched"];
-    if (!isRecord(outcome) || typeof outcome["kind"] !== "string" || typeof matched !== "number") return null;
-    return { outcomeKind: outcome["kind"], matched };
-  } catch {
-    return null;
-  }
-}
-
-function runSpockTrace(
-  specRelative: string,
-  model: string,
-  lines: readonly TraceLine[],
-): { status: number; report: SpockTraceReport | null; output: string } {
-  if (SPOCK === null) throw new Error("spock binary not found");
-  const specPath = resolve(REPO_ROOT, specRelative);
-  const payload = lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
-  try {
-    const stdout = execFileSync(SPOCK, ["trace", specPath, "-", "--model", model, "--json"], {
-      encoding: "utf8",
-      input: payload,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    return { status: 0, report: parseTraceReport(stdout), output: stdout };
-  } catch (error: unknown) {
-    const status = isRecord(error) && typeof error["status"] === "number" ? error["status"] : 1;
-    const stdout = isRecord(error) && typeof error["stdout"] === "string" ? error["stdout"] : "";
-    const stderr = isRecord(error) && typeof error["stderr"] === "string" ? error["stderr"] : "";
-    return {
-      status,
-      report: parseTraceReport(stdout),
-      output: `${stdout}\n${stderr}`.trim(),
-    };
-  }
-}
-
-const traceDescribe = SPOCK === null ? describe.skip : describe;
+const traceDescribe = findSpockBinary() === null ? describe.skip : describe;
 
 traceDescribe("spock trace runtime conformance", () => {
   test("real Miniflare ProjectionDO runs conform to specs/projection-dlq.spock (DLQ enabled & disabled)", async () => {
@@ -315,10 +242,7 @@ traceDescribe("spock trace runtime conformance", () => {
         }
       }
 
-      const res1 = runSpockTrace("specs/projection-dlq.spock", "fixed_dlq_enabled", dlqTrace);
-      expect(res1.status, res1.output).toBe(0);
-      expect(res1.report?.outcomeKind).toBe("matches");
-      expect(res1.report?.matched).toBe(dlqTrace.length);
+      await expect(dlqTrace).toConformTo("specs/projection-dlq.spock", { model: "fixed_dlq_enabled" });
 
       // --- Scenario 2: DLQ disabled -> enters Error keeping pending batch -> heal -> start() -> delivers! ---
       await sinkCall("/fail", { always: true });
@@ -351,19 +275,13 @@ traceDescribe("spock trace runtime conformance", () => {
         { action: "op_start", state: { status: "Running" } },
         { action: "deliver_ok", state: { status: okDetail.state.status === "running" ? "Running" : "Error", delivered: [0] } },
       ];
-      const res2 = runSpockTrace("specs/projection-dlq.spock", "fixed_dlq_disabled", nodlqTrace);
-      expect(res2.status, res2.output).toBe(0);
-      expect(res2.report?.outcomeKind).toBe("matches");
+      await expect(nodlqTrace).toConformTo("specs/projection-dlq.spock", { model: "fixed_dlq_disabled" });
 
       // Negative self-test: spock trace MUST reject a broken trace violating disjoint_queues.
-      const badTrace: TraceLine[] = [
-        { state: { status: "Running", sink_ok: false, pending: [0, 1], dlq: [], delivered: [], discarded: [] } },
-        { action: "deliver_fail" },
-        { action: "deliver_fail", state: { pending: [0, 1], dlq: [0] } },
-      ];
-      const badRes = runSpockTrace("specs/projection-dlq.spock", "fixed_dlq_enabled", badTrace);
-      expect(badRes.status).toBe(14);
-      expect(badRes.report?.outcomeKind).not.toBe("matches");
+      const badTrace = createTrace({ status: "Running", sink_ok: false, pending: [0, 1], dlq: [], delivered: [], discarded: [] })
+        .step("deliver_fail")
+        .step("deliver_fail", { pending: [0, 1], dlq: [0] });
+      await expect(badTrace).not.toConformTo("specs/projection-dlq.spock", { model: "fixed_dlq_enabled" });
     } finally {
       await runtime?.dispose();
       await rm(directory, { recursive: true, force: true });
@@ -500,10 +418,7 @@ traceDescribe("spock trace runtime conformance", () => {
         { action: "write_token_conflict_p2", state: { t_payload: "P1", conflict_overwrote: false } },
         { action: "write_dependent", state: { dependent_done: true, causal_ok: strictlyAfter } },
       ];
-      const res = runSpockTrace("specs/write-ordering-idempotency.spock", "fixed", trace);
-      expect(res.status, res.output).toBe(0);
-      expect(res.report?.outcomeKind).toBe("matches");
-      expect(res.report?.matched).toBe(trace.length);
+      await expect(trace).toConformTo("specs/write-ordering-idempotency.spock", { model: "fixed" });
     } finally {
       await runtime?.dispose();
       await rm(directory, { recursive: true, force: true });
@@ -657,10 +572,7 @@ traceDescribe("spock trace runtime conformance", () => {
         { action: "s1_write_w2", state: { p_has_w2: true } },
         { action: "s1_read", state: { ryw_ok: s1SeesW1 && s2SeesW1 && s1SeesBoth } },
       ];
-      const res = runSpockTrace("specs/read-your-writes.spock", "trace_observed", rywTrace);
-      expect(res.status, res.output).toBe(0);
-      expect(res.report?.outcomeKind).toBe("matches");
-      expect(res.report?.matched).toBe(rywTrace.length);
+      await expect(rywTrace).toConformTo("specs/read-your-writes.spock", { model: "trace_observed" });
     } finally {
       await runtime?.dispose();
       await rm(directory, { recursive: true, force: true });

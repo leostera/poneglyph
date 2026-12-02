@@ -26,7 +26,8 @@
     "miniflare": "5.20261006.1-alpha",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
-    "vitest": "4.1.7"
+    "vitest": "4.1.7",
+    "vitest-spock": "^0.6.0"
   },
   "scripts": {
     "dev": "bun run --cwd examples/quickstart dev",

@@ -2632,17 +2632,6 @@
       }
     },
     {
-      "rule": "typescript/no-empty-catch",
-      "bindings": {},
-      "count": 4
-    },
-    {
-      "rule": "typescript/no-focused-tests",
-      "bindings": {
-        "Focused": "fit"
-      }
-    },
-    {
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
         "Text": "http://console.localhost"
