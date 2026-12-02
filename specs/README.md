@@ -15,8 +15,8 @@ spock test specs --no-cache  # fresh check without cache
 spock prove specs/projection-dlq.spock --model fixed_dlq_enabled  # unbounded Z3 inductive proof
 ```
 
-All 20 `fixed` models across all 19 specs (961 SMT obligations) are proved inductively by
-`bun run specs:prove` (`spock prove` via Z3; 19/20 also proved via cvc5), and
+All 20 `fixed` models across all 19 specs (1,218 SMT obligations) are proved inductively by
+`bun run specs:prove` on both Z3 (`SPOCK_SOLVER=z3`) and cvc5 (`SPOCK_SOLVER=cvc5`), and
 `packages/poneglyph/tests/node/spock-trace.test.ts` checks real Miniflare Worker + Durable Object
 runs against `projection-dlq.spock`, `write-ordering-idempotency.spock`, and
 `read-your-writes.spock` (using `hidden = [...]`, stdin `-`, and `--json`).
