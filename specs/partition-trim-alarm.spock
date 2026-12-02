@@ -116,6 +116,11 @@ impl State {
         }
     }
 
+    // Safety: while unarchived rows remain, an alarm stays scheduled so workerd retries refused reschedules.
+    fn alarm_armed_while_rows_remain(self) -> Bool {
+        !self.has_row || self.alarm_set
+    }
+
     // Every indexed row whose token window has passed is eventually archived and trimmed.
     fn eventually_trimmed() -> Temporal {
         leads_to(|s: State| s.has_row && s.window_passed, |s: State| !s.has_row)
@@ -128,6 +133,7 @@ model fixed {
     const FAULTS = 2;
     init = State::init;
     next = State::next;
+    invariants = [State::alarm_armed_while_rows_remain];
     properties = [State::eventually_trimmed];
     fairness = [weakly_fair(State::expire_window), weakly_fair(State::alarm_ok)];
 }
@@ -137,6 +143,7 @@ model unawaited_set_alarm {
     ..fixed;
     const AWAIT_ALARM_SET = false;
     const FAULTS = 1;
+    invariants = [];
     expect = property;
 }
 

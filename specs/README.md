@@ -15,11 +15,10 @@ spock test specs --no-cache  # fresh check without cache
 spock prove specs/projection-dlq.spock --model fixed_dlq_enabled  # unbounded Z3 inductive proof
 ```
 
-Ten `fixed` models (`manifest-monotonicity`, `partition-commit`, `projection-delivery`,
-`projection-dlq` enabled/disabled, `write-ordering-idempotency`, `token-claim-fencing`,
-`shard-flush`, `manifest-alarm`, `layout-evolution`) are also proved inductively by `spock prove`
-via Z3, and `packages/poneglyph/tests/node/spock-trace.test.ts` checks real Miniflare Worker +
-Durable Object runs against `projection-dlq.spock`, `write-ordering-idempotency.spock`, and
+All 20 `fixed` models across all 19 specs (961 SMT obligations) are proved inductively by
+`bun run specs:prove` (`spock prove` via Z3; 19/20 also proved via cvc5), and
+`packages/poneglyph/tests/node/spock-trace.test.ts` checks real Miniflare Worker + Durable Object
+runs against `projection-dlq.spock`, `write-ordering-idempotency.spock`, and
 `read-your-writes.spock` (using `hidden = [...]`, stdin `-`, and `--json`).
 
 The earlier TypeScript `tsmodel` specs (`partitioned-writes.ts`, `growing-partitions.ts`) were

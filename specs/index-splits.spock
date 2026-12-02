@@ -218,6 +218,17 @@ impl State {
         !self.manifest_from_s1 || self.manifest_bucket1 == 0
     }
 
+    // Inductive strengthening: shard 0 never drops bucket 1 before shard 1 has adopted and reported it,
+    // and while bucket 1 is active, either shard 1 reported segment 1 or shard 0's fallback still holds it.
+    fn split_handoff_state(self) -> Bool {
+        (self.s0_depth == 0 || self.s0_depth == 1)
+            && (self.s0_depth == 1 || (self.s0_bucket1 == 1 && self.db_s0_depth == 0 && self.db_s0_bucket1 == 1))
+            && (self.s0_depth == 0 || (self.s0_bucket1 == -1 && self.s1_adopted && self.db_s1_reported))
+            && (self.s1_adopted || (self.bucket1_active && !self.db_s1_reported && self.s1_bucket1 == -1))
+            && (!self.s1_adopted || self.s1_bucket1 == (if self.bucket1_active { 1 } else { -1 }))
+            && (!self.bucket1_active || ((!self.db_s1_reported || self.db_s1_bucket1 == 1) && (self.db_s1_reported || self.db_s0_bucket1 == 1)))
+    }
+
     // The split eventually completes and shard 1 reports to root.
     fn split_converges() -> Temporal {
         leads_to(|s: State| s.s0_depth == 0, |s: State| s.s0_depth == 1 && s.mem_s1_reported)
@@ -235,6 +246,7 @@ model fixed {
         State::root_memory_follows_storage,
         State::active_bucket_never_lost,
         State::empty_bucket_never_resurrected,
+        State::split_handoff_state,
     ];
     properties = [State::split_converges];
     fairness = [weakly_fair(State::adopt_and_drop), weakly_fair(State::s1_report)];

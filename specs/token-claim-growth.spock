@@ -101,6 +101,14 @@ impl State {
     fn no_duplicate_within_window(self) -> Bool {
         !(self.p0_stored_at != -1 && self.p1_stored)
     }
+
+    // Inductive strengthening: any P0 write happened at or before clock and before era 1 published,
+    // and P1 never stores before era 1 is published.
+    fn era_publish_bounds_p0(self) -> Bool {
+        self.p0_stored_at <= self.clock
+            && (self.growth == 2 || !self.p1_stored)
+            && (self.growth < 2 || self.p0_stored_at == -1 || self.p0_stored_at <= self.era1_at)
+    }
 }
 
 model fixed {
@@ -109,12 +117,13 @@ model fixed {
     const STAMP_AT_PUBLISH = true;
     init = State::init;
     next = State::next;
-    invariants = [State::no_duplicate_within_window];
+    invariants = [State::no_duplicate_within_window, State::era_publish_bounds_p0];
 }
 
 // Old code: era.at was stamped when pending was created, not when published.
 model stale_era_at_skips_claim {
     ..fixed;
     const STAMP_AT_PUBLISH = false;
+    invariants = [State::no_duplicate_within_window];
     expect = invariant(State::no_duplicate_within_window);
 }

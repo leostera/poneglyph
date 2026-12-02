@@ -163,6 +163,13 @@ impl State {
         ep1_ok && f2_ok && late_ok
     }
 
+    // Inductive strengthening: shard watermark never exceeds p0's closed epoch, and p1_has_f2 matches p0_layout_v == 2.
+    fn handoff_protocol_bounds(self) -> Bool {
+        self.shard_wm <= self.p0_closed
+            && (self.p1_has_f2 == (self.p0_layout_v == 2))
+            && (self.shard_layout_v == 1 || self.p0_layout_v == 2)
+    }
+
     fn all_indexed() -> Temporal {
         eventually(|s: State| s.shard_wm == 2 && s.watermark_complete())
     }
@@ -174,7 +181,7 @@ model fixed {
     const RECOVER_CLOSED_EPOCH = true;
     init = State::init;
     next = State::next;
-    invariants = [State::watermark_complete];
+    invariants = [State::watermark_complete, State::handoff_protocol_bounds];
     properties = [State::all_indexed];
     fairness = [
         weakly_fair(State::handoff_p0_ep1),
@@ -188,6 +195,7 @@ model fixed {
 model partial_epoch_advances_watermark {
     ..fixed;
     const SAFE_PARTIAL_EPOCH = false;
+    invariants = [State::watermark_complete];
     properties = [];
     fairness = [];
     expect = invariant(State::watermark_complete);
@@ -197,6 +205,7 @@ model partial_epoch_advances_watermark {
 model uncapped_growth_handoff {
     ..fixed;
     const CAP_FOR_OLD_LAYOUT = false;
+    invariants = [State::watermark_complete];
     properties = [];
     fairness = [];
     expect = invariant(State::watermark_complete);
@@ -206,6 +215,7 @@ model uncapped_growth_handoff {
 model restart_reopens_closed_epoch {
     ..fixed;
     const RECOVER_CLOSED_EPOCH = false;
+    invariants = [State::watermark_complete];
     properties = [];
     fairness = [];
     expect = invariant(State::watermark_complete);

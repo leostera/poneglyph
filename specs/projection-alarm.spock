@@ -192,6 +192,24 @@ impl State {
         all r in 1..self.cursor + 1 { r in self.delivered_after_replay }
     }
 
+    // Inductive strengthening: scan bounds stay within published_wm (1..=2) and match cursor while generation matches.
+    fn scan_state_consistent(self) -> Bool {
+        (self.published_wm == 1 || self.published_wm == 2)
+            && self.cursor >= 0
+            && self.cursor <= self.published_wm
+            && (self.scan_active == (self.alarm_state == 2))
+            && (!self.scan_active || (
+                self.scan_from_cursor >= 0
+                && self.scan_from_cursor <= self.published_wm
+                && (self.scan_target_wm == 1 || self.scan_target_wm == 2)
+                && self.scan_target_wm <= self.published_wm
+                && self.scan_from_cursor <= self.scan_target_wm
+                && self.scan_captured_gen <= self.generation
+                && (self.scan_captured_gen != self.generation || self.scan_from_cursor == self.cursor)
+            ))
+            && (self.stopped_once || !self.resumed_by_op)
+    }
+
     // Liveness: once watermark 2 is published, both rows 1 and 2 are eventually delivered.
     fn eventually_catches_up() -> Temporal {
         leads_to(|s: State| s.published_wm == 2, |s: State| (1 in s.delivered_after_replay) && (2 in s.delivered_after_replay))
@@ -204,7 +222,7 @@ model fixed {
     const GUARD_REPLAY_GENERATION = true;
     init = State::init;
     next = State::next;
-    invariants = [State::stop_is_never_clobbered, State::cursor_matches_delivered];
+    invariants = [State::stop_is_never_clobbered, State::cursor_matches_delivered, State::scan_state_consistent];
     properties = [State::eventually_catches_up];
     fairness = [
         weakly_fair(State::alarm_begin_scan),

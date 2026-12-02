@@ -148,6 +148,14 @@ impl State {
         self.r2_e1 >= self.r2_e1_max
     }
 
+    // Inductive strengthening: latest published version matches graph_wm (1..=2) and dominates R2.
+    fn latest_dominates_r2(self) -> Bool {
+        self.e1_latest == self.graph_wm
+            && (self.graph_wm == 1 || self.graph_wm == 2)
+            && self.e1_latest >= self.r2_e1_max
+            && self.r2_e1_max >= 0
+    }
+
     // Liveness: once backfill starts and wm=2 publishes, both entities eventually reach v2 in R2.
     fn both_entities_converge() -> Temporal {
         leads_to(|s: State| s.backfill_stage >= 1 && s.graph_wm == 2, |s: State| s.r2_e1 == 2 && s.r2_e2 == 2)
@@ -159,7 +167,7 @@ model fixed {
     const ANCHOR_LIVE_AT_START = true;
     init = State::init;
     next = State::next;
-    invariants = [State::r2_never_regresses];
+    invariants = [State::r2_never_regresses, State::latest_dominates_r2];
     properties = [State::both_entities_converge];
     fairness = [
         weakly_fair(State::start_backfill),
@@ -175,6 +183,7 @@ model fixed {
 model r2_writes_stale_snapshot {
     ..fixed;
     const R2_READS_LATEST = false;
+    invariants = [State::r2_never_regresses];
     expect = invariant(State::r2_never_regresses);
 }
 

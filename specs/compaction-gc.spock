@@ -162,6 +162,42 @@ impl State {
         self.reader_segments <= self.r2
     }
 
+    // Inductive strengthening: retirement grace only arms after the manifest drops {1, 2},
+    // so any reader still holding {1, 2} started before the grace timer armed and expires first.
+    fn gc_protocol_state(self) -> Bool {
+        let pre_compact = !self.compacted
+            && self.r2 == {1, 2}
+            && self.shard_live == {1, 2}
+            && self.shard_seq == 1
+            && self.retired_seq == 0
+            && self.retired_age == -1
+            && self.root_reported == {1, 2}
+            && self.root_reported_seq == 1
+            && self.manifest == {1, 2}
+            && self.manifest_seq == 1;
+        let post_compact = self.compacted
+            && (3 in self.r2)
+            && self.shard_live == {3}
+            && self.shard_seq == 2
+            && self.retired_seq == 2
+            && (self.root_reported_seq == 1 || self.root_reported_seq == 2)
+            && (self.manifest_seq == 1 || self.manifest_seq == 2)
+            && self.manifest_seq <= self.root_reported_seq
+            && (self.root_reported_seq == 1 || self.root_reported == {3})
+            && (self.root_reported_seq == 2 || self.root_reported == {1, 2})
+            && (self.manifest_seq == 1 || self.manifest == {3})
+            && (self.manifest_seq == 2 || self.manifest == {1, 2});
+        let grace_ok = self.retired_age == -1
+            || (self.compacted && self.manifest_seq >= self.retired_seq && self.retired_age >= 0 && self.retired_age <= GRACE);
+        let reader_ok = (self.reader_age == -1 && self.reader_segments == {})
+            || (self.reader_age >= 0 && self.reader_age <= READER_TTL
+                && (self.reader_segments == {3} || self.reader_segments == {1, 2}));
+        let old_reader_ages_first = !(1 in self.reader_segments || 2 in self.reader_segments)
+            || self.retired_age == -1
+            || self.reader_age >= self.retired_age;
+        (pre_compact || post_compact) && grace_ok && reader_ok && old_reader_ages_first
+    }
+
     // Once compacted, the retired segments are eventually reclaimed from R2.
     fn retired_eventually_deleted() -> Temporal {
         leads_to(|s: State| s.compacted, |s: State| !(1 in s.r2) && !(2 in s.r2))
@@ -174,7 +210,7 @@ model fixed {
     const WAIT_FOR_MANIFEST = true;
     init = State::init;
     next = State::next;
-    invariants = [State::manifest_segments_exist, State::reader_segments_exist];
+    invariants = [State::manifest_segments_exist, State::reader_segments_exist, State::gc_protocol_state];
     properties = [State::retired_eventually_deleted];
     fairness = [
         weakly_fair(State::report),
@@ -188,6 +224,7 @@ model fixed {
 model deletes_before_manifest {
     ..fixed;
     const WAIT_FOR_MANIFEST = false;
+    invariants = [State::manifest_segments_exist, State::reader_segments_exist];
     properties = [];
     fairness = [];
     expect = invariant(State::manifest_segments_exist);

@@ -171,6 +171,11 @@ impl State {
         !(0 in self.delivered) && !self.index_bf_stale_completed
     }
 
+    // Inductive strengthening: cursor stays at or past since-1 (14) and active-index backfill is cleared on start.
+    fn cursor_floor_and_reset(self) -> Bool {
+        self.last_ts >= 14 && (!self.started || !self.index_bf_running)
+    }
+
     // Eventually delivers both txB (1) and txC (2).
     fn eventually_delivers_all_since() -> Temporal {
         eventually(|s: State| 1 in s.delivered && 2 in s.delivered)
@@ -183,7 +188,7 @@ model fixed {
     const RESET_INDEX_BACKFILL = true;
     init = State::init;
     next = State::next;
-    invariants = [State::safe_range_and_no_race];
+    invariants = [State::safe_range_and_no_race, State::cursor_floor_and_reset];
     properties = [State::eventually_delivers_all_since];
     fairness = [
         weakly_fair(State::start_time_backfill),
@@ -212,6 +217,7 @@ model skips_archived_chunks {
 model stale_index_backfill_races_log_backfill {
     ..fixed;
     const RESET_INDEX_BACKFILL = false;
+    invariants = [State::safe_range_and_no_race];
     properties = [];
     fairness = [];
     expect = invariant(State::safe_range_and_no_race);

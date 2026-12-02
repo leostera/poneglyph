@@ -179,6 +179,22 @@ impl State {
         self.ryw_ok
     }
 
+    // Inductive strengthening: manifest/cache/floor monotonicity and session read-token coverage.
+    fn token_and_manifest_bounds(self) -> Bool {
+        self.cache_wm <= self.r2_wm
+            && self.p_floor <= self.r2_wm
+            && (self.r2_wm < 1 || self.p_has_w1)
+            && (self.r2_wm < 2 || self.p_has_w2)
+            && (self.s1_after != 0 || (!self.p_has_w1 && !self.p_has_w2 && self.s1_token_wm == 0 && !self.s1_parts_has_p))
+            && (self.s1_after < 1 || self.p_has_w1)
+            && (self.s1_after < 2 || self.p_has_w2)
+            && (self.p_has_w2 == (self.s1_after == 2))
+            && (self.p_has_w1 == (self.s1_after >= 1))
+            && self.s1_token_wm <= self.r2_wm
+            && (self.s1_after == 0 || self.s1_parts_has_p || self.s1_token_wm >= self.s1_after)
+            && (!self.s2_acked_w1 || (self.r2_wm >= 1 && self.s2_token_wm >= 1 && self.s2_token_wm <= self.r2_wm))
+    }
+
     fn done(self) -> Bool {
         self.r2_wm == 2 && self.s2_acked_w1
     }
@@ -190,7 +206,7 @@ model fixed {
     const CROSS_SESSION_WAITS = true;
     init = State::init;
     next = State::next;
-    invariants = [State::read_your_writes];
+    invariants = [State::read_your_writes, State::token_and_manifest_bounds];
     deadlock = false;
 }
 
@@ -210,6 +226,7 @@ model trace_observed {
 model trusts_stale_cache {
     ..fixed;
     const BYPASS_STALE_CACHE = false;
+    invariants = [State::read_your_writes];
     expect = invariant(State::read_your_writes);
 }
 
@@ -217,6 +234,7 @@ model trusts_stale_cache {
 model ignores_trimmed_tail {
     ..fixed;
     const RESTART_ON_TRIM = false;
+    invariants = [State::read_your_writes];
     expect = invariant(State::read_your_writes);
 }
 
@@ -224,5 +242,6 @@ model ignores_trimmed_tail {
 model cross_session_skips_wait {
     ..fixed;
     const CROSS_SESSION_WAITS = false;
+    invariants = [State::read_your_writes];
     expect = invariant(State::read_your_writes);
 }

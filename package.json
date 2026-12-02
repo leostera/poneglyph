@@ -39,6 +39,7 @@
     "test": "bun run test:battery",
     "check": "bun run test:battery",
     "specs:check": "spock test specs",
+    "specs:prove": "sh specs/prove.sh",
     "anvil:check": "anvil check"
   }
 }
