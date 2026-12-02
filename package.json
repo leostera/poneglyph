@@ -39,6 +39,6 @@
     "test": "bun run test:battery",
     "check": "bun run test:battery",
     "specs:check": "tsmodel check",
-    "specs:spock": "sh specs/check.sh"
+    "specs:spock": "spock test specs"
   }
 }

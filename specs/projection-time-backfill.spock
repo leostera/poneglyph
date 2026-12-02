@@ -1,0 +1,218 @@
+// Time-bounded projection backfill (`backfill({ since })`) across archived R2 log chunks,
+// live SQLite rows, mid-epoch group-commit rows, and concurrent active-index backfill
+// (packages/poneglyph/src/storage/projection.ts `backfillFromLog` and `scanLiveChanges`).
+//
+// Partition has 2 rows:
+//   seq=1 (epoch 1): holds tx A (ts=10 < since=15) AND tx B (ts=15 >= since=15) in the same 50ms epoch!
+//   seq=2 (epoch 2): holds tx C (ts=25 >= since=15).
+//
+// Invariants:
+//   - Starting `backfill({ since: 15 })` must deliver BOTH tx B (in seq=1) and tx C (in seq=2),
+//     never deliver tx A (ts=10 < 15), and never let a stale active-index backfill race it.
+
+const QUERY_PREV_EPOCH: Bool;
+const CHECK_ARCHIVED_FRONTIER: Bool;
+const RESET_INDEX_BACKFILL: Bool;
+
+type Tx = 0..3; // 0 = txA (ts=10, ep=1, seq=1), 1 = txB (ts=15, ep=1, seq=1), 2 = txC (ts=25, ep=2, seq=2)
+
+struct State {
+    // Partition archival state: archived_seq = 0 (all in SQLite), 1 (seq=1 in R2 chunk), or 2 (both in R2).
+    archived_seq: 0..=2,
+    // Whether an active-index backfill was running before time-bounded backfill started.
+    index_bf_running: Bool,
+    index_bf_stale_completed: Bool,
+    // Projection cursor state after time-bounded backfill starts.
+    started: Bool,
+    last_seq: 0..=2,
+    last_ts: 0..=25,
+    last_chunk_seq: 0..=2,
+    delivered: Set<Tx>,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            archived_seq: 0,
+            index_bf_running: true,
+            index_bf_stale_completed: false,
+            started: false,
+            last_seq: 2,
+            last_ts: 25,
+            last_chunk_seq: 2,
+            delivered: {},
+        }
+    }
+
+    // Partition archives seq=1 (or seq=1..2) to R2 chunks before or during backfill.
+    action archive_seq1(self) -> State {
+        require self.archived_seq == 0;
+        Self { ..self, archived_seq: 1 }
+    }
+
+    action archive_seq2(self) -> State {
+        require self.archived_seq == 1;
+        Self { ..self, archived_seq: 2 }
+    }
+
+    // Operator runs `backfill({ since: 15 })` where epochOf(15) = 1.
+    action start_time_backfill(self) -> State {
+        require !self.started;
+        // PartitionDO.logHead(wm):
+        //   - If QUERY_PREV_EPOCH: asks for epoch <= 0 -> returns head.seq = 0 (if SQLite has none) or archived.
+        //   - If !QUERY_PREV_EPOCH (BUG): asks for epoch <= 1 -> if seq=1 is still in SQLite, returns head.seq = 1!
+        let head_seq = if QUERY_PREV_EPOCH {
+            // No row has epoch_max <= 0, so logHead falls back to archived_seq.
+            self.archived_seq
+        } else {
+            // Row seq=1 has epoch_max == 1 <= 1!
+            if self.archived_seq == 0 { 1 } else { self.archived_seq }
+        };
+        let next_last_seq = if CHECK_ARCHIVED_FRONTIER {
+            if head_seq > self.archived_seq { head_seq } else { 0 }
+        } else {
+            // BUG: blindly uses head_seq even when head_seq <= archived_seq!
+            head_seq
+        };
+        Self {
+            ..self,
+            started: true,
+            last_seq: next_last_seq,
+            last_ts: 14, // since - 1 = 14
+            last_chunk_seq: 0,
+            index_bf_running: if RESET_INDEX_BACKFILL { false } else { self.index_bf_running },
+        }
+    }
+
+    // Scan archived R2 chunks past last_chunk_seq (matches readLogChunksAfter(last_chunk_key)).
+    action scan_chunks(self) -> State {
+        require self.started && self.last_chunk_seq < self.archived_seq;
+        let from_seq1 = if self.last_seq < 1 {
+            // seq=1 holds txA (ts=10) and txB (ts=15); filter by ts > last_ts!
+            let a = if 10 > self.last_ts { {0} } else { {} };
+            let b = if 15 > self.last_ts { {1} } else { {} };
+            a | b
+        } else {
+            {}
+        };
+        let from_seq2 = if self.archived_seq >= 2 && self.last_seq < 2 {
+            if 25 > self.last_ts { {2} } else { {} }
+        } else {
+            {}
+        };
+        let next_seq = if self.archived_seq > self.last_seq { self.archived_seq } else { self.last_seq };
+        let next_ts = if self.archived_seq >= 2 && self.last_ts < 25 {
+            25
+        } else if self.last_seq < 1 && self.last_ts < 15 {
+            15
+        } else {
+            self.last_ts
+        };
+        Self {
+            ..self,
+            last_chunk_seq: self.archived_seq,
+            last_seq: next_seq,
+            last_ts: next_ts,
+            delivered: self.delivered | from_seq1 | from_seq2,
+        }
+    }
+
+    // Scan live SQLite rows strictly past last_seq.
+    action scan_sqlite(self) -> State {
+        require self.started && self.last_chunk_seq >= self.archived_seq && self.last_seq < 2;
+        let next_row = self.last_seq + 1;
+        // Can only read next_row from SQLite if it wasn't archived already.
+        require next_row > self.archived_seq;
+        let got = if next_row == 1 {
+            let a = if 10 > self.last_ts { {0} } else { {} };
+            let b = if 15 > self.last_ts { {1} } else { {} };
+            a | b
+        } else {
+            if 25 > self.last_ts { {2} } else { {} }
+        };
+        let next_ts = if next_row == 1 && self.last_ts < 15 {
+            15
+        } else if next_row == 2 && self.last_ts < 25 {
+            25
+        } else {
+            self.last_ts
+        };
+        Self {
+            ..self,
+            last_seq: next_row,
+            last_ts: next_ts,
+            delivered: self.delivered | got,
+        }
+    }
+
+    // An old active-index backfill step tries to run after time-bounded backfill started.
+    action step_stale_index_backfill(self) -> State {
+        require self.started && self.index_bf_running;
+        Self {
+            ..self,
+            index_bf_running: false,
+            index_bf_stale_completed: true,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.archive_seq1(),
+            self.archive_seq2(),
+            self.start_time_backfill(),
+            self.scan_chunks(),
+            self.scan_sqlite(),
+            self.step_stale_index_backfill(),
+        }
+    }
+
+    // Never delivers txA (ts=10 < since=15), and stale index backfill never runs after log backfill starts.
+    fn safe_range_and_no_race(self) -> Bool {
+        !(0 in self.delivered) && !self.index_bf_stale_completed
+    }
+
+    // Eventually delivers both txB (1) and txC (2).
+    fn eventually_delivers_all_since() -> Temporal {
+        eventually(|s: State| 1 in s.delivered && 2 in s.delivered)
+    }
+}
+
+model fixed {
+    const QUERY_PREV_EPOCH = true;
+    const CHECK_ARCHIVED_FRONTIER = true;
+    const RESET_INDEX_BACKFILL = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::safe_range_and_no_race];
+    properties = [State::eventually_delivers_all_since];
+    fairness = [
+        weakly_fair(State::start_time_backfill),
+        weakly_fair(State::scan_chunks),
+        weakly_fair(State::scan_sqlite),
+    ];
+    deadlock = false;
+}
+
+// Bug 1 (real bug caught in v0.5.0!): querying logHead(sinceEpoch) instead of logHead(sinceEpoch - 1)
+// skips seq=1 when seq=1 straddles `since` inside the same 50ms epoch, dropping txB!
+model log_head_uses_since_epoch {
+    ..fixed;
+    const QUERY_PREV_EPOCH = false;
+    expect = property;
+}
+
+// Bug 2: blindly taking head.seq without checking `head.seq > head.archived` skips archived chunks!
+model skips_archived_chunks {
+    ..fixed;
+    const CHECK_ARCHIVED_FRONTIER = false;
+    expect = property;
+}
+
+// Bug 3: failing to reset active-index backfill when starting log backfill lets the old backfill race it.
+model stale_index_backfill_races_log_backfill {
+    ..fixed;
+    const RESET_INDEX_BACKFILL = false;
+    properties = [];
+    fairness = [];
+    expect = invariant(State::safe_range_and_no_race);
+}

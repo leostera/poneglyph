@@ -114,10 +114,7 @@ model fixed {
 
 // Old code: era.at was stamped when pending was created, not when published.
 model stale_era_at_skips_claim {
-    const WINDOW = 2;
-    const MAX_CLOCK = 4;
+    ..fixed;
     const STAMP_AT_PUBLISH = false;
-    init = State::init;
-    next = State::next;
-    invariants = [State::no_duplicate_within_window];
+    expect = invariant(State::no_duplicate_within_window);
 }

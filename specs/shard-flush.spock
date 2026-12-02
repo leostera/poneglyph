@@ -97,12 +97,9 @@ model fixed {
 
 // As before the fix: the flush takes its watermark before the transaction commits.
 model takes_the_watermark_first {
-    const E = 3;
+    ..fixed;
     const FAULTS = 1;
     const TAKES_AFTER_COMMIT = false;
-    init = State::init;
-    next = State::next;
     invariants = [State::readers_see_every_fact];
-    properties = [State::indexes_every_fact];
-    fairness = [weakly_fair(State::flush), weakly_fair(State::publish)];
+    expect = invariant(State::readers_see_every_fact);
 }

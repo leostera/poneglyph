@@ -1,0 +1,182 @@
+// GraphRootDO layout evolution: mutual exclusion between partition growth and shard splits,
+// root restart recovery with `pending !== null`, and idempotent partition-0 installation
+// (packages/poneglyph/src/storage/root.ts and partition.ts).
+
+const BLOCK_SPLIT_WHILE_PENDING: Bool;
+const PERSIST_PENDING_ON_RESTART: Bool;
+const IDEMPOTENT_P0_INSTALL: Bool;
+
+struct State {
+    // Current published layout on root.
+    root_version: 1..=3,
+    root_partitions: 1..=2,
+    root_shards: 1..=2,
+    // Pending growth (not yet published to root.current).
+    pending_mem: Bool,
+    pending_sql: Bool,
+    // Partition 0's installed layout version and chosen era_since (0 = not installed).
+    p0_version: 1..=2,
+    p0_since: 0..=2,
+    // Root's published era_since (0 = no growth published yet).
+    root_since: 0..=2,
+    // Whether shard split has been applied to root_shards.
+    split_applied: Bool,
+    // Whether root restarted once (bounds faults).
+    restarted: Bool,
+    // Wall clock epoch on partition 0 (advances between retries).
+    clock: 1..=2,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            root_version: 1,
+            root_partitions: 1,
+            root_shards: 1,
+            pending_mem: false,
+            pending_sql: false,
+            p0_version: 1,
+            p0_since: 0,
+            root_since: 0,
+            split_applied: false,
+            restarted: false,
+            clock: 1,
+        }
+    }
+
+    // Wall clock advances on p0 (e.g. between a failed install and retry).
+    action tick_clock(self) -> State {
+        require self.clock == 1;
+        Self { ..self, clock: 2 }
+    }
+
+    // Root begins a partition growth (1 -> 2 partitions, version 2): writes `pending`.
+    action start_growth(self) -> State {
+        require self.root_partitions == 1 && !self.pending_mem && !self.pending_sql;
+        Self {
+            ..self,
+            pending_mem: true,
+            pending_sql: PERSIST_PENDING_ON_RESTART,
+        }
+    }
+
+    // Root calls p0.install for the pending growth (may succeed on p0 before root crashes).
+    action p0_install(self) -> State {
+        require self.pending_mem && self.p0_version == 1;
+        Self {
+            ..self,
+            p0_version: 2,
+            p0_since: self.clock,
+        }
+    }
+
+    // Root finishes publishGrowth: calls p0.install (idempotent if p0 already installed v2) and commits root.current.
+    action publish_growth(self) -> State {
+        require self.pending_mem;
+        let chosen_since = if self.p0_version == 2 {
+            if IDEMPOTENT_P0_INSTALL { self.p0_since } else { self.clock }
+        } else {
+            self.clock
+        };
+        // Note: in root.ts, publishGrowth spreads `{ ...this.current!, version: next.version, eras }`
+        // and assumes no split happened while pending was non-null.
+        let next_shards = if BLOCK_SPLIT_WHILE_PENDING { self.root_shards } else { 1 };
+        Self {
+            ..self,
+            root_version: 2,
+            root_partitions: 2,
+            root_shards: next_shards,
+            pending_mem: false,
+            pending_sql: false,
+            p0_version: 2,
+            p0_since: if self.p0_version == 2 { self.p0_since } else { chosen_since },
+            root_since: chosen_since,
+        }
+    }
+
+    // Root applies a shard split (1 -> 2 shards).
+    action split_shard(self) -> State {
+        require !self.split_applied;
+        require !BLOCK_SPLIT_WHILE_PENDING || (!self.pending_mem && !self.pending_sql);
+        let next_v = if self.root_version < 3 { self.root_version + 1 } else { 3 };
+        Self {
+            ..self,
+            root_version: next_v,
+            root_shards: 2,
+            split_applied: true,
+        }
+    }
+
+    // Root crashes and reloads from SQLite.
+    action root_restart(self) -> State {
+        require !self.restarted && (self.pending_mem || self.p0_version == 2);
+        Self {
+            ..self,
+            pending_mem: self.pending_sql,
+            restarted: true,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.tick_clock(),
+            self.start_growth(),
+            self.p0_install(),
+            self.publish_growth(),
+            self.split_shard(),
+            self.root_restart(),
+        }
+    }
+
+    // 1. Once a shard split is applied, root_shards never regresses back to 1.
+    fn split_never_lost(self) -> Bool {
+        !self.split_applied || self.root_shards == 2
+    }
+
+    // 2. Once root publishes growth, its era_since matches what p0 installed.
+    fn era_since_agrees(self) -> Bool {
+        self.root_since == 0 || self.root_since == self.p0_since
+    }
+
+    // 3. If p0 installed v2, root eventually publishes growth (liveness).
+    fn installed_growth_published() -> Temporal {
+        leads_to(|s: State| s.p0_version == 2, |s: State| s.root_partitions == 2)
+    }
+}
+
+model fixed {
+    const BLOCK_SPLIT_WHILE_PENDING = true;
+    const PERSIST_PENDING_ON_RESTART = true;
+    const IDEMPOTENT_P0_INSTALL = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::split_never_lost, State::era_since_agrees];
+    properties = [State::installed_growth_published];
+    fairness = [weakly_fair(State::publish_growth)];
+    deadlock = false;
+}
+
+// Bug 1: allowing a shard split while a growth is pending lets publishGrowth overwrite root_shards.
+model split_during_pending_growth {
+    ..fixed;
+    const BLOCK_SPLIT_WHILE_PENDING = false;
+    properties = [];
+    fairness = [];
+    expect = invariant(State::split_never_lost);
+}
+
+// Bug 2: if pending is kept only in memory and not SQLite, a root restart after p0.install strands v2 on p0.
+model root_restart_forgets_pending {
+    ..fixed;
+    const PERSIST_PENDING_ON_RESTART = false;
+    expect = property;
+}
+
+// Bug 3: non-idempotent p0.install picks a new era_since on retry after root restart, disagreeing with p0.
+model non_idempotent_install {
+    ..fixed;
+    const IDEMPOTENT_P0_INSTALL = false;
+    properties = [];
+    fairness = [];
+    expect = invariant(State::era_since_agrees);
+}

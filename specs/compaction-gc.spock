@@ -186,10 +186,9 @@ model fixed {
 
 // As before the fix: the grace clock starts at compaction, before the manifest drops the segments.
 model deletes_before_manifest {
-    const GRACE = 2;
-    const READER_TTL = 1;
+    ..fixed;
     const WAIT_FOR_MANIFEST = false;
-    init = State::init;
-    next = State::next;
-    invariants = [State::manifest_segments_exist, State::reader_segments_exist];
+    properties = [];
+    fairness = [];
+    expect = invariant(State::manifest_segments_exist);
 }

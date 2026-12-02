@@ -406,6 +406,25 @@ describe("projections (storage & built-in R2 exporter)", () => {
     expect(detail.events.some((e) => e.kind === "backfill_started" && e.detail?.startsWith("since "))).toBe(true);
   });
 
+  it("re-delivers a write that shares a 50ms epoch with `since` (specs/projection-time-backfill.spock)", async () => {
+    forgetLayouts();
+    const graph = "proj-r2";
+    await createGraph(testEnv, graph, { partitions: 1, shards: 1 });
+    // Single write whose ts lies inside epoch E; backfill since `w1.key.ts` (same epoch E) must NOT skip it!
+    const w1 = await transact(testEnv, graph, { facts: [textFact("onepiece:character:same-epoch", "onepiece:name", "SameEpoch")] });
+    await waitForWatermark(graph, epochOf(w1.key.ts));
+    await waitForProjection(graph, "r2-all", (s) => s.cursorWatermark >= epochOf(w1.key.ts) && s.counters.pendingBatches === 0);
+
+    await testEnv.PROJECTION_R2_0.delete(projectionEntityKey("entities/", graph, "onepiece:character:same-epoch"));
+    expect(await readR2Doc("entities/", graph, "onepiece:character:same-epoch")).toBeNull();
+
+    const stub = projectionStub(testEnv, graph, "r2-all");
+    await stub.backfill({ graph, projection: "r2-all", since: w1.key.ts });
+    await waitForProjection(graph, "r2-all", (s) => s.cursorWatermark >= epochOf(w1.key.ts) && s.counters.pendingBatches === 0);
+
+    expect((await readR2Doc("entities/", graph, "onepiece:character:same-epoch"))?.facts.length).toBe(1);
+  });
+
   it("re-delivers every entity on replayFromStart after R2 export is cleared, and preserves concurrent stop()", async () => {
     forgetLayouts();
     const graph = "proj-r2";

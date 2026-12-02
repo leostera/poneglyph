@@ -173,36 +173,14 @@ model fixed {
 
 // Bug 1: R2 exporter reads facts at batch.watermark instead of latest manifest, clobbering v2 with v1.
 model r2_writes_stale_snapshot {
+    ..fixed;
     const R2_READS_LATEST = false;
-    const ANCHOR_LIVE_AT_START = true;
-    init = State::init;
-    next = State::next;
-    invariants = [State::r2_never_regresses];
-    properties = [State::both_entities_converge];
-    fairness = [
-        weakly_fair(State::start_backfill),
-        weakly_fair(State::live_write_wm2),
-        weakly_fair(State::scan_live),
-        weakly_fair(State::deliver_backfill_e1),
-        weakly_fair(State::deliver_live_e1),
-        weakly_fair(State::deliver_live_e2),
-    ];
+    expect = invariant(State::r2_never_regresses);
 }
 
 // Bug 2: anchoring live cursor after backfill finishes drops entity 2 written mid-backfill.
 model live_cursor_after_backfill {
-    const R2_READS_LATEST = true;
+    ..fixed;
     const ANCHOR_LIVE_AT_START = false;
-    init = State::init;
-    next = State::next;
-    invariants = [State::r2_never_regresses];
-    properties = [State::both_entities_converge];
-    fairness = [
-        weakly_fair(State::start_backfill),
-        weakly_fair(State::live_write_wm2),
-        weakly_fair(State::scan_live),
-        weakly_fair(State::deliver_backfill_e1),
-        weakly_fair(State::deliver_live_e1),
-        weakly_fair(State::deliver_live_e2),
-    ];
+    expect = property;
 }

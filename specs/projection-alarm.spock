@@ -216,51 +216,23 @@ model fixed {
 
 // Bug 1: wake() relies on getAlarm() during a running alarm and drops watermark 2!
 model wake_trusts_running_get_alarm {
+    ..fixed;
     const TRACK_RUNNING_ALARM = false;
-    const FRESH_META_ON_COMMIT = true;
-    const GUARD_REPLAY_GENERATION = true;
-    init = State::init;
-    next = State::next;
-    invariants = [State::stop_is_never_clobbered, State::cursor_matches_delivered];
-    properties = [State::eventually_catches_up];
-    fairness = [
-        weakly_fair(State::alarm_begin_scan),
-        weakly_fair(State::publish_wm2_and_wake),
-        weakly_fair(State::op_start),
-        weakly_fair(State::alarm_finish_scan),
-    ];
+    expect = property;
 }
 
 // Bug 2: scanLiveChanges() spreads stale meta captured before await, silently undoing stop()!
 model stale_meta_undoes_stop {
-    const TRACK_RUNNING_ALARM = true;
+    ..fixed;
     const FRESH_META_ON_COMMIT = false;
-    const GUARD_REPLAY_GENERATION = true;
-    init = State::init;
-    next = State::next;
     invariants = [State::stop_is_never_clobbered];
-    properties = [State::eventually_catches_up];
-    fairness = [
-        weakly_fair(State::alarm_begin_scan),
-        weakly_fair(State::publish_wm2_and_wake),
-        weakly_fair(State::op_start),
-        weakly_fair(State::alarm_finish_scan),
-    ];
+    expect = invariant(State::stop_is_never_clobbered);
 }
 
 // Bug 3: in-flight scan commits pre-reset cursor after replayFromStart(), skipping row 1!
 model stale_scan_overwrites_replay {
-    const TRACK_RUNNING_ALARM = true;
-    const FRESH_META_ON_COMMIT = true;
+    ..fixed;
     const GUARD_REPLAY_GENERATION = false;
-    init = State::init;
-    next = State::next;
     invariants = [State::cursor_matches_delivered];
-    properties = [State::eventually_catches_up];
-    fairness = [
-        weakly_fair(State::alarm_begin_scan),
-        weakly_fair(State::publish_wm2_and_wake),
-        weakly_fair(State::op_start),
-        weakly_fair(State::alarm_finish_scan),
-    ];
+    expect = invariant(State::cursor_matches_delivered);
 }

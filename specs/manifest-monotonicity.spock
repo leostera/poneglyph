@@ -146,9 +146,8 @@ model fixed {
 }
 
 model overwrites_r2_watermark {
+    ..fixed;
     const SYNC_R2_ON_BOOT = false;
     const FAULTS = 1;
-    init = State::init;
-    next = State::next;
-    invariants = [State::r2_watermark_monotonic];
+    expect = invariant(State::r2_watermark_monotonic);
 }

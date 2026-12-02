@@ -289,69 +289,24 @@ model fixed {
 
 // Bug 1: listing R2 chunks with startAfter=last_seq skips chunk [1..2] after row 1 was read from SQLite.
 model list_from_seq_skips_chunk {
+    ..fixed;
     const USE_CHUNK_CURSOR = false;
-    const ATOMIC_ENQUEUE = true;
-    const TRACK_WAKE = true;
-    const MAX_ATTEMPTS = 2;
     const FAULTS = 1;
-    init = State::init;
-    next = State::next;
-    invariants = [State::no_lost_rows];
-    properties = [State::eventually_all_delivered];
-    fairness = [
-        weakly_fair(State::publish_wm2),
-        weakly_fair(State::root_wake_ok),
-        weakly_fair(State::scan_next_row),
-        weakly_fair(State::heal_sink),
-        weakly_fair(State::deliver_ok),
-        weakly_fair(State::deliver_fail),
-        weakly_fair(State::replay_dead_letters),
-        weakly_fair(State::resume_proj),
-    ];
+    expect = property;
 }
 
 // Bug 2: advancing cursor before durably persisting pending batch loses rows on restart.
 model advance_cursor_before_persist {
-    const USE_CHUNK_CURSOR = true;
+    ..fixed;
     const ATOMIC_ENQUEUE = false;
-    const TRACK_WAKE = true;
-    const MAX_ATTEMPTS = 2;
     const FAULTS = 1;
-    init = State::init;
-    next = State::next;
-    invariants = [State::no_lost_rows];
-    properties = [State::eventually_all_delivered];
-    fairness = [
-        weakly_fair(State::publish_wm2),
-        weakly_fair(State::root_wake_ok),
-        weakly_fair(State::scan_next_row),
-        weakly_fair(State::heal_sink),
-        weakly_fair(State::deliver_ok),
-        weakly_fair(State::deliver_fail),
-        weakly_fair(State::replay_dead_letters),
-        weakly_fair(State::resume_proj),
-    ];
+    expect = invariant(State::no_lost_rows);
 }
 
 // Bug 3: fire-and-forget wake() loses the final manifest notification when the graph goes idle.
 model untracked_wake_loss {
-    const USE_CHUNK_CURSOR = true;
-    const ATOMIC_ENQUEUE = true;
+    ..fixed;
     const TRACK_WAKE = false;
-    const MAX_ATTEMPTS = 2;
     const FAULTS = 1;
-    init = State::init;
-    next = State::next;
-    invariants = [State::no_lost_rows];
-    properties = [State::eventually_all_delivered];
-    fairness = [
-        weakly_fair(State::publish_wm2),
-        weakly_fair(State::root_wake_ok),
-        weakly_fair(State::scan_next_row),
-        weakly_fair(State::heal_sink),
-        weakly_fair(State::deliver_ok),
-        weakly_fair(State::deliver_fail),
-        weakly_fair(State::replay_dead_letters),
-        weakly_fair(State::resume_proj),
-    ];
+    expect = property;
 }

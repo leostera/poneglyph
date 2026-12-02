@@ -1,0 +1,147 @@
+// LWW segment compaction and concurrent snapshot reads
+// (packages/poneglyph/src/storage/shard.ts `compact` & `compactionRun`, `source.ts`).
+//
+// One fact tuple has 3 segments in a bucket:
+//   seg0 (epoch 1): Assert at ts=1
+//   seg1 (epoch 2): Assert at ts=2
+//   seg2 (epoch 3): Retract at ts=3
+//
+// Invariants:
+//   - A partial merge (run.start > 0, i.e. merging seg1 + seg2 without seg0) MUST preserve
+//     the retraction tombstone (`lastWrites`), or seg0's Assert resurrects!
+//   - Compaction MUST NOT merge any segment with maxEpoch > graph_wm, or a reader evaluating
+//     LWW at graph_wm=2 loses the ts=2 Assert that was overwritten by ts=3 Retract.
+
+const KEEP_TOMBSTONE_PARTIAL: Bool;
+const RESPECT_GRAPH_WM: Bool;
+
+type Entry = | Empty | Assert(Int) | Retract(Int)
+
+struct State {
+    graph_wm: 2..=3,
+    // Each slot represents one live segment in the bucket (Empty = merged away).
+    s0: Entry,
+    s1: Entry,
+    s2: Entry,
+    merged_partial: Bool,
+    merged_full: Bool,
+}
+
+fn entry_ts(e: Entry) -> Int {
+    match e {
+        Empty => 0,
+        Assert(t) => t,
+        Retract(t) => t,
+    }
+}
+
+fn entry_active(e: Entry) -> Bool {
+    match e {
+        Empty => false,
+        Assert(_) => true,
+        Retract(_) => false,
+    }
+}
+
+// Keep only entries at or below wm, and return the one with the largest ts (LWW).
+fn lww_at(s0: Entry, s1: Entry, s2: Entry, wm: Int) -> Entry {
+    let c0 = if entry_ts(s0) <= wm { s0 } else { Empty };
+    let c1 = if entry_ts(s1) <= wm { s1 } else { Empty };
+    let c2 = if entry_ts(s2) <= wm { s2 } else { Empty };
+    let best01 = if entry_ts(c1) > entry_ts(c0) { c1 } else { c0 };
+    if entry_ts(c2) > entry_ts(best01) { c2 } else { best01 }
+}
+
+impl State {
+    action init() -> State {
+        State {
+            graph_wm: 2,
+            s0: Assert(1),
+            s1: Assert(2),
+            s2: Retract(3),
+            merged_partial: false,
+            merged_full: false,
+        }
+    }
+
+    // Root advances graph_wm from 2 to 3.
+    action advance_graph_wm(self) -> State {
+        require self.graph_wm == 2;
+        Self { ..self, graph_wm: 3 }
+    }
+
+    // Partial compaction: merge seg1 (ts=2 Assert) + seg2 (ts=3 Retract), leaving seg0 untouched.
+    action compact_partial(self) -> State {
+        require !self.merged_partial && !self.merged_full;
+        require !RESPECT_GRAPH_WM || entry_ts(self.s2) <= self.graph_wm;
+        let out = if KEEP_TOMBSTONE_PARTIAL { Retract(3) } else { Empty };
+        Self {
+            ..self,
+            s1: out,
+            s2: Empty,
+            merged_partial: true,
+        }
+    }
+
+    // Full compaction: merge all segments from index 0 (run.start == 0 -> resolveActive drops tombstone).
+    action compact_full(self) -> State {
+        require !self.merged_full;
+        let max_ts = if entry_ts(self.s2) > entry_ts(self.s1) { entry_ts(self.s2) } else { entry_ts(self.s1) };
+        require !RESPECT_GRAPH_WM || max_ts <= self.graph_wm;
+        // Full merge from oldest segment computes active set: Retract(3) cancels Assert(1) & Assert(2).
+        Self {
+            ..self,
+            s0: Empty,
+            s1: Empty,
+            s2: Empty,
+            merged_full: true,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.advance_graph_wm(),
+            self.compact_partial(),
+            self.compact_full(),
+        }
+    }
+
+    // A reader at graph_wm=2 MUST see Assert; at graph_wm=3 MUST see Retracted (not active).
+    fn snapshot_exact(self) -> Bool {
+        let winner = lww_at(self.s0, self.s1, self.s2, self.graph_wm);
+        if self.graph_wm == 2 {
+            entry_active(winner)
+        } else {
+            !entry_active(winner)
+        }
+    }
+
+    fn is_done(self) -> Bool {
+        self.graph_wm == 3 && self.merged_full
+    }
+}
+
+model fixed {
+    const KEEP_TOMBSTONE_PARTIAL = true;
+    const RESPECT_GRAPH_WM = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::snapshot_exact];
+    terminal = State::is_done;
+}
+
+// Bug 1: partial merge (run.start > 0) uses resolveActive and drops the retraction tombstone,
+// resurrecting seg0's Assert(1) at graph_wm = 3!
+model drops_tombstones_on_partial_merge {
+    ..fixed;
+    const KEEP_TOMBSTONE_PARTIAL = false;
+    expect = invariant(State::snapshot_exact);
+}
+
+// Bug 2: compaction merges seg2 (epoch 3) while graph_wm is still 2, erasing the Assert(2)
+// needed by concurrent readers at graph_wm = 2!
+model merges_above_graph_watermark {
+    ..fixed;
+    const RESPECT_GRAPH_WM = false;
+    expect = invariant(State::snapshot_exact);
+}

@@ -242,34 +242,34 @@ model fixed {
 
 // Bug 1: root.report mutates in-memory shards before SQLite succeeds.
 model root_mutates_before_sql {
+    ..fixed;
     const ROOT_STORES_BEFORE_MEMORY = false;
-    const FALLBACK_ONLY_IF_OWNER_MISSING = true;
-    const REPEATED_ADOPT_REPORTS = true;
     const FAULTS = 1;
-    init = State::init;
-    next = State::next;
     invariants = [State::root_memory_follows_storage];
+    properties = [];
+    fairness = [];
+    expect = invariant(State::root_memory_follows_storage);
 }
 
 // Bug 2: manifestBuckets falls back on missing bucket key instead of missing owning shard,
 // resurrecting stale segments from shard 0 after shard 1 compacts bucket 1 to empty and restarts.
 model fallback_on_empty_bucket {
-    const ROOT_STORES_BEFORE_MEMORY = true;
+    ..fixed;
     const FALLBACK_ONLY_IF_OWNER_MISSING = false;
-    const REPEATED_ADOPT_REPORTS = true;
     const FAULTS = 0;
-    init = State::init;
-    next = State::next;
     invariants = [State::empty_bucket_never_resurrected];
+    properties = [];
+    fairness = [];
+    expect = invariant(State::empty_bucket_never_resurrected);
 }
 
 // Bug 3: repeated adopt skips reporting to root, so shard 0 drops bucket 1 before root hears from shard 1.
 model repeated_adopt_skips_report {
-    const ROOT_STORES_BEFORE_MEMORY = true;
-    const FALLBACK_ONLY_IF_OWNER_MISSING = true;
+    ..fixed;
     const REPEATED_ADOPT_REPORTS = false;
     const FAULTS = 1;
-    init = State::init;
-    next = State::next;
     invariants = [State::active_bucket_never_lost];
+    properties = [];
+    fairness = [];
+    expect = invariant(State::active_bucket_never_lost);
 }

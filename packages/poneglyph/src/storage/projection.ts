@@ -492,11 +492,14 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
     const now = Date.now();
     const sinceEpoch = sinceMs === 0 ? 0 : epochOf(sinceMs);
 
+    const prevEpoch = sinceMs === 0 ? 0 : Math.max(0, sinceEpoch - 1);
     const newCursors: PartitionCursor[] = [];
     if (sinceMs > 0 && partitions > 0) {
+      // Query strictly before `sinceEpoch` so rows inside the same 50ms epoch as `sinceMs`
+      // (which may contain transactions with `ts >= sinceMs`) are never skipped (specs/projection-time-backfill.spock).
       const heads = await Promise.all(
         Array.from({ length: partitions }, (_, p) =>
-          partitionStub(this.env, input.graph, p).logHead({ watermark: sinceEpoch }).then((head) => ({
+          partitionStub(this.env, input.graph, p).logHead({ watermark: prevEpoch }).then((head) => ({
             partition: p,
             // Only skip archived chunks when logHead found a row strictly past the archived frontier.
             lastSeq: head.seq > head.archived ? head.seq : 0,
@@ -513,7 +516,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> {
     const next: ProjectionMeta = {
       ...latest,
       status: "running",
-      cursorWatermark: sinceMs === 0 ? 0 : Math.min(watermark, sinceEpoch),
+      cursorWatermark: sinceMs === 0 ? 0 : Math.min(watermark, prevEpoch),
       knownWatermark: Math.max(latest.knownWatermark, watermark),
       knownPartitions: Math.max(latest.knownPartitions, partitions),
       backfillStatus: "idle",

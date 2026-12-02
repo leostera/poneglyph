@@ -1,0 +1,208 @@
+// ProjectionDO retry backoff, error-pause recovery, dead-letter queue, replay, and discard
+// (packages/poneglyph/src/storage/projection.ts `deliverDueBatches`, `start`, `replayDeadLetters`,
+// `discardDeadLetters`).
+//
+// Invariants:
+//   - Every batch is in at most one of {pending, dead_letters, delivered, discarded} (disjoint).
+//   - No batch is ever silently dropped: pending | dlq | delivered | discarded == ALL_BATCHES.
+//   - With deadLetter=false, exhausted retries pause in `Error` keeping the batch in `pending`,
+//     and `start()` resets attempts so delivery succeeds once the sink heals.
+
+const DLQ_ENABLED: Bool;
+const KEEP_BATCH_ON_ERROR: Bool;
+const REMOVE_FROM_DLQ_ON_REPLAY: Bool;
+const RESET_ATTEMPTS_ON_START: Bool;
+const MAX_ATTEMPTS: Int;
+
+type Batch = 0..2;
+type Status = | Running | Stopped | Error
+
+struct State {
+    status: Status,
+    sink_ok: Bool,
+    stopped_once: Bool,
+    pending: Set<Batch>,
+    attempts: Map<Batch, 0..=3>,
+    dlq: Set<Batch>,
+    delivered: Set<Batch>,
+    discarded: Set<Batch>,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            status: Running,
+            sink_ok: false,
+            stopped_once: false,
+            pending: {0, 1},
+            attempts: { b -> 0 for b: Batch },
+            dlq: {},
+            delivered: {},
+            discarded: {},
+        }
+    }
+
+    // Sink heals so future delivery attempts succeed.
+    action heal_sink(self) -> State {
+        require !self.sink_ok;
+        Self { ..self, sink_ok: true }
+    }
+
+    // Delivery attempt succeeds for a pending batch while running (only if attempts < MAX_ATTEMPTS).
+    action deliver_ok(self) -> State {
+        require self.status == Running && self.sink_ok;
+        let b = one_of(self.pending);
+        require self.attempts[b] < MAX_ATTEMPTS;
+        Self {
+            ..self,
+            pending: self.pending - {b},
+            delivered: self.delivered | {b},
+        }
+    }
+
+    // Delivery attempt fails while sink is down.
+    action deliver_fail(self) -> State {
+        require self.status == Running && !self.sink_ok;
+        let b = one_of(self.pending);
+        require self.attempts[b] < MAX_ATTEMPTS;
+        let a = self.attempts[b] + 1;
+        if a < MAX_ATTEMPTS {
+            Self { ..self, attempts: self.attempts.update(b, a) }
+        } else if DLQ_ENABLED {
+            Self {
+                ..self,
+                pending: self.pending - {b},
+                dlq: self.dlq | {b},
+                attempts: self.attempts.update(b, a),
+            }
+        } else {
+            let next_pending = if KEEP_BATCH_ON_ERROR { self.pending } else { self.pending - {b} };
+            Self {
+                ..self,
+                status: Error,
+                pending: next_pending,
+                attempts: self.attempts.update(b, a),
+            }
+        }
+    }
+
+    // Operator stops a running projection (bounded to once so operator cannot flap forever).
+    action op_stop(self) -> State {
+        require self.status == Running && !self.stopped_once;
+        Self { ..self, status: Stopped, stopped_once: true }
+    }
+
+    // Operator starts a stopped or errored projection.
+    action op_start(self) -> State {
+        require self.status != Running;
+        let next_attempts = if self.status == Error && RESET_ATTEMPTS_ON_START {
+            { b -> 0 for b: Batch }
+        } else {
+            self.attempts
+        };
+        Self { ..self, status: Running, attempts: next_attempts }
+    }
+
+    // Operator replays one batch from the dead-letter queue back to pending.
+    action op_replay_dlq(self) -> State {
+        let b = one_of(self.dlq);
+        let next_dlq = if REMOVE_FROM_DLQ_ON_REPLAY { self.dlq - {b} } else { self.dlq };
+        Self {
+            ..self,
+            dlq: next_dlq,
+            pending: self.pending | {b},
+            attempts: self.attempts.update(b, 0),
+        }
+    }
+
+    // Operator explicitly discards one batch from the dead-letter queue.
+    action op_discard_dlq(self) -> State {
+        let b = one_of(self.dlq);
+        Self {
+            ..self,
+            dlq: self.dlq - {b},
+            discarded: self.discarded | {b},
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.heal_sink(),
+            self.deliver_ok(),
+            self.deliver_fail(),
+            self.op_stop(),
+            self.op_start(),
+            self.op_replay_dlq(),
+            self.op_discard_dlq(),
+        }
+    }
+
+    // Every pair of queues/outcomes is strictly disjoint.
+    fn disjoint_queues(self) -> Bool {
+        (self.pending & self.dlq) == {}
+            && (self.pending & self.delivered) == {}
+            && (self.pending & self.discarded) == {}
+            && (self.dlq & self.delivered) == {}
+            && (self.dlq & self.discarded) == {}
+            && (self.delivered & self.discarded) == {}
+    }
+
+    // No batch is ever lost.
+    fn exact_batch_accounting(self) -> Bool {
+        (self.pending | self.dlq | self.delivered | self.discarded) == {0, 1}
+    }
+
+    // Every batch is eventually either delivered or explicitly discarded.
+    fn eventually_resolved() -> Temporal {
+        eventually(|s: State| (s.delivered | s.discarded) == {0, 1} && s.pending == {} && s.dlq == {})
+    }
+}
+
+model fixed_dlq_enabled {
+    const DLQ_ENABLED = true;
+    const KEEP_BATCH_ON_ERROR = true;
+    const REMOVE_FROM_DLQ_ON_REPLAY = true;
+    const RESET_ATTEMPTS_ON_START = true;
+    const MAX_ATTEMPTS = 2;
+    init = State::init;
+    next = State::next;
+    invariants = [State::disjoint_queues, State::exact_batch_accounting];
+    properties = [State::eventually_resolved];
+    fairness = [
+        weakly_fair(State::heal_sink),
+        weakly_fair(State::op_start),
+        weakly_fair(State::op_replay_dlq),
+        weakly_fair(State::deliver_ok),
+    ];
+    deadlock = false;
+}
+
+model fixed_dlq_disabled {
+    ..fixed_dlq_enabled;
+    const DLQ_ENABLED = false;
+}
+
+// Bug 1: deleting pending batch when entering Error state (DLQ disabled) silently loses it.
+model drops_batch_when_dlq_disabled {
+    ..fixed_dlq_disabled;
+    const KEEP_BATCH_ON_ERROR = false;
+    properties = [];
+    fairness = [];
+    expect = invariant(State::exact_batch_accounting);
+}
+
+// Bug 2: replaying a dead letter without deleting it from dead_letters puts it in both queues.
+model dlq_replay_duplicates_pending {
+    ..fixed_dlq_enabled;
+    const REMOVE_FROM_DLQ_ON_REPLAY = false;
+    properties = [];
+    fairness = [];
+    expect = invariant(State::disjoint_queues);
+}
+
+// Bug 3: recovering from Error via start() without resetting attempts leaves the batch unable to retry.
+model error_recovery_keeps_exhausted_attempts {
+    ..fixed_dlq_disabled;
+    const RESET_ATTEMPTS_ON_START = false;
+    expect = property;
+}

@@ -1,0 +1,216 @@
+// Read-your-writes, read tokens, isolate manifest cache, tail trimming, and cross-session
+// idempotent replay (packages/poneglyph/src/storage/operations.ts).
+//
+// Invariants:
+//   - A caller whose write (or cross-session replay) was acknowledged always sees it on every
+//     subsequent read, whether the isolate holds a stale cached manifest, the partition already
+//     trimmed its tail, or another session wrote the original transaction.
+
+const BYPASS_STALE_CACHE: Bool;
+const RESTART_ON_TRIM: Bool;
+const CROSS_SESSION_WAITS: Bool;
+
+struct State {
+    // R2 manifest watermark (0 -> 1 -> 2).
+    r2_wm: 0..=2,
+    // Isolate's cached manifest watermark (may lag R2).
+    cache_wm: 0..=2,
+    // Partition state for session s1's writes w1 (epoch 1) and w2 (epoch 2).
+    p_has_w1: Bool,
+    p_has_w2: Bool,
+    // Partition's trimmed floor (rows <= floor were deleted from SQLite tail).
+    p_floor: 0..=2,
+    // Session s1's read token state.
+    s1_after: 0..=2,
+    s1_token_wm: 0..=2,
+    s1_parts_has_p: Bool,
+    // Session s2's state (replays s1's w1 with same clientRequestToken).
+    s2_acked_w1: Bool,
+    s2_token_wm: 0..=2,
+    // Safety flag set if any read violates read-your-writes.
+    ryw_ok: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            r2_wm: 0,
+            cache_wm: 0,
+            p_has_w1: false,
+            p_has_w2: false,
+            p_floor: 0,
+            s1_after: 0,
+            s1_token_wm: 0,
+            s1_parts_has_p: false,
+            s2_acked_w1: false,
+            s2_token_wm: 0,
+            ryw_ok: true,
+        }
+    }
+
+    // Session s1 writes w1 at epoch 1.
+    action s1_write_w1(self) -> State {
+        require !self.p_has_w1 && self.r2_wm == 0;
+        Self {
+            ..self,
+            p_has_w1: true,
+            s1_after: 1,
+            s1_parts_has_p: true,
+        }
+    }
+
+    // Index publishes watermark 1 to R2 (w1 is now in R2).
+    action publish_wm1(self) -> State {
+        require self.p_has_w1 && self.r2_wm == 0;
+        Self { ..self, r2_wm: 1 }
+    }
+
+    // Session s1 writes w2 at epoch 2 after epoch 1 is published.
+    action s1_write_w2(self) -> State {
+        require self.r2_wm == 1 && !self.p_has_w2;
+        Self {
+            ..self,
+            p_has_w2: true,
+            s1_after: 2,
+            s1_parts_has_p: true,
+        }
+    }
+
+    // Index publishes watermark 2 to R2 (w2 is now in R2).
+    action publish_wm2(self) -> State {
+        require self.p_has_w2 && self.r2_wm == 1;
+        Self { ..self, r2_wm: 2 }
+    }
+
+    // Partition trims indexed rows up to r2_wm.
+    action trim_partition(self) -> State {
+        require self.p_floor < self.r2_wm;
+        Self { ..self, p_floor: self.r2_wm }
+    }
+
+    // Isolate refreshes its cached manifest from R2 (or drops back to an older isolate's cache).
+    action refresh_cache(self) -> State {
+        require self.cache_wm < self.r2_wm;
+        Self { ..self, cache_wm: self.r2_wm }
+    }
+
+    // Simulates routing the caller's next request to another isolate with a stale cache (lagging R2).
+    action stale_isolate_cache(self) -> State {
+        require self.cache_wm > 0;
+        let old = one_of(0..self.cache_wm);
+        Self { ..self, cache_wm: old }
+    }
+
+    // Session s1 reads using its read token (readView in operations.ts).
+    action s1_read(self) -> State {
+        require self.s1_after > 0;
+        // Step 1: pick manifest (bypass cache if cache_wm < token.watermark).
+        let wm0 = if BYPASS_STALE_CACHE && self.cache_wm < self.s1_token_wm {
+            self.r2_wm
+        } else {
+            self.cache_wm
+        };
+        // Step 2: ask partition tail if needs > wm0 and token still names p.
+        let asks_p = self.s1_after > wm0 && self.s1_parts_has_p;
+        // Step 3: if partition trimmed past wm0, restart with fresh R2 manifest.
+        let wm = if asks_p && self.p_floor > wm0 && RESTART_ON_TRIM {
+            self.r2_wm
+        } else {
+            wm0
+        };
+        let tail_has_w1 = asks_p && self.p_has_w1 && self.p_floor < 1 && wm < 1;
+        let tail_has_w2 = asks_p && self.p_has_w2 && self.p_floor < 2 && wm < 2;
+        let sees_w1 = wm >= 1 || tail_has_w1;
+        let sees_w2 = !self.p_has_w2 || wm >= 2 || tail_has_w2;
+        let ok = sees_w1 && sees_w2;
+        // afterRead: prune partitions once wm >= s1_after; keep max watermark.
+        let next_token_wm = if wm > self.s1_token_wm { wm } else { self.s1_token_wm };
+        let next_parts = if wm >= self.s1_after { false } else { self.s1_parts_has_p };
+        Self {
+            ..self,
+            s1_token_wm: next_token_wm,
+            s1_parts_has_p: next_parts,
+            ryw_ok: self.ryw_ok && ok,
+        }
+    }
+
+    // Session s2 replays s1's w1 with the same clientRequestToken (!result.sameSession).
+    action s2_replay_w1(self) -> State {
+        require self.p_has_w1 && !self.s2_acked_w1;
+        if CROSS_SESSION_WAITS {
+            // manifestAt waits until r2_wm >= epochOf(w1) = 1.
+            require self.r2_wm >= 1;
+            Self { ..self, s2_acked_w1: true, s2_token_wm: self.r2_wm }
+        } else {
+            // Bug: returns immediately without waiting for watermark 1.
+            Self { ..self, s2_acked_w1: true, s2_token_wm: self.cache_wm }
+        }
+    }
+
+    // Session s2 reads after its cross-session replay of w1 was acknowledged.
+    // s2 has no tail of its own on p for w1, so it must see w1 in R2.
+    action s2_read(self) -> State {
+        require self.s2_acked_w1;
+        let wm = if BYPASS_STALE_CACHE && self.cache_wm < self.s2_token_wm {
+            self.r2_wm
+        } else {
+            self.cache_wm
+        };
+        let sees_w1 = wm >= 1;
+        Self { ..self, ryw_ok: self.ryw_ok && sees_w1 }
+    }
+
+    action next(self) -> State {
+        any {
+            self.s1_write_w1(),
+            self.publish_wm1(),
+            self.s1_write_w2(),
+            self.publish_wm2(),
+            self.trim_partition(),
+            self.refresh_cache(),
+            self.stale_isolate_cache(),
+            self.s1_read(),
+            self.s2_replay_w1(),
+            self.s2_read(),
+        }
+    }
+
+    fn read_your_writes(self) -> Bool {
+        self.ryw_ok
+    }
+
+    fn done(self) -> Bool {
+        self.r2_wm == 2 && self.s2_acked_w1
+    }
+}
+
+model fixed {
+    const BYPASS_STALE_CACHE = true;
+    const RESTART_ON_TRIM = true;
+    const CROSS_SESSION_WAITS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::read_your_writes];
+    deadlock = false;
+}
+
+// Bug 1: isolate trusts a cached manifest older than token.watermark after token pruned partitions.
+model trusts_stale_cache {
+    ..fixed;
+    const BYPASS_STALE_CACHE = false;
+    expect = invariant(State::read_your_writes);
+}
+
+// Bug 2: readView accepts an empty tail from a partition whose floor passed the read watermark.
+model ignores_trimmed_tail {
+    ..fixed;
+    const RESTART_ON_TRIM = false;
+    expect = invariant(State::read_your_writes);
+}
+
+// Bug 3: cross-session idempotent replay answers before the watermark covers the original write.
+model cross_session_skips_wait {
+    ..fixed;
+    const CROSS_SESSION_WAITS = false;
+    expect = invariant(State::read_your_writes);
+}

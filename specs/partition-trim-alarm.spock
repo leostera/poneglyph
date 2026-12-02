@@ -134,22 +134,16 @@ model fixed {
 
 // Bug 1: alarm() does not await setAlarm(), so a refused setAlarm() drops the alarm permanently.
 model unawaited_set_alarm {
+    ..fixed;
     const AWAIT_ALARM_SET = false;
-    const ENSURE_RETURNS_WATERMARK = true;
     const FAULTS = 1;
-    init = State::init;
-    next = State::next;
-    properties = [State::eventually_trimmed];
-    fairness = [weakly_fair(State::expire_window), weakly_fair(State::alarm_ok)];
+    expect = property;
 }
 
 // Bug 2: evicted partition loses in-memory `indexed`, and ensureIndexing() returns no watermark.
 model forgets_indexed_on_restart {
-    const AWAIT_ALARM_SET = true;
+    ..fixed;
     const ENSURE_RETURNS_WATERMARK = false;
     const FAULTS = 1;
-    init = State::init;
-    next = State::next;
-    properties = [State::eventually_trimmed];
-    fairness = [weakly_fair(State::expire_window), weakly_fair(State::alarm_ok)];
+    expect = property;
 }

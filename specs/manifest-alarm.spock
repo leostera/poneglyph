@@ -162,28 +162,15 @@ model fixed {
 
 // As before the fix: a report while the alarm runs, at the tick it was due, sets just that time.
 model reports_set_the_running_alarm {
-    const GAP = 2;
-    const W = 2;
+    ..fixed;
     const FAULTS = 0;
     const RUNNING_ALARM_SETS_NEXT = false;
-    const FORGETS_REFUSED_ALARMS = true;
-    init = State::init;
-    next = State::next;
-    invariants = [State::belief_matches_storage, State::published_is_reported];
-    properties = [State::reports_are_published];
-    fairness = [weakly_fair(State::tick), weakly_fair(State::report), weakly_fair(State::fire), weakly_fair(State::written)];
+    expect = invariant(State::belief_matches_storage);
 }
 
 // As before da35768: a refused setAlarm still counts as set.
 model remembers_refused_alarms {
-    const GAP = 2;
-    const W = 2;
-    const FAULTS = 1;
-    const RUNNING_ALARM_SETS_NEXT = true;
+    ..fixed;
     const FORGETS_REFUSED_ALARMS = false;
-    init = State::init;
-    next = State::next;
-    invariants = [State::belief_matches_storage, State::published_is_reported];
-    properties = [State::reports_are_published];
-    fairness = [weakly_fair(State::tick), weakly_fair(State::report), weakly_fair(State::fire), weakly_fair(State::written)];
+    expect = invariant(State::belief_matches_storage);
 }

@@ -1,0 +1,212 @@
+// Partition -> Shard handoff and the closed-epoch barrier
+// (packages/poneglyph/src/storage/partition.ts and shard.ts).
+//
+// Invariants:
+//   - Every fact stamped at or below the shard's published watermark is present in the shard's
+//     index, even under bounded partial-epoch handoffs (FACTS_PER_FLUSH), partition growth eras
+//     installed on partition 0 before the shard sees the new layout, and partition restarts.
+
+const SAFE_PARTIAL_EPOCH: Bool;
+const CAP_FOR_OLD_LAYOUT: Bool;
+const RECOVER_CLOSED_EPOCH: Bool;
+
+type Fact = 0..4; // 0=f1a (p0,ep1), 1=f1b (p0,ep1), 2=f2 (p1,ep2), 3=f_late (p0 after restart)
+
+struct State {
+    // Partition 0 state.
+    p0_closed: 0..=2,
+    p0_layout_v: 1..=2,        // v2 introduces p1 at era_since = 2
+    p0_has_f1a: Bool,
+    p0_has_f1b: Bool,
+    p0_late_epoch: 0..=2,      // 0 = not written yet; 1 or 2 = epoch stamped on f_late
+    p0_restarted: Bool,
+    // Partition 1 state (exists in layout v2, starts at epoch 2).
+    p1_has_f2: Bool,
+    // Shard state.
+    shard_layout_v: 1..=2,
+    shard_wm: 0..=2,
+    indexed: Set<Fact>,
+    // Partial handoff tracker: whether shard already fetched f1a without f1b.
+    p0_sent_f1a: Bool,
+    p0_sent_f1b: Bool,
+    p1_sent_f2: Bool,
+    p0_sent_late: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            p0_closed: 0,
+            p0_layout_v: 1,
+            p0_has_f1a: true,
+            p0_has_f1b: true,
+            p0_late_epoch: 0,
+            p0_restarted: false,
+            p1_has_f2: false,
+            shard_layout_v: 1,
+            shard_wm: 0,
+            indexed: {},
+            p0_sent_f1a: false,
+            p0_sent_f1b: false,
+            p1_sent_f2: false,
+            p0_sent_late: false,
+        }
+    }
+
+    // Root installs layout v2 (adding p1 starting at epoch 2) on partition 0.
+    // PartitionDO.install picks era_since = max(wallEpoch, closed + 1), so epoch 2 can only be chosen while p0_closed < 2.
+    action grow_install_p0(self) -> State {
+        require self.p0_layout_v == 1 && self.p0_closed < 2;
+        Self { ..self, p0_layout_v: 2, p1_has_f2: true }
+    }
+
+    // Bounded partial handoff of epoch 1 from p0: hands off f1a but hits FACTS_PER_FLUSH before f1b.
+    action handoff_p0_partial_ep1(self) -> State {
+        require self.shard_wm == 0 && !self.p0_sent_f1a;
+        let next_closed = if self.p0_closed < 1 { 1 } else { self.p0_closed };
+        let next_wm = if SAFE_PARTIAL_EPOCH { 0 } else { 1 };
+        Self {
+            ..self,
+            p0_closed: next_closed,
+            p0_sent_f1a: true,
+            indexed: self.indexed | {0},
+            shard_wm: next_wm,
+        }
+    }
+
+    // Complete handoff of epoch 1 from p0 (delivers remaining f1a/f1b, closes epoch 1).
+    action handoff_p0_ep1(self) -> State {
+        require self.shard_wm == 0;
+        let next_closed = if self.p0_closed < 1 { 1 } else { self.p0_closed };
+        let late_in_ep1 = if self.p0_late_epoch == 1 { {3} } else { {} };
+        Self {
+            ..self,
+            p0_closed: next_closed,
+            p0_sent_f1a: true,
+            p0_sent_f1b: true,
+            p0_sent_late: self.p0_sent_late || self.p0_late_epoch == 1,
+            indexed: self.indexed | {0, 1} | late_in_ep1,
+            shard_wm: 1,
+        }
+    }
+
+    // Partition 0 restarts after closing epoch 1.
+    action p0_restart(self) -> State {
+        require self.p0_closed >= 1 && !self.p0_restarted;
+        let next_closed = if RECOVER_CLOSED_EPOCH { self.p0_closed } else { 0 };
+        Self { ..self, p0_closed: next_closed, p0_restarted: true }
+    }
+
+    // New write f_late arrives on p0 after p0 restarted (while epoch 2 is still open); stamped above p0_closed.
+    action p0_write_late(self) -> State {
+        require self.p0_restarted && self.p0_late_epoch == 0 && self.p0_closed < 2;
+        let ep = if self.p0_closed < 1 { 1 } else { 2 };
+        Self { ..self, p0_late_epoch: ep }
+    }
+
+    // Shard flushes epoch 2 while still on layout v1 (only queries p0, not p1).
+    action flush_ep2_old_layout(self) -> State {
+        require self.shard_wm == 1 && self.shard_layout_v == 1;
+        let late_fact = if self.p0_late_epoch > 0 { {3} } else { {} };
+        // If p0 already knows layout v2 (era_since = 2), p0 caps handoff wm to 1 and informs shard of v2.
+        if self.p0_layout_v == 2 && CAP_FOR_OLD_LAYOUT {
+            Self {
+                ..self,
+                p0_closed: 2,
+                shard_layout_v: 2,
+                shard_wm: 1,
+            }
+        } else {
+            // Either no growth happened yet (p0_layout_v == 1), or BUG: uncapped handoff past era_since!
+            Self {
+                ..self,
+                p0_closed: 2,
+                p0_sent_late: self.p0_sent_late || self.p0_late_epoch > 0,
+                indexed: self.indexed | late_fact,
+                shard_wm: 2,
+            }
+        }
+    }
+
+    // Shard flushes epoch 2 on layout v2 (queries both p0 and p1).
+    action flush_ep2_new_layout(self) -> State {
+        require self.shard_wm == 1 && self.shard_layout_v == 2;
+        let late_fact = if self.p0_late_epoch > 0 { {3} } else { {} };
+        let f2_fact = if self.p1_has_f2 { {2} } else { {} };
+        Self {
+            ..self,
+            p0_closed: 2,
+            p0_sent_late: self.p0_sent_late || self.p0_late_epoch > 0,
+            p1_sent_f2: self.p1_sent_f2 || self.p1_has_f2,
+            indexed: self.indexed | late_fact | f2_fact,
+            shard_wm: 2,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.grow_install_p0(),
+            self.handoff_p0_partial_ep1(),
+            self.handoff_p0_ep1(),
+            self.p0_restart(),
+            self.p0_write_late(),
+            self.flush_ep2_old_layout(),
+            self.flush_ep2_new_layout(),
+        }
+    }
+
+    // Every fact stamped at or below shard_wm must be in the shard's index.
+    fn watermark_complete(self) -> Bool {
+        let ep1_ok = self.shard_wm < 1 || (0 in self.indexed && 1 in self.indexed);
+        let f2_ok = (!self.p1_has_f2 || self.shard_wm < 2) || (2 in self.indexed);
+        let late_ok = (self.p0_late_epoch == 0 || self.shard_wm < self.p0_late_epoch) || (3 in self.indexed);
+        ep1_ok && f2_ok && late_ok
+    }
+
+    fn all_indexed() -> Temporal {
+        eventually(|s: State| s.shard_wm == 2 && s.watermark_complete())
+    }
+}
+
+model fixed {
+    const SAFE_PARTIAL_EPOCH = true;
+    const CAP_FOR_OLD_LAYOUT = true;
+    const RECOVER_CLOSED_EPOCH = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::watermark_complete];
+    properties = [State::all_indexed];
+    fairness = [
+        weakly_fair(State::handoff_p0_ep1),
+        weakly_fair(State::flush_ep2_old_layout),
+        weakly_fair(State::flush_ep2_new_layout),
+    ];
+    deadlock = false;
+}
+
+// Bug 1: bounded partial-epoch handoff returns the truncated epoch instead of prevEpoch.
+model partial_epoch_advances_watermark {
+    ..fixed;
+    const SAFE_PARTIAL_EPOCH = false;
+    properties = [];
+    fairness = [];
+    expect = invariant(State::watermark_complete);
+}
+
+// Bug 2: p0 fails to cap handoff watermark below a newly installed growth era when caller has old layout.
+model uncapped_growth_handoff {
+    ..fixed;
+    const CAP_FOR_OLD_LAYOUT = false;
+    properties = [];
+    fairness = [];
+    expect = invariant(State::watermark_complete);
+}
+
+// Bug 3: restarted partition forgets closed_epoch from SQLite and stamps a late write into an already-flushed epoch.
+model restart_reopens_closed_epoch {
+    ..fixed;
+    const RECOVER_CLOSED_EPOCH = false;
+    properties = [];
+    fairness = [];
+    expect = invariant(State::watermark_complete);
+}

@@ -111,9 +111,9 @@ model fixed {
 }
 
 model partial_group_commit {
+    ..fixed;
     const ATOMIC_BATCH = false;
     const FAULTS = 1;
-    init = State::init;
-    next = State::next;
     invariants = [State::batch_is_all_or_nothing];
+    expect = invariant(State::batch_is_all_or_nothing);
 }
