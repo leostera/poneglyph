@@ -209,7 +209,8 @@ async function readSchema(env: AdminEnv, graphId: string): Promise<GraphSchema> 
   const read = async (datalog: string, field: string, kind?: string): Promise<SchemaStatement[]> =>
     (await rows(datalog)).flatMap((row) => {
       const entity = idOf(row["T"]);
-      return entity === null ? [] : [{ entity, field, value: kind === undefined ? row["V"]! : { type: "reference", value: kind } }];
+      const value = kind === undefined ? row["V"] : { type: "reference" as const, value: kind };
+      return entity === null || value === undefined ? [] : [{ entity, field, value }];
     });
   // Labels and docs are read on typed terms only: instances may carry labels too, by the million.
   const kinds = Object.keys(KINDS);
@@ -335,15 +336,17 @@ export async function describeTerm(env: AdminEnv, clientId: string, graphId: str
       outside.set(by, entry);
     };
     for (const row of facts.rows) {
-      const entity = idOf(row["E"]) ?? "", at = row[end]!;
+      const entity = idOf(row["E"]) ?? "", at = row[end], v = row["V"];
+      if (at === undefined || v === undefined) continue;
       if (tags.has(valueType(at.type))) fits++;
-      else if (at.type !== "reference" || classes.length === 0) misfit(valueType(at.type), entity, row["V"]!);
+      else if (at.type !== "reference" || classes.length === 0) misfit(valueType(at.type), entity, v);
       else if (anyEntity) fits++;
       else {
         const kinds = classesOf.get(at.value);
-        if (kinds === undefined) untyped++;
+        const firstKind = kinds?.[0];
+        if (kinds === undefined || firstKind === undefined) untyped++;
         else if (kinds.some((k) => within.has(k))) fits++;
-        else misfit(kinds[0]!, entity, row["V"]!);
+        else misfit(firstKind, entity, v);
       }
     }
     return { checked: facts.rows.length, truncated, fits, untyped, outside: [...outside].sort(([, a], [, b]) => b.facts - a.facts).map(([c, e]) => ({ class: c, facts: e.facts, sample: e.sample })) };
@@ -353,7 +356,9 @@ export async function describeTerm(env: AdminEnv, clientId: string, graphId: str
   const many = (key: "E" | "V"): FactValue[] => {
     const seen = new Map<string, { value: FactValue; n: number }>();
     for (const row of facts.rows) {
-      const value = row[key]!, k = JSON.stringify(value), entry = seen.get(k);
+      const value = row[key];
+      if (value === undefined) continue;
+      const k = JSON.stringify(value), entry = seen.get(k);
       if (entry === undefined) seen.set(k, { value, n: 1 });
       else entry.n++;
     }
@@ -363,7 +368,7 @@ export async function describeTerm(env: AdminEnv, clientId: string, graphId: str
   const shared = term.inverseFunctional ? many("V") : null;
   return {
     ...none, count: facts.rows.length, direct: facts.rows.length, truncated: facts.truncated === true,
-    sample: facts.rows.slice(0, SAMPLE).map((row) => ({ entity: idOf(row["E"]) ?? "", value: row["V"]! })),
+    sample: facts.rows.slice(0, SAMPLE).flatMap((row) => row["V"] === undefined ? [] : [{ entity: idOf(row["E"]) ?? "", value: row["V"] }]),
     domainFit, rangeFit,
     repeated: repeated === null ? null : { count: repeated.length, sample: repeated.slice(0, 5) },
     shared: shared === null ? null : { count: shared.length, sample: shared.slice(0, 5) },
@@ -413,7 +418,7 @@ export async function describeEntity(env: AdminEnv, clientId: string, graphId: s
     if (p === null) return [];
     const answer = await read(`${p}(${id}, Value)`);
     truncated ||= answer.truncated === true;
-    return answer.rows.map((row) => ({ field, value: row["Value"]! }));
+    return answer.rows.flatMap((row) => row["Value"] === undefined ? [] : [{ field, value: row["Value"] }]);
   }));
   const incoming = await Promise.all([...references].map(async (field) => {
     const p = predicate(field);

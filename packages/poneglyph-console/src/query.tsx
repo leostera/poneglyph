@@ -29,24 +29,29 @@ export async function runOn(graphs: readonly string[], query: string, consistenc
       }
     }
   }));
-  return graphs.map((graph) => answers.get(graph)!);
+  return graphs.map((graph) => answers.get(graph) ?? { graph, error: new Error("no answer recorded") });
 }
 
 export const rowCount = (answers: readonly GraphAnswer[]): number => answers.reduce((n, a) => n + (a.answer?.rows.length ?? 0), 0);
 
+type AnsweredGraph = Readonly<{ graph: string; answer: QueryAnswer }>;
+type FailedGraph = Readonly<{ graph: string; error: Error }>;
+
 export function Results({ run }: { run: Run }) {
-  const answered = run.answers.filter((a) => a.answer !== undefined);
-  const failed = run.answers.filter((a) => a.error !== undefined);
+  const answered: AnsweredGraph[] = run.answers.flatMap((a) => (a.answer === undefined ? [] : [{ graph: a.graph, answer: a.answer }]));
+  const failed: FailedGraph[] = run.answers.flatMap((a) => (a.error === undefined ? [] : [{ graph: a.graph, error: a.error }]));
   // A query the parser refuses fails alike on every graph: one problem, not one per graph.
-  const messages = new Set(failed.map((a) => a.error!.message));
-  if (answered.length === 0 && failed.length > 0 && messages.size === 1) return <Problem title="The query failed" error={failed[0]!.error!} />;
+  const messages = new Set(failed.map((a) => a.error.message));
+  const firstFailed = failed[0];
+  if (answered.length === 0 && firstFailed !== undefined && messages.size === 1) return <Problem title="The query failed" error={firstFailed.error} />;
 
   const several = run.graphs.length > 1;
-  const rows = answered.flatMap((a) => a.answer!.rows.map((row) => ({ graph: a.graph, row })));
+  const rows = answered.flatMap((a) => a.answer.rows.map((row) => ({ graph: a.graph, row })));
   const columns = variablesOf(run.query).filter((v) => rows.some(({ row }) => v in row));
-  const cut = answered.filter((a) => a.answer!.truncated);
+  const cut = answered.filter((a) => a.answer.truncated);
   // Ids run long: past two columns, each gets less room, and its whole value on hover.
   const cell = columns.length <= 2 ? "max-w-[480px] truncate" : "max-w-[240px] truncate";
+  const singleAnswered = answered[0];
   return (
     <LayerCard className="overflow-clip p-0">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-kumo-line px-4 py-2.5 text-sm">
@@ -56,20 +61,20 @@ export function Results({ run }: { run: Run }) {
         {several && (
           <span className="flex flex-wrap gap-x-3 text-kumo-subtle">
             {answered.map((a) => (
-              <span key={a.graph} title={`Read at watermark ${a.answer!.watermark}`}><span className="font-mono">{a.graph}</span> {whole(a.answer!.rows.length)}</span>
+              <span key={a.graph} title={`Read at watermark ${a.answer.watermark}`}><span className="font-mono">{a.graph}</span> {whole(a.answer.rows.length)}</span>
             ))}
           </span>
         )}
         {run.ms !== undefined && <span className="text-kumo-subtle">{whole(run.ms)} ms</span>}
         {cut.length > 0 && <Badge variant="warning">{cut.length === 1 && !several ? `the first ${whole(ROW_LIMIT)}` : `${cut.length} cut at ${whole(ROW_LIMIT)} rows`}</Badge>}
-        {!several && answered[0] && (
-          <span className="ml-auto font-mono text-xs text-kumo-subtle" title="Every write in an epoch at or below this one is in the answer.">watermark {answered[0].answer!.watermark}</span>
+        {!several && singleAnswered !== undefined && (
+          <span className="ml-auto font-mono text-xs text-kumo-subtle" title="Every write in an epoch at or below this one is in the answer.">watermark {singleAnswered.answer.watermark}</span>
         )}
       </div>
       {failed.length > 0 && (
         <ul className="flex flex-col gap-1 border-b border-kumo-line px-4 py-2.5 text-sm">
           {failed.map((a) => (
-            <li key={a.graph}><span className="font-mono">{a.graph}</span> <span className="text-kumo-danger">{a.error!.message}</span></li>
+            <li key={a.graph}><span className="font-mono">{a.graph}</span> <span className="text-kumo-danger">{a.error.message}</span></li>
           ))}
         </ul>
       )}

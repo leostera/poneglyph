@@ -12,6 +12,18 @@ export const MAX_URI_LENGTH = 2_048;
 export const MAX_TRANSACTION_ID_BYTES = 256;
 export const MAX_CLIENT_REQUEST_TOKEN_BYTES = 256;
 
+function isCanonicalUri(value: string): value is Uri {
+  return value.length > 0 && value.length <= MAX_URI_LENGTH;
+}
+
+function isTransactionUri(value: Uri): value is TransactionId {
+  return new TextEncoder().encode(value).byteLength <= MAX_TRANSACTION_ID_BYTES;
+}
+
+function isClientRequestToken(value: string): value is ClientRequestToken {
+  return value.length > 0 && new TextEncoder().encode(value).byteLength <= MAX_CLIENT_REQUEST_TOKEN_BYTES;
+}
+
 export function parseUri(input: unknown, path = "uri"): ParseResult<Uri> {
   if (typeof input !== "string" || input.length === 0) {
     return rejected(path, "expected a non-empty URI string");
@@ -21,7 +33,9 @@ export function parseUri(input: unknown, path = "uri"): ParseResult<Uri> {
   }
 
   try {
-    return parsed(new URL(input).href as Uri);
+    const href = new URL(input).href;
+    if (!isCanonicalUri(href)) return rejected(path, `URI cannot exceed ${MAX_URI_LENGTH} characters`);
+    return parsed(href);
   } catch {
     return rejected(path, "expected an absolute URI with a scheme");
   }
@@ -35,7 +49,11 @@ export function parseTransactionId(
     return rejected(path, `transaction ID cannot exceed ${MAX_TRANSACTION_ID_BYTES} UTF-8 bytes`);
   }
   const uri = parseUri(input, path);
-  return uri.ok ? parsed(uri.value as TransactionId) : uri;
+  if (!uri.ok) return uri;
+  if (!isTransactionUri(uri.value)) {
+    return rejected(path, `transaction ID cannot exceed ${MAX_TRANSACTION_ID_BYTES} UTF-8 bytes`);
+  }
+  return parsed(uri.value);
 }
 
 export function parseClientRequestToken(
@@ -45,10 +63,10 @@ export function parseClientRequestToken(
   if (typeof input !== "string" || input.length === 0) {
     return rejected(path, "expected a non-empty client request token");
   }
-  if (new TextEncoder().encode(input).byteLength > MAX_CLIENT_REQUEST_TOKEN_BYTES) {
+  if (!isClientRequestToken(input)) {
     return rejected(path, `client request token cannot exceed ${MAX_CLIENT_REQUEST_TOKEN_BYTES} UTF-8 bytes`);
   }
-  return parsed(input as ClientRequestToken);
+  return parsed(input);
 }
 
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -62,7 +80,7 @@ export function encodeBase62Id(bytes: Uint8Array): string {
   for (const byte of bytes) value = (value << 8n) | BigInt(byte);
   let digits = "";
   for (let i = 0; i < BASE62_ID_LENGTH; i++) {
-    digits = BASE62[Number(value % 62n)]! + digits;
+    digits = (BASE62[Number(value % 62n)] ?? "0") + digits;
     value /= 62n;
   }
   return digits;
@@ -70,5 +88,7 @@ export function encodeBase62Id(bytes: Uint8Array): string {
 
 /** A new transaction id, `poneglyph:tx:` and 22 base62 digits of a random 128-bit id. */
 export function newTransactionId(): TransactionId {
-  return `poneglyph:tx:${encodeBase62Id(crypto.getRandomValues(new Uint8Array(16)))}` as TransactionId;
+  const generated = parseTransactionId(`poneglyph:tx:${encodeBase62Id(crypto.getRandomValues(new Uint8Array(16)))}`);
+  if (!generated.ok) throw new Error(generated.error.message);
+  return generated.value;
 }

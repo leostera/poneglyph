@@ -22,6 +22,19 @@ export function TermName({ term, id }: { term: SchemaTerm | undefined; id: strin
   return term?.label ? <>{term.label}</> : <span className="font-mono text-sm">{id}</span>;
 }
 
+function countObservedTag(terms: readonly SchemaTerm[], tag: string): number {
+  let count = 0;
+  for (const term of terms) {
+    if (term.observed.some((o) => o === tag)) count++;
+  }
+  return count;
+}
+
+function badgeForTag(tag: string): (typeof TAG_BADGE)[keyof typeof TAG_BADGE] | "neutral" {
+  for (const [k, v] of Object.entries(TAG_BADGE)) if (k === tag) return v;
+  return "neutral";
+}
+
 /** A term, linking to its page: a value type as its tag, anything else by its label. */
 export function TermLink({ graph, id, index }: { graph: string; id: string; index: TermIndex }) {
   const term = index.get(id);
@@ -29,7 +42,7 @@ export function TermLink({ graph, id, index }: { graph: string; id: string; inde
     const tag = id.slice(VALUE_PREFIX.length);
     return (
       <a href={termPath(graph, id)} title={id} className="no-underline">
-        <Badge variant={TAG_BADGE[tag as keyof typeof TAG_BADGE] ?? "neutral"}>{tag}</Badge>
+        <Badge variant={badgeForTag(tag)}>{tag}</Badge>
       </a>
     );
   }
@@ -64,7 +77,7 @@ export function ObservedTags({ term, index }: { term: SchemaTerm; index: TermInd
     <span className="inline-flex flex-wrap items-center gap-1">
       {term.observed.map((tag) => {
         const outside = expected !== null && !expected.has(tag);
-        const badge = <Badge variant={TAG_BADGE[tag as keyof typeof TAG_BADGE] ?? "neutral"}>{tag}</Badge>;
+        const badge = <Badge variant={badgeForTag(tag)}>{tag}</Badge>;
         if (!outside) return <span key={tag}>{badge}</span>;
         return (
           <Tooltip
@@ -152,7 +165,7 @@ export function SchemaTab({ graphId, url }: { graphId: string; url: URL }) {
   const schema = useSchema(graphId);
   const [search, setSearch] = useState("");
   const param = url.searchParams.get("kind");
-  const filter: Filter = FILTERS.includes(param as Filter) ? (param as Filter) : "all";
+  const filter: Filter = param === "class" || param === "field" || param === "value" ? param : "all";
   const terms = schema.data?.terms ?? [];
   const index = indexOf(terms);
   const q = search.trim().toLowerCase();
@@ -273,7 +286,7 @@ export function SchemaTab({ graphId, url }: { graphId: string; url: URL }) {
                 {of("value", shown).map((term) => {
                   const tag = term.id.slice(VALUE_PREFIX.length);
                   const ranged = all.filter((t) => t.range.includes(term.id)).length;
-                  const held = all.filter((t) => t.observed.includes(tag as never)).length;
+                  const held = countObservedTag(all, tag);
                   return (
                     <Table.Row key={term.id}>
                       <Table.Cell className="align-top"><NameCell graph={graphId} term={term} /></Table.Cell>

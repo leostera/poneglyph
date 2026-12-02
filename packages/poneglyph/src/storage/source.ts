@@ -40,7 +40,7 @@ export class SegmentFactSource implements FactSource {
 
   async *scan(lookup: FactLookup, signal?: AbortSignal): AsyncIterable<FactTuple> {
     this.metrics.scans++;
-    const field = lookup.field as string;
+    const field: string = lookup.field;
     if (lookup.entity !== undefined) {
       if (lookup.entity.type !== "string") return;
       const entity = lookup.entity.value;
@@ -95,9 +95,9 @@ export class SegmentFactSource implements FactSource {
     const entries = blocks.flat(2);
     this.metrics.tuplesRead += entries.length;
     if (this.metrics.tuplesRead > MAX_QUERY_TUPLES) throw new TupleBudgetExceeded();
-    if (section === "ave") return entries;
-    const facts = entries.map(eavFact).filter((f) => f.field === field && f.ts <= this.maxTs && keep!(f));
-    return [...facts, ...this.tail.filter((f) => f.field === field && keep!(f))];
+    if (section === "ave" || keep === undefined) return entries;
+    const facts = entries.map(eavFact).filter((f) => f.field === field && f.ts <= this.maxTs && keep(f));
+    return [...facts, ...this.tail.filter((f) => f.field === field && keep(f))];
   }
 
   private *fromEav(writes: readonly IndexedFact[], lookup: FactLookup): Iterable<FactTuple> {

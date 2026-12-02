@@ -5,10 +5,15 @@ import { parseDecimal } from "../domain/numbers.js";
 import { decimalValue, integerValue, stringValue } from "./value.js";
 
 const MAX_QUERY_LENGTH = 8_192;
-const BUILTINS = new Set<BuiltinName>([
-  "=", "<", "<=", ">", ">=", "eq", "lt", "lte", "gt", "gte",
-  "before", "after", "contains", "startsWith", "endsWith",
+const BUILTIN_MAP: ReadonlyMap<string, BuiltinName> = new Map([
+  ["=", "="], ["<", "<"], ["<=", "<="], [">", ">"], [">=", ">="],
+  ["eq", "eq"], ["lt", "lt"], ["lte", "lte"], ["gt", "gt"], ["gte", "gte"],
+  ["before", "before"], ["after", "after"], ["contains", "contains"], ["startsWith", "startsWith"], ["endsWith", "endsWith"],
 ]);
+
+function parseBuiltinName(name: string): BuiltinName | undefined {
+  return BUILTIN_MAP.get(name);
+}
 
 type Token =
   | Readonly<{ kind: "identifier" | "quoted_identifier"; value: string; offset: number }>
@@ -95,8 +100,10 @@ function tokenize(source: string): ParseResult<readonly Token[]> {
 
     if (character === ">" || character === "<") {
       const next = source[offset + 1];
-      const value = next === "=" ? `${character}=` : character;
-      tokens.push({ kind: "operator", value: value as ">" | ">=" | "<" | "<=", offset });
+      const value: ">" | ">=" | "<" | "<=" = character === ">"
+        ? (next === "=" ? ">=" : ">")
+        : (next === "=" ? "<=" : "<");
+      tokens.push({ kind: "operator", value, offset });
       offset += value.length;
       continue;
     }
@@ -223,10 +230,11 @@ class Parser {
       return this.errorAt(this.peek(), "relations in this subset must have exactly two terms");
     }
 
-    if (BUILTINS.has(predicate.value as BuiltinName)) {
+    const builtinName = parseBuiltinName(predicate.value);
+    if (builtinName !== undefined) {
       return parsed(Object.freeze({
         kind: "builtin",
-        name: predicate.value as BuiltinName,
+        name: builtinName,
         left: left.value,
         right: right.value,
       }));

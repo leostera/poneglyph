@@ -18,8 +18,11 @@ export type CreateOptions = Readonly<{ directory: string; name?: string }>;
 export type Created = Readonly<{ directory: string; name: string; files: readonly string[] }>;
 
 export function packageVersion(): string {
-  const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
-  return manifest.version;
+  const raw: unknown = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  if (typeof raw !== "object" || raw === null || !("version" in raw) || typeof raw.version !== "string") {
+    throw new Error("package.json is missing a string version");
+  }
+  return raw.version;
 }
 
 /** A Worker name from a directory name: `my_db` → `my-db`. */
@@ -225,7 +228,8 @@ export function main(argv: readonly string[], userAgent = process.env["npm_confi
   let directory: string | undefined;
   let name: string | undefined;
   for (let i = 0; i < rest.length; i++) {
-    const arg = rest[i]!;
+    const arg = rest[i];
+    if (arg === undefined) break;
     if (arg === "--name") name = rest[++i];
     else if (arg.startsWith("--name=")) name = arg.slice("--name=".length);
     else if (!arg.startsWith("-") && directory === undefined) directory = arg;

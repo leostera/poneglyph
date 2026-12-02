@@ -17,9 +17,13 @@ const CLOCK_SKEW_S = 30;
 const KEYS_TTL_MS = 5 * 60_000;
 
 /** The CONSOLE binding, or null when the instance has no console. A malformed one is also null: nothing is served. */
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export function consoleConfig(input: unknown): ConsoleConfig | null {
-  if (typeof input !== "object" || input === null) return null;
-  const { hostname, teamDomain, aud, clientId, name, bucket } = input as Record<string, unknown>;
+  if (!isObjectRecord(input)) return null;
+  const { hostname, teamDomain, aud, clientId, name, bucket } = input;
   if (typeof hostname !== "string" || !HOSTNAME.test(hostname) || typeof teamDomain !== "string" || !TEAM_DOMAIN.test(teamDomain)
     || typeof aud !== "string" || !AUD.test(aud) || typeof clientId !== "string" || typeof name !== "string" || typeof bucket !== "string") return null;
   return { hostname, teamDomain, aud, clientId, name, bucket };
@@ -35,11 +39,12 @@ async function signingKey(teamDomain: string, kid: string, fetcher: typeof fetch
   if (cached && Date.now() - cached.at < 10_000) return cached.keys.get(kid);
   const response = await fetcher(`https://${teamDomain}/cdn-cgi/access/certs`);
   if (!response.ok) return cached?.keys.get(kid);
-  const body = (await response.json()) as { keys?: Jwk[] };
+  const rawBody: unknown = await response.json();
+  const rawKeys = isObjectRecord(rawBody) && Array.isArray(rawBody["keys"]) ? rawBody["keys"] : [];
   const keys = new Map<string, CryptoKey>();
-  for (const jwk of body.keys ?? []) {
-    if (jwk.kty !== "RSA" || typeof jwk.kid !== "string") continue;
-    keys.set(jwk.kid, await crypto.subtle.importKey("jwk", { kty: jwk.kty, n: jwk.n!, e: jwk.e!, alg: "RS256", ext: true }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]));
+  for (const jwk of rawKeys) {
+    if (!isObjectRecord(jwk) || jwk["kty"] !== "RSA" || typeof jwk["kid"] !== "string" || typeof jwk["n"] !== "string" || typeof jwk["e"] !== "string") continue;
+    keys.set(jwk["kid"], await crypto.subtle.importKey("jwk", { kty: "RSA", n: jwk["n"], e: jwk["e"], alg: "RS256", ext: true }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]));
   }
   keySets.set(teamDomain, { keys, at: Date.now() });
   return keys.get(kid);
@@ -56,7 +61,7 @@ function base64url(input: string): Uint8Array<ArrayBuffer> {
 function json(part: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(new TextDecoder().decode(base64url(part)));
-    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+    return isObjectRecord(value) ? value : null;
   } catch {
     return null;
   }
@@ -67,8 +72,8 @@ export async function authenticate(request: Request, config: ConsoleConfig, fetc
   const token = request.headers.get("cf-access-jwt-assertion")?.trim();
   if (!token) return { status: 401, reason: "Sign in through Cloudflare Access first" };
   const parts = token.split(".");
-  if (parts.length !== 3) return { status: 401, reason: "The Access token is malformed" };
-  const [head, body, signature] = parts as [string, string, string];
+  const [head, body, signature] = parts;
+  if (parts.length !== 3 || head === undefined || body === undefined || signature === undefined) return { status: 401, reason: "The Access token is malformed" };
   const header = json(head), payload = json(body);
   if (header === null || payload === null || header["alg"] !== "RS256" || typeof header["kid"] !== "string") return { status: 401, reason: "The Access token is malformed" };
   let valid = false;

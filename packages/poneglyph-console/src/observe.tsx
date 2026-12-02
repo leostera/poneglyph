@@ -24,7 +24,8 @@ export const param = (url: URL, name: string): string | undefined => url.searchP
 
 export function rangeOf(url: URL): Range {
   const range = param(url, "range") ?? "1h";
-  return range in RANGES ? (range as Range) : "1h";
+  if (range === "15m" || range === "1h" || range === "6h" || range === "24h" || range === "7d") return range;
+  return "1h";
 }
 
 export const rangeWords = (range: Range): string => RANGES[range].replace("Last ", "the last ");

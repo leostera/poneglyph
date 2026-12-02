@@ -216,7 +216,7 @@ class HttpGraphClient implements GraphClient {
       if (answer.value.session !== this.token.session) return null;
       this.token = mergeReadTokens(this.token, answer.value);
     }
-    return input as ReadToken;
+    return encodeReadToken(answer.value);
   }
 }
 
@@ -255,7 +255,7 @@ class HttpTransport {
     }
     let value: unknown;
     try {
-      value = JSON.parse(text) as unknown;
+      value = JSON.parse(text);
     } catch {
       value = undefined;
     }
@@ -302,8 +302,8 @@ function parseQueryAnswer(input: Record<string, unknown>): Result<QueryAnswer, s
   if (typeof watermark !== "number" || !Number.isSafeInteger(watermark) || watermark < 0) return err("its watermark");
   const consistency = parseConsistency(input["consistency"]);
   if (!consistency.ok || input["consistency"] === undefined) return err("its consistency");
-  const readToken = input["readToken"];
-  if (!parseReadToken(readToken).ok) return err("its read token");
+  const parsedToken = parseReadToken(input["readToken"]);
+  if (!parsedToken.ok) return err("its read token");
   const rows = input["rows"];
   if (!Array.isArray(rows)) return err("its rows");
   const metrics = parseQueryMetrics(input["metrics"]);
@@ -314,7 +314,7 @@ function parseQueryAnswer(input: Record<string, unknown>): Result<QueryAnswer, s
     if (binding === null) return err(`row ${index}`);
     bindings.push(binding);
   }
-  return ok({ rows: bindings, watermark, consistency: consistency.value, readToken: readToken as ReadToken, metrics: metrics.value });
+  return ok({ rows: bindings, watermark, consistency: consistency.value, readToken: encodeReadToken(parsedToken.value), metrics: metrics.value });
 }
 
 /** A row's bindings as JavaScript values, as plain objects, so an answer crosses RPC as it is; null if it is not a row. */

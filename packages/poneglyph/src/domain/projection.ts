@@ -262,16 +262,14 @@ function encodeKeySegment(segment: string): string {
 export function projectionEntityKey(prefix: string, graph: string, entity: string): string {
   const cleanPrefix = prefix === "" ? "" : prefix.endsWith("/") ? prefix : `${prefix}/`;
   if (!entity.includes("://")) {
-    const parts = entity.split(":");
-    if (parts.length >= 3) {
-      const ns = parts[0]!;
-      const kind = parts[1]!;
-      const id = parts.slice(2).join(":");
-      if (ns.length > 0 && kind.length > 0 && id.length > 0) {
-        return `${cleanPrefix}${encodeKeySegment(ns)}/${encodeKeySegment(kind)}/${encodeKeySegment(id)}.json`;
+    const [p0, p1, ...rest] = entity.split(":");
+    if (p0 !== undefined && p1 !== undefined && rest.length > 0) {
+      const id = rest.join(":");
+      if (p0.length > 0 && p1.length > 0 && id.length > 0) {
+        return `${cleanPrefix}${encodeKeySegment(p0)}/${encodeKeySegment(p1)}/${encodeKeySegment(id)}.json`;
       }
-    } else if (parts.length === 2 && parts[0]!.length > 0 && parts[1]!.length > 0) {
-      return `${cleanPrefix}${encodeKeySegment(graph)}/${encodeKeySegment(parts[0]!)}/${encodeKeySegment(parts[1]!)}.json`;
+    } else if (p0 !== undefined && p1 !== undefined && p0.length > 0 && p1.length > 0) {
+      return `${cleanPrefix}${encodeKeySegment(graph)}/${encodeKeySegment(p0)}/${encodeKeySegment(p1)}.json`;
     }
   }
   return `${cleanPrefix}${encodeKeySegment(graph)}/entity/${encodeKeySegment(entity)}.json`;

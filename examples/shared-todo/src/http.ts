@@ -23,7 +23,8 @@ export async function readJsonBody(request: Request, maxBytes: number): Promise<
       text += decoder.decode(chunk.value, { stream: true });
     }
     text += decoder.decode();
-    return JSON.parse(text) as unknown;
+    const parsed: unknown = JSON.parse(text);
+    return parsed;
   } catch {
     return undefined;
   } finally {

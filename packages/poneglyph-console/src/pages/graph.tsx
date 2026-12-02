@@ -271,7 +271,10 @@ function Entities({ graphId, url }: { graphId: string; url: URL }) {
         )}
       </div>
       <SearchRow value={search} onChange={setSearch} placeholder={field ? `Search ${field} values` : "Search values"} onRefresh={answer.reload} />
-      {(schema.error ?? answer.error) && <Problem error={(schema.error ?? answer.error)!} onRetry={schema.error ? schema.reload : answer.reload} />}
+      {(() => {
+        const err = schema.error ?? answer.error;
+        return err ? <Problem error={err} onRetry={schema.error ? schema.reload : answer.reload} /> : null;
+      })()}
       {schema.data && fields.length === 0 ? (
         <LayerCard className="px-4 py-8 text-center text-kumo-subtle">This graph has no active facts yet.</LayerCard>
       ) : (
@@ -293,8 +296,8 @@ function Entities({ graphId, url }: { graphId: string; url: URL }) {
               {(answer.data === undefined || answer.loading) && !answer.error && answer.data === undefined && <LoadingRows columns={2} rows={8} />}
               {answer.data?.rows.map((row, i) => (
                 <Table.Row key={i}>
-                  <Table.Cell className="max-w-[420px] truncate"><Value graph={graphId} value={row["Entity"]!} /></Table.Cell>
-                  <Table.Cell className="max-w-[520px] truncate"><Value graph={graphId} value={row["Value"]!} /></Table.Cell>
+                  <Table.Cell className="max-w-[420px] truncate">{row["Entity"] !== undefined ? <Value graph={graphId} value={row["Entity"]} /> : <None />}</Table.Cell>
+                  <Table.Cell className="max-w-[520px] truncate">{row["Value"] !== undefined ? <Value graph={graphId} value={row["Value"]} /> : <None />}</Table.Cell>
                 </Table.Row>
               ))}
               {answer.data?.rows.length === 0 && (
@@ -347,7 +350,8 @@ function Query({ graphId, url }: { graphId: string; url: URL }) {
       execute();
     }
   });
-  const columns = run?.answer ? variablesOf(run.query).filter((v) => run.answer!.rows.some((r) => v in r)) : [];
+  const runAnswer = run?.answer;
+  const columns = runAnswer ? variablesOf(run.query).filter((v) => runAnswer.rows.some((r) => v in r)) : [];
   return (
     <Page>
       <LayerCard className="p-0">
@@ -355,7 +359,7 @@ function Query({ graphId, url }: { graphId: string; url: URL }) {
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-kumo-line px-3 py-2">
           <span className="text-sm text-kumo-subtle">Fields are predicates, in single quotes only if they have a character such as / or #; capitalised words are variables; strings are in double quotes; numbers are 42 or 4.2.</span>
           <div className="flex items-center gap-2">
-            <Select aria-label="Consistency" value={consistency} onValueChange={(v) => setConsistency(v as "own-writes" | "snapshot")} items={{ "own-writes": "Own writes", snapshot: "Snapshot" }} />
+            <Select aria-label="Consistency" value={consistency} onValueChange={(v) => { if (v === "own-writes" || v === "snapshot") setConsistency(v); }} items={{ "own-writes": "Own writes", snapshot: "Snapshot" }} />
             <Button variant="primary" icon={PlayIcon} onClick={execute} loading={run?.running ?? false} title="Run (⌘↵)">Run <span className="text-xs opacity-75">⌘↵</span></Button>
           </div>
         </div>

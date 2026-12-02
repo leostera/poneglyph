@@ -48,11 +48,17 @@ export function factValueToDatalogValues(value: FactValue): readonly BoundValue[
 
 /** A fact value, with what it matches by. Every tuple a scan reads makes some, so it allocates one object. */
 export function boundValue(fact: FactValue): BoundValue {
-  return Object.freeze({ type: matchType(fact), value: matchText(fact), fact }) as BoundValue;
+  const value = matchText(fact);
+  if (fact.type === "number") return Object.freeze({ type: "integer", value, fact });
+  if (fact.type === "decimal") return Object.freeze({ type: "decimal", value, fact });
+  return Object.freeze({ type: "string", value, fact });
 }
 
-function matchOf(value: FactValue): DatalogValue {
-  return Object.freeze({ type: matchType(value), value: matchText(value) }) as DatalogValue;
+function matchOf(fact: FactValue): DatalogValue {
+  const value = matchText(fact);
+  if (fact.type === "number") return Object.freeze({ type: "integer", value });
+  if (fact.type === "decimal") return Object.freeze({ type: "decimal", value });
+  return Object.freeze({ type: "string", value });
 }
 
 function matchType(value: FactValue): DatalogValue["type"] {

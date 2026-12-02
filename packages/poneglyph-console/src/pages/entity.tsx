@@ -92,7 +92,7 @@ export function EntityPage({ graphId, entityId }: { graphId: string; entityId: s
                       <Table.Row key={field}>
                         <Table.Cell className="align-top"><FieldName graph={graphId} field={field} index={index} /></Table.Cell>
                         <Table.Cell className="align-top">
-                          {values.length === 1 ? <Value graph={graphId} value={values[0]!.value} names={names} /> : (
+                          {values.length === 1 && values[0] !== undefined ? <Value graph={graphId} value={values[0].value} names={names} /> : (
                             <ul className="flex flex-wrap gap-x-1.5 gap-y-1">
                               {values.map((f, i) => (
                                 <li key={i} className="after:text-kumo-subtle after:content-[','] last:after:content-['']"><Value graph={graphId} value={f.value} names={names} /></li>

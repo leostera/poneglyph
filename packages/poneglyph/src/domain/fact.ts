@@ -46,5 +46,8 @@ export function parseFactDrafts(input: unknown, path = "facts"): ParseResult<Non
     if (!fact.ok) return fact;
     facts.push(fact.value);
   }
-  return parsed(Object.freeze(facts) as NonEmptyReadonlyArray<FactDraft>);
+  const [first, ...rest] = facts;
+  if (first === undefined) return rejected(path, "expected a non-empty array of facts");
+  const frozen: NonEmptyReadonlyArray<FactDraft> = Object.freeze([first, ...rest]);
+  return parsed(frozen);
 }

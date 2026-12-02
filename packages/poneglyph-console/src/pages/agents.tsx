@@ -47,14 +47,35 @@ async function execute(code: string): Promise<Outcome> {
   const payload = response.headers.get("content-type")?.includes("text/event-stream")
     ? rawText.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).filter(Boolean).pop() ?? ""
     : rawText;
-  const parsePayload = (text: string): { result?: { isError: boolean; content: { text: string }[] }; error?: { message: string } } | null => {
-    try { return JSON.parse(text) as { result?: { isError: boolean; content: { text: string }[] }; error?: { message: string } }; } catch { return null; }
-  };
-  const body = parsePayload(payload);
+  const body = parseMcpPayload(payload);
   const ms = Math.round(performance.now() - started);
   if (!response.ok || body === null) throw new ApiError(response.status, `/mcp answered ${response.status}`);
-  if (body.error) return { ok: false, text: body.error.message, ms };
-  return { ok: !body.result!.isError, text: body.result!.content[0]?.text ?? "", ms };
+  if (body.error !== undefined) return { ok: false, text: body.error.message, ms };
+  if (body.result === undefined) throw new ApiError(response.status, "/mcp answered without result or error");
+  return { ok: !body.result.isError, text: body.result.content[0]?.text ?? "", ms };
+}
+
+type McpPayload = { result?: { isError: boolean; content: { text: string }[] }; error?: { message: string } };
+
+function parseMcpPayload(text: string): McpPayload | null {
+  let raw: unknown;
+  try { raw = JSON.parse(text); } catch { return null; }
+  if (typeof raw !== "object" || raw === null) return null;
+  const out: McpPayload = {};
+  if ("error" in raw && typeof raw.error === "object" && raw.error !== null && "message" in raw.error && typeof raw.error.message === "string") {
+    out.error = { message: raw.error.message };
+  }
+  if ("result" in raw && typeof raw.result === "object" && raw.result !== null) {
+    const isError = "isError" in raw.result && raw.result.isError === true;
+    const content: { text: string }[] = [];
+    if ("content" in raw.result && Array.isArray(raw.result.content)) {
+      for (const item of raw.result.content) {
+        if (typeof item === "object" && item !== null && "text" in item && typeof item.text === "string") content.push({ text: item.text });
+      }
+    }
+    out.result = { isError, content };
+  }
+  return out;
 }
 
 export function AgentsPage() {
@@ -111,7 +132,7 @@ export function AgentsPage() {
               variant="underline"
               tabs={[{ value: "claude", label: "Claude Code" }, { value: "json", label: "Other MCP clients" }, { value: "worker", label: "A Worker" }]}
               value={client}
-              onValueChange={(v) => setClient(v as Client)}
+              onValueChange={(v) => { if (v === "claude" || v === "json" || v === "worker") setClient(v); }}
             />
           </div>
           <div className="p-3">{shown && <Code lang={shown.lang} code={shown.code} />}</div>

@@ -11,7 +11,7 @@ import { Datalog, predicate } from "../ui.tsx";
 
 type Panel = "saved" | "history" | "fields";
 
-export const scopeWords = (graphs: Scope): string => (graphs.length === 0 ? "all graphs" : graphs.length === 1 ? graphs[0]! : `${graphs.length} graphs`);
+export const scopeWords = (graphs: Scope): string => (graphs.length === 0 ? "all graphs" : graphs.length === 1 ? (graphs[0] ?? "all graphs") : `${graphs.length} graphs`);
 
 export function PlaygroundAside({ openId, fieldGraphs, onLoad, onField }: {
   openId: string | undefined;
@@ -23,7 +23,7 @@ export function PlaygroundAside({ openId, fieldGraphs, onLoad, onField }: {
   const [panel, setPanel] = useState<Panel>("saved");
   return (
     <div className="flex flex-col gap-3">
-      <Tabs variant="underline" value={panel} onValueChange={(v) => setPanel(v as Panel)}
+      <Tabs variant="underline" value={panel} onValueChange={(v) => { if (v === "saved" || v === "history" || v === "fields") setPanel(v); }}
         tabs={[{ value: "saved", label: "Saved" }, { value: "history", label: "History" }, { value: "fields", label: "Fields" }]} />
       {panel === "saved" && <SavedList openId={openId} />}
       {panel === "history" && <HistoryList onLoad={onLoad} />}

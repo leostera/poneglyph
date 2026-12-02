@@ -52,7 +52,7 @@ function parseManifest(input: unknown): Manifest {
 }
 
 function isCount(n: unknown): n is number {
-  return Number.isSafeInteger(n) && (n as number) >= 0;
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 }
 
 /** Tests only: make this isolate hold `manifest` for `graph`, as a reader that read it a moment ago would. */

@@ -142,7 +142,8 @@ async function* evaluateFinalJoinBatched(
   clauses: readonly FactClause[], facts: FactSource, signal: AbortSignal | undefined,
 ): AsyncGenerator<Binding> {
   const final = clauses[2];
-  if (!final || final.value.kind !== "variable" || !facts.scanValues) return;
+  const scanValues = facts.scanValues;
+  if (!final || final.value.kind !== "variable" || !scanValues) return;
   const bindingsByValue = new Map<string, {value: DatalogValue; bindings: Binding[]}>();
   const prefix = evaluateFacts(clauses.slice(0, -1), facts, signal, 0, new Map<string, BoundValue>())[Symbol.asyncIterator]();
   let prefixDone = false;
@@ -151,7 +152,7 @@ async function* evaluateFinalJoinBatched(
   const flush = async function* (): AsyncGenerator<Binding> {
     if (bindingsByValue.size === 0) return;
     const values = [...bindingsByValue.values()].map(group => group.value);
-    for await (const tuple of facts.scanValues!({field: final.predicate, values}, signal)) {
+    for await (const tuple of scanValues.call(facts, {field: final.predicate, values}, signal)) {
       throwIfAborted(signal);
       const matches = bindingsByValue.get(valueKey(tuple.value))?.bindings;
       if (!matches) continue;

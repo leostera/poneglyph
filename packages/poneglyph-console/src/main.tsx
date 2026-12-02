@@ -3,7 +3,9 @@ import { createRoot } from "react-dom/client";
 import { App } from "./app.tsx";
 import "./styles.css";
 
-createRoot(document.getElementById("root")!).render(
+const rootEl = document.getElementById("root");
+if (rootEl === null) throw new Error("missing #root mount element");
+createRoot(rootEl).render(
   <StrictMode>
     <App />
   </StrictMode>,

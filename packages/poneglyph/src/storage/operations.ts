@@ -58,8 +58,9 @@ export async function layoutFor(env: StorageEnv, graph: string, fresh = false): 
   const cached = layouts.get(graph);
   if (!fresh && cached && Date.now() - cached.at < LAYOUT_TTL_MS) return cached.layout;
   const layout = await rootStub(env, graph).layout({ graph });
-  layouts.set(graph, { layout: cached === undefined ? layout : newer(cached.layout, layout), at: Date.now() });
-  return layouts.get(graph)!.layout;
+  const next = cached === undefined ? layout : newer(cached.layout, layout);
+  layouts.set(graph, { layout: next, at: Date.now() });
+  return next;
 }
 
 function tookLayout(graph: string, layout: Layout, from: PartitionLayout): Layout {
@@ -85,7 +86,7 @@ async function reportOverload(env: StorageEnv, graph: string): Promise<void> {
 }
 
 function isOverloaded(error: unknown): boolean {
-  return typeof error === "object" && error !== null && (error as { overloaded?: unknown }).overloaded === true;
+  return typeof error === "object" && error !== null && "overloaded" in error && error.overloaded === true;
 }
 
 const MAX_MOVES = 3;
@@ -244,7 +245,7 @@ export async function query(env: StorageEnv, graphInput: string, body: QueryBody
   if (typeof body.query !== "string") throw new GraphError(400, "query must be a Datalog string");
   const parsed = parseDatalogQuery(body.query);
   if (!parsed.ok) throw new GraphError(400, parsed.error.message);
-  const fields = new Set(parsed.value.facts.map((clause) => clause.predicate as string));
+  const fields = new Set<string>(parsed.value.facts.map((clause) => clause.predicate));
   const timings: ReadTimings = { manifestMs: 0, tailMs: 0, tailTxs: 0, restarts: 0, waitedMs: 0 };
   const view = await readView(env, graph, body, timings);
 
@@ -318,7 +319,10 @@ export async function schema(env: StorageEnv, graphInput: string, body: ReadBody
   const add = (counts: SegmentSchema): void => {
     for (const [field, tags] of Object.entries(counts)) layers.set(field, [...(layers.get(field) ?? []), tags]);
   };
-  for (const ref of refs) add(counted.get(ref.name)!);
+  for (const ref of refs) {
+    const counts = counted.get(ref.name);
+    if (counts !== undefined) add(counts);
+  }
   add(schemaOf(view.tail));
 
   const source = new SegmentFactSource(store, view.manifest?.buckets ?? {}, view.watermark, view.tail, metrics);
@@ -341,12 +345,22 @@ export async function schema(env: StorageEnv, graphInput: string, body: ReadBody
 
 type FieldCounts = SegmentSchema[string];
 
+const VALUE_TAG_LIST: readonly ValueTag[] = [
+  "null", "text", "number", "decimal", "boolean", "bytes", "reference", "date", "date_time", "list", "map",
+];
+
 /** The tags the counts show active, and those they leave open. `layers` are oldest first. */
 export function tagsOf(layers: readonly FieldCounts[]): Readonly<{ active: Set<ValueTag>; open: Set<ValueTag> }> {
   const active = new Set<ValueTag>(), asserted = new Set<ValueTag>();
   const retractedLater = new Map<ValueTag, number>();
   for (let j = layers.length - 1; j >= 0; j--) {
-    const entries = Object.entries(layers[j]!) as [ValueTag, TagCounts][];
+    const layer = layers[j];
+    if (layer === undefined) continue;
+    const entries: [ValueTag, TagCounts][] = [];
+    for (const tag of VALUE_TAG_LIST) {
+      const counts = layer[tag];
+      if (counts !== undefined) entries.push([tag, counts]);
+    }
     for (const [tag, counts] of entries) {
       if (counts.asserted > 0) asserted.add(tag);
       // Each later retraction ends at most one of this segment's asserted tuples.
@@ -370,12 +384,12 @@ export type CreatedGraph = Readonly<{ graph: string; created: boolean; partition
 export async function createGraph(env: StorageEnv, graphInput: string, body: CreateBody): Promise<CreatedGraph> {
   const graph = parseGraph(graphInput);
   const partitions = body.partitions ?? undefined, shards = body.shards ?? undefined;
-  if (partitions !== undefined && !(Number.isSafeInteger(partitions) && (partitions as number) >= 1 && (partitions as number) <= MAX_PARTITIONS)) {
+  if (partitions !== undefined && !(typeof partitions === "number" && Number.isSafeInteger(partitions) && partitions >= 1 && partitions <= MAX_PARTITIONS)) {
     throw new GraphError(400, `partitions must be a whole number from 1 to ${MAX_PARTITIONS}`);
   }
   if (shards !== undefined && !(typeof shards === "number" && isShardCount(shards))) throw new GraphError(400, `shards must be a power of two up to ${BUCKETS}`);
   const { layout, created } = await rootStub(env, graph).create({
-    graph, ...(partitions === undefined ? {} : { partitions: partitions as number }), ...(shards === undefined ? {} : { shards }),
+    graph, ...(partitions === undefined ? {} : { partitions }), ...(shards === undefined ? {} : { shards }),
   });
   return { graph, created, partitions: partitionCount(layout), shards: layout.shards.length };
 }

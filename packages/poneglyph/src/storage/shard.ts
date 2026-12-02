@@ -81,10 +81,10 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     if (!segCols.has("retired_seq")) this.sql.exec("ALTER TABLE segments ADD COLUMN retired_seq INTEGER");
     this.adoptFixedLayout();
     const row = this.sql.exec<Omit<Meta, "layout"> & { layout: string }>("SELECT graph, depth, prefix, layout, watermark, seq, facts FROM shard").toArray()[0];
-    this.meta = row === undefined ? null : { ...row, layout: JSON.parse(row.layout) as PartitionLayout };
+    this.meta = row === undefined ? null : { ...row, layout: parsePartitionLayoutJson(row.layout) };
     for (const row of this.sql.exec<{ bucket: number; ref: string; position: number }>("SELECT bucket, ref, position FROM segments WHERE retired_at IS NULL AND retired_seq IS NULL ORDER BY bucket, position")) {
       const list = this.buckets.get(row.bucket) ?? [];
-      const ref = JSON.parse(row.ref) as SegmentRef;
+      const ref = parseSegmentRefJson(row.ref);
       list.push(ref);
       this.positions.set(ref.name, row.position);
       this.buckets.set(row.bucket, list);
@@ -147,9 +147,14 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     if (alarm === null || alarm > Date.now() + FLUSH_MS) await this.ctx.storage.setAlarm(Date.now() + FLUSH_MS);
   }
 
+  private requireMeta(): Meta {
+    if (this.meta === null) throw new Error("shard meta is not initialized");
+    return this.meta;
+  }
+
   /** Takes the partitions of a newer layout for the next flush, and notes when it shows this shard split. */
   private takeLayout(layout: Layout): void {
-    const meta = this.meta!;
+    const meta = this.requireMeta();
     const next = newer(meta.layout, partitionLayout(layout));
     if (next !== meta.layout) this.storeMeta({ ...meta, layout: next });
     if (!isLeaf(layout, { depth: meta.depth, prefix: meta.prefix }) && layout.shards.some((l) => l.prefix === meta.prefix && l.depth > meta.depth)) this.splitDue = layout;
@@ -185,7 +190,7 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
 
   /** Hands the buckets of each new half to its object, until this shard is a leaf of the root's layout. */
   private async split(layout: Layout): Promise<void> {
-    let meta = this.meta!;
+    let meta = this.requireMeta();
     while (!isLeaf(layout, { depth: meta.depth, prefix: meta.prefix })) {
       const [, give] = halves({ depth: meta.depth, prefix: meta.prefix });
       const moved = [...this.buckets].filter(([bucket]) => owns(give, bucket));
@@ -338,8 +343,9 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
       merging = false;
     }
     const retired = inputs.map((r) => r.name);
-    const position = this.positions.get(inputs[0]!.name) ?? s;
-    const compacted: Meta = { ...this.meta!, seq: s };
+    const firstInput = inputs[0];
+    const position = (firstInput === undefined ? undefined : this.positions.get(firstInput.name)) ?? s;
+    const compacted: Meta = { ...this.requireMeta(), seq: s };
     this.ctx.storage.transactionSync(() => {
       if (ref) this.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, ?, ?, ?)", ref.name, bucket, s, position, JSON.stringify(ref));
       // Record retired_seq without arming retired_at yet: the grace timer starts only once the
@@ -370,7 +376,7 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
 
   /** Tells the root this shard's watermark and segments; it answers with the graph's watermark and its layout. */
   private async report(): Promise<void> {
-    const meta = this.meta!;
+    const meta = this.requireMeta();
     const wantsSplit = this.behindStreak >= SPLIT_AFTER_BEHIND && meta.depth < MAX_DEPTH && this.buckets.size > 1;
     try {
       const answer = await rootStub(this.env, meta.graph).report({
@@ -424,13 +430,41 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
  * holding a write above the graph's watermark, within MAX_MERGED_BYTES. Merging above the
  * watermark would drop writes a reader at an older watermark still needs.
  */
+function isPartitionLayout(v: unknown): v is PartitionLayout {
+  return typeof v === "object" && v !== null && "version" in v && "eras" in v && Array.isArray(v.eras);
+}
+
+function parsePartitionLayoutJson(raw: string): PartitionLayout {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isPartitionLayout(parsed)) throw new Error("stored shard layout is invalid");
+  return parsed;
+}
+
+function isSegmentRef(v: unknown): v is SegmentRef {
+  return typeof v === "object" && v !== null && "name" in v && typeof v.name === "string";
+}
+
+function parseSegmentRefJson(raw: string): SegmentRef {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isSegmentRef(parsed)) throw new Error("stored segment ref is invalid");
+  return parsed;
+}
+
 export function compactionRun(refs: readonly SegmentRef[], graphWatermark: number): { start: number; end: number } | null {
   let end = refs.length;
-  while (end > 0 && refs[end - 1]!.maxEpoch > graphWatermark) end--;
+  while (end > 0) {
+    const ref = refs[end - 1];
+    if (ref === undefined || ref.maxEpoch <= graphWatermark) break;
+    end--;
+  }
   for (let i = end; i >= 2; i--) {
-    let start = i - 1, total = refs[i - 1]!.bytes;
-    while (start > 0 && refs[start - 1]!.bytes < RATIO * total && total + refs[start - 1]!.bytes <= MAX_MERGED_BYTES) {
-      total += refs[start - 1]!.bytes;
+    const seed = refs[i - 1];
+    if (seed === undefined) continue;
+    let start = i - 1, total = seed.bytes;
+    while (start > 0) {
+      const prev = refs[start - 1];
+      if (prev === undefined || prev.bytes >= RATIO * total || total + prev.bytes > MAX_MERGED_BYTES) break;
+      total += prev.bytes;
       start--;
     }
     if (i - start >= 2) return { start, end: i };

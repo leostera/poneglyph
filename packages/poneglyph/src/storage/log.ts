@@ -42,14 +42,23 @@ export async function writeLogChunk(
   await bucket.put(logKey(input.graph, input.partition, input.first), body, { httpMetadata: { contentType: "application/json" } });
 }
 
+function isLogChunk(input: unknown): input is LogChunk {
+  if (typeof input !== "object" || input === null) return false;
+  const g = "graph" in input ? input.graph : undefined;
+  const p = "partition" in input ? input.partition : undefined;
+  const f = "first" in input ? input.first : undefined;
+  const l = "last" in input ? input.last : undefined;
+  const t = "txs" in input ? input.txs : undefined;
+  return typeof g === "string"
+    && typeof p === "number" && Number.isSafeInteger(p)
+    && typeof f === "number" && Number.isSafeInteger(f) && f >= 1
+    && typeof l === "number" && Number.isSafeInteger(l) && l >= f
+    && Array.isArray(t);
+}
+
 function parseLogChunk(input: unknown, key: string): LogChunk {
-  if (typeof input !== "object" || input === null) throw new Error(`log chunk ${key} is not an object`);
-  const chunk = input as Partial<LogChunk>;
-  if (typeof chunk.graph !== "string" || !Number.isSafeInteger(chunk.partition) || !Number.isSafeInteger(chunk.first)
-    || !Number.isSafeInteger(chunk.last) || (chunk.first ?? 0) < 1 || (chunk.last ?? 0) < (chunk.first ?? 0) || !Array.isArray(chunk.txs)) {
-    throw new Error(`log chunk ${key} has invalid fields`);
-  }
-  return chunk as LogChunk;
+  if (!isLogChunk(input)) throw new Error(`log chunk ${key} has invalid fields`);
+  return input;
 }
 
 export type IndexedLogChunk = Readonly<{ key: string; chunk: LogChunk }>;

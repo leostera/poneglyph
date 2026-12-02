@@ -23,10 +23,11 @@ const ROUTE = /^\/v1\/graphs\/([^/]+)(?:\/(transactions|query|schema|status))?$/
 /** Answers a graph route, or undefined when `request` is for none. */
 export async function handleGraphRequest(request: Request, env: StorageEnv): Promise<Response | undefined> {
   const match = ROUTE.exec(new URL(request.url).pathname);
-  if (match === null) return undefined;
+  const rawGraph = match?.[1];
+  if (match === null || rawGraph === undefined) return undefined;
   let graph: string;
   try {
-    graph = decodeURIComponent(match[1]!);
+    graph = decodeURIComponent(rawGraph);
   } catch {
     return jsonResponse({ error: "graph id is not valid percent-encoding", retryable: false }, 400);
   }
@@ -101,7 +102,8 @@ export async function readJsonBody(request: Request, maxBytes: number): Promise<
     reader.releaseLock();
   }
   try {
-    return { ok: true, value: JSON.parse(text) as unknown };
+    const parsed: unknown = JSON.parse(text);
+    return { ok: true, value: parsed };
   } catch {
     return { ok: false, status: 400, error: { path: "body", message: "request body must be valid JSON" } };
   }

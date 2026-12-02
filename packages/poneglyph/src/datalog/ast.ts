@@ -79,9 +79,13 @@ export function createDatalogQuery(
     }
   }
 
-  const nonEmptyFacts = facts as NonEmptyReadonlyArray<FactClause>;
+  const [firstFact, ...restFacts] = facts;
+  if (firstFact === undefined) {
+    return rejected("query", "query must contain at least one fact relation");
+  }
+  const frozenFacts: NonEmptyReadonlyArray<FactClause> = Object.freeze([firstFact, ...restFacts]);
   return parsed(Object.freeze({
-    facts: Object.freeze([...nonEmptyFacts]) as NonEmptyReadonlyArray<FactClause>,
+    facts: frozenFacts,
     constraints: Object.freeze([...constraints]),
   }));
 }

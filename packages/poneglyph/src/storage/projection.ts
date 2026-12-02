@@ -18,7 +18,7 @@ import { evaluateDatalog } from "../datalog/evaluator.js";
 import { parseDatalogQuery } from "../datalog/parser.js";
 import type { FactDraft, NonEmptyReadonlyArray } from "../domain/fact.js";
 import type { FactValue } from "../domain/fact-value.js";
-import type { Uri } from "../domain/identifiers.js";
+import { parseUri } from "../domain/identifiers.js";
 import {
   projectionEntityKey, projectionMatchesGraph, readProjectionsConfig,
   type ProjectionBackfillSince, type ProjectionBackfillStatus, type ProjectionDeadLetter, type ProjectionDelivery,
@@ -363,7 +363,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     if (nextWatermark !== meta.knownWatermark || nextPartitions !== meta.knownPartitions) {
       this.storeMeta({ ...meta, knownWatermark: nextWatermark, knownPartitions: nextPartitions });
     }
-    if (this.meta!.status === "running") {
+    if (this.requireMeta().status === "running") {
       await this.ensureAlarmSoon(Date.now());
     }
   }
@@ -444,7 +444,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       snapped.push(...heads);
     }
 
-    const latest = this.meta!;
+    const latest = this.requireMeta();
     const stillAnchor = shouldAnchor && latest.cursorWatermark === 0 && this.cursors.size === 0;
     const next: ProjectionMeta = {
       ...latest,
@@ -515,7 +515,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       newCursors.push(...heads);
     }
 
-    const latest = this.meta!;
+    const latest = this.requireMeta();
     const next: ProjectionMeta = {
       ...latest,
       status: "running",
@@ -572,7 +572,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
         }
         this.recordEvent({ at: now, kind: "dead_letters_replayed", reason: "replay", entityCount: rows.length, detail: `${rows.length} dead-letter batch${rows.length === 1 ? "" : "es"}` });
       });
-      if (this.meta!.status === "running") await this.ensureAlarmSoon(now);
+      if (this.requireMeta().status === "running") await this.ensureAlarmSoon(now);
     }
     return { replayed: rows.length, state: await this.status(input) };
   }
@@ -618,7 +618,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       deliveryId: row.delivery_id,
       watermark: row.watermark,
       reason: row.reason,
-      entities: JSON.parse(row.entities) as string[],
+      entities: parseStringArray(row.entities),
       attempts: row.attempts,
       lastError: row.last_error,
       createdAt: row.created_at,
@@ -675,9 +675,15 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
   }
 
   /** Rich operational snapshot for the `/projections/:id` Console page. */
+  private requireMeta(): ProjectionMeta {
+    if (this.meta === null) throw new Error("projection metadata is not initialized");
+    return this.meta;
+  }
+
   async detail(input: IdentityInput & Readonly<{ limit?: number }>): Promise<ProjectionDetail> {
     const state = await this.status(input);
-    const config = this.configFor(input.graph, input.projection)!;
+    const config = this.configFor(input.graph, input.projection);
+    if (config === null) throw new Error(`projection ${input.projection} is not configured for graph ${input.graph}`);
     const limit = Math.max(1, Math.min(MAX_STORED_EVENTS, Math.floor(input.limit ?? 100)));
 
     const partitions: ProjectionPartitionCursor[] = [...this.cursors.values()]
@@ -687,7 +693,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     const pending: ProjectionPendingBatch[] = this.sql.exec<PendingBatchRow>(
       "SELECT * FROM pending_batches ORDER BY next_attempt_at, created_at LIMIT 50",
     ).toArray().map((row) => {
-      const entities = JSON.parse(row.entities) as string[];
+      const entities = parseStringArray(row.entities);
       return {
         deliveryId: row.delivery_id,
         watermark: row.watermark,
@@ -714,7 +720,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       deliveryId: row.delivery_id,
       watermark: row.watermark,
       entityCount: row.entity_count,
-      sampleEntities: JSON.parse(row.sample_entities) as string[],
+      sampleEntities: parseStringArray(row.sample_entities),
       durationMs: row.duration_ms,
       attempt: row.attempt,
       detail: row.detail,
@@ -749,18 +755,19 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       const scannedMore = await this.scanLiveChanges(config);
       if (scannedMore) moreWork = true;
 
-      if (this.meta!.status === "running" && this.meta!.backfillStatus === "running") {
+      const afterScan = this.requireMeta();
+      if (afterScan.status === "running" && afterScan.backfillStatus === "running") {
         const backfillMore = await this.stepBackfill(config);
         if (backfillMore) moreWork = true;
       }
 
-      if (this.meta!.status === "running") {
+      if (this.requireMeta().status === "running") {
         await this.deliverDueBatches(config);
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       console.error(JSON.stringify({ event: "projection.alarm_failed", graph: meta.graph, projection: meta.name, error: msg }));
-      this.storeMeta({ ...this.meta!, lastError: msg });
+      this.storeMeta({ ...this.requireMeta(), lastError: msg });
       this.runningAlarm = null;
       await this.ctx.storage.setAlarm(Date.now() + Math.max(1_000, config.retry.initialBackoffMs));
       return;
@@ -768,9 +775,10 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       this.runningAlarm = null;
     }
 
-    if (this.meta!.status !== "running") return;
+    const finalMeta = this.requireMeta();
+    if (finalMeta.status !== "running") return;
     const nextPending = this.sql.exec<{ at: number | null }>("SELECT MIN(next_attempt_at) AS at FROM pending_batches").one().at;
-    if (run.woken || moreWork || this.meta!.backfillStatus === "running" || this.meta!.knownWatermark > this.meta!.cursorWatermark) {
+    if (run.woken || moreWork || finalMeta.backfillStatus === "running" || finalMeta.knownWatermark > finalMeta.cursorWatermark) {
       await this.ctx.storage.setAlarm(Date.now() + IDLE_ALARM_GAP_MS);
     } else if (nextPending !== null) {
       await this.ctx.storage.setAlarm(Math.max(Date.now() + 50, nextPending));
@@ -783,7 +791,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
    */
   private async scanLiveChanges(config: ResolvedProjectionConfig): Promise<boolean> {
     const startGen = this.generation;
-    const graph = this.meta!.graph;
+    const graph = this.requireMeta().graph;
     const manifest = await readManifest(this.env, graph, true);
     if (manifest === null || manifest.watermark === 0) return false;
 
@@ -878,7 +886,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     const batches = chunkArray(entities, config.batch.maxEntities);
     const now = Date.now();
     // Read fresh `this.meta` after awaits so concurrent `stop()` / `wake()` updates are never overwritten.
-    const current = this.meta!;
+    const current = this.requireMeta();
     const nextCursorWatermark = moreWork || heldByStraddlingRow ? current.cursorWatermark : Math.max(current.cursorWatermark, targetWatermark);
     const nextMeta: ProjectionMeta = {
       ...current,
@@ -912,24 +920,26 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
 
   /** Scans one bounded page of existing matching entities from the R2 index for backfill. */
   private async stepBackfill(config: ResolvedProjectionConfig): Promise<boolean> {
-    const startCursor = this.meta!.backfillCursor;
-    const startStartedAt = this.meta!.backfillStartedAt;
-    const graph = this.meta!.graph;
+    const initial = this.requireMeta();
+    const startCursor = initial.backfillCursor;
+    const startStartedAt = initial.backfillStartedAt;
+    const graph = initial.graph;
     const manifest = await readManifest(this.env, graph, true);
     const now = Date.now();
     if (manifest === null || manifest.watermark === 0) {
-      const current = this.meta!;
+      const current = this.requireMeta();
       if (current.backfillStatus !== "running" || current.backfillStartedAt !== startStartedAt) return false;
       this.storeMeta({ ...current, backfillStatus: "completed", backfillFinishedAt: now });
       return false;
     }
 
     const page = await scanBackfillPage(this.env, manifest, config.select, startCursor, config.batch.maxEntities);
-    const current = this.meta!;
+    const current = this.requireMeta();
     if (current.backfillStatus !== "running" || current.backfillStartedAt !== startStartedAt) return false;
+    const lastEntity = page.entities[page.entities.length - 1];
     const nextMeta: ProjectionMeta = {
       ...current,
-      backfillCursor: page.entities.length > 0 ? page.entities[page.entities.length - 1]! : current.backfillCursor,
+      backfillCursor: lastEntity ?? current.backfillCursor,
       backfillProcessed: current.backfillProcessed + page.entities.length,
       backfillStatus: page.done ? "completed" : "running",
       backfillFinishedAt: page.done ? now : null,
@@ -975,11 +985,12 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     ).toArray();
 
     for (const row of due) {
-      if (this.meta!.status !== "running") return;
-      const entities = JSON.parse(row.entities) as string[];
+      const beforeDelivery = this.requireMeta();
+      if (beforeDelivery.status !== "running") return;
+      const entities = parseStringArray(row.entities);
       const delivery: ProjectionDelivery = {
         projection: config.name,
-        graph: this.meta!.graph,
+        graph: beforeDelivery.graph,
         watermark: row.watermark,
         deliveryId: row.delivery_id,
         reason: row.reason,
@@ -993,10 +1004,11 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
           await deliverToR2(this.env, config.sink, delivery);
         }
         const doneAt = Date.now();
+        const fresh = this.requireMeta();
         const nextMeta: ProjectionMeta = {
-          ...this.meta!,
-          deliveredBatches: this.meta!.deliveredBatches + 1,
-          deliveredEntities: this.meta!.deliveredEntities + entities.length,
+          ...fresh,
+          deliveredBatches: fresh.deliveredBatches + 1,
+          deliveredEntities: fresh.deliveredEntities + entities.length,
           lastDeliveryAt: doneAt,
           lastError: null,
         };
@@ -1021,9 +1033,10 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
         const attempts = row.attempts + 1;
         const failedAt = Date.now();
         const durationMs = Math.max(0, failedAt - startedAt);
+        const fresh = this.requireMeta();
         console.error(JSON.stringify({
           event: "projection.delivery_failed",
-          graph: this.meta!.graph,
+          graph: fresh.graph,
           projection: config.name,
           deliveryId: row.delivery_id,
           attempts,
@@ -1034,8 +1047,8 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
         if (attempts < config.retry.maxAttempts) {
           const backoff = Math.min(config.retry.maxBackoffMs, config.retry.initialBackoffMs * 2 ** (attempts - 1));
           const nextMeta: ProjectionMeta = {
-            ...this.meta!,
-            failedDeliveries: this.meta!.failedDeliveries + 1,
+            ...fresh,
+            failedDeliveries: fresh.failedDeliveries + 1,
             lastError: message,
           };
           this.ctx.storage.transactionSync(() => {
@@ -1060,8 +1073,8 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
           this.meta = nextMeta;
         } else if (config.deadLetter) {
           const nextMeta: ProjectionMeta = {
-            ...this.meta!,
-            failedDeliveries: this.meta!.failedDeliveries + 1,
+            ...fresh,
+            failedDeliveries: fresh.failedDeliveries + 1,
             lastError: message,
           };
           this.ctx.storage.transactionSync(() => {
@@ -1087,9 +1100,9 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
           this.meta = nextMeta;
         } else {
           const nextMeta: ProjectionMeta = {
-            ...this.meta!,
+            ...fresh,
             status: "error",
-            failedDeliveries: this.meta!.failedDeliveries + 1,
+            failedDeliveries: fresh.failedDeliveries + 1,
             lastError: message,
           };
           this.ctx.storage.transactionSync(() => {
@@ -1208,7 +1221,7 @@ async function selectEntitiesFromTxs(
 
   if (select.fields.length > 0) {
     const wantedFields = new Set(select.fields);
-    candidates = candidates.filter((entity) => byEntity.get(entity)!.some((f) => wantedFields.has(f.field)));
+    candidates = candidates.filter((entity) => (byEntity.get(entity) ?? []).some((f) => wantedFields.has(f.field)));
     if (candidates.length === 0) return [];
   }
 
@@ -1219,7 +1232,7 @@ async function selectEntitiesFromTxs(
     const matched: string[] = [];
     for (const entity of candidates) {
       // Match if a type fact in this batch asserted OR retracted one of the watched kinds.
-      const touchedKind = byEntity.get(entity)!.some((f) => {
+      const touchedKind = (byEntity.get(entity) ?? []).some((f) => {
         if (!typeFieldSet.has(f.field)) return false;
         const id = valueAsId(f.value);
         return id !== null && wantedKinds.has(id);
@@ -1254,7 +1267,7 @@ async function selectEntitiesFromTxs(
     const matched: string[] = [];
     for (const entity of candidates) {
       // If a fact matching one of the where-clause predicates was retracted, still notify so the sink updates.
-      const retractedRelevant = byEntity.get(entity)!.some((f) => f.retraction && whereFields.has(f.field));
+      const retractedRelevant = (byEntity.get(entity) ?? []).some((f) => f.retraction && whereFields.has(f.field));
       if (retractedRelevant) {
         matched.push(entity);
         continue;
@@ -1378,8 +1391,10 @@ async function scanBackfillPage(
   if (select.entityKinds.length > 0) {
     const typeFields = await resolveTypeFields(makeSource(env, manifest), select.typeField);
     for (const tf of typeFields) {
+      const parsedTf = parseUri(tf);
+      if (!parsedTf.ok) continue;
       for (const kind of select.entityKinds) {
-        for await (const tuple of makeSource(env, manifest).scan({ field: tf as Uri, value: { type: "string", value: kind } })) {
+        for await (const tuple of makeSource(env, manifest).scan({ field: parsedTf.value, value: { type: "string", value: kind } })) {
           const id = tuple.entity.value;
           if (afterEntity === null || id > afterEntity) all.add(id);
         }
@@ -1405,7 +1420,9 @@ async function scanBackfillPage(
 
   const fieldsToScan = select.fields.length > 0 ? select.fields : await manifestFields(env, manifest);
   for (const field of fieldsToScan) {
-    for await (const tuple of makeSource(env, manifest).scan({ field: field as Uri })) {
+    const parsedField = parseUri(field);
+    if (!parsedField.ok) continue;
+    for await (const tuple of makeSource(env, manifest).scan({ field: parsedField.value })) {
       const id = tuple.entity.value;
       if (afterEntity === null || id > afterEntity) all.add(id);
     }
@@ -1414,9 +1431,27 @@ async function scanBackfillPage(
   return { entities: sorted.slice(0, pageSize), done: sorted.length <= pageSize };
 }
 
+function parseStringArray(raw: string): string[] {
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter((item): item is string => typeof item === "string");
+}
+
+function lookupBinding(env: StorageEnv, name: string): unknown {
+  return Reflect.get(env, name);
+}
+
+function isProjectionSink(value: unknown): value is ProjectionSink {
+  return typeof value === "object" && value !== null && "onProjectionBatch" in value && typeof value.onProjectionBatch === "function";
+}
+
+function isR2BucketBinding(value: unknown): value is R2Bucket {
+  return typeof value === "object" && value !== null && "put" in value && typeof value.put === "function";
+}
+
 async function deliverToWorker(env: StorageEnv, binding: string, delivery: ProjectionDelivery): Promise<void> {
-  const target = (env as unknown as Record<string, unknown>)[binding] as Partial<ProjectionSink> | undefined;
-  if (target === undefined || typeof target.onProjectionBatch !== "function") {
+  const target = lookupBinding(env, binding);
+  if (!isProjectionSink(target)) {
     throw new Error(`projection worker sink binding ${binding} is missing or does not expose onProjectionBatch`);
   }
   await target.onProjectionBatch(delivery);
@@ -1430,8 +1465,8 @@ async function deliverToWorker(env: StorageEnv, binding: string, delivery: Proje
 const R2_WRITE_CONCURRENCY = 8;
 
 async function deliverToR2(env: StorageEnv, sink: ResolvedProjectionR2Sink, delivery: ProjectionDelivery): Promise<void> {
-  const bucket = (env as unknown as Record<string, unknown>)[sink.binding] as R2Bucket | undefined;
-  if (bucket === undefined || typeof bucket.put !== "function") {
+  const bucket = lookupBinding(env, sink.binding);
+  if (!isR2BucketBinding(bucket)) {
     throw new Error(`projection R2 sink binding ${sink.binding} is not bound`);
   }
   const manifest = await readManifest(env, delivery.graph, true);

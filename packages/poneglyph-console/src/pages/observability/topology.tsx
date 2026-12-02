@@ -218,7 +218,7 @@ function PartitionLine({ p }: { p: PartitionSummary }) {
 }
 
 /** A tile's colour for its share of the most any partition has. */
-const shade = (share: number): string => BLUES[Math.min(3, Math.max(0, Math.ceil(share * 4) - 1))]!;
+const shade = (share: number): string => BLUES[Math.min(3, Math.max(0, Math.ceil(share * 4) - 1))] ?? "";
 
 type ShardKey = "shard" | "buckets" | "facts" | "bytes" | "segments" | "lag" | "flushes" | "merges" | "errors";
 

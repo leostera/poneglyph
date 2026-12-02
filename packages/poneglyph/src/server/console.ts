@@ -44,8 +44,8 @@ async function body(request: Request): Promise<Record<string, unknown>> {
   } catch {
     throw new GraphError(400, "the request body is not JSON");
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new GraphError(400, "the request body must be a JSON object");
-  return value as Record<string, unknown>;
+  if (!isPlainRecord(value)) throw new GraphError(400, "the request body must be a JSON object");
+  return value;
 }
 
 async function respond(run: () => Promise<unknown>): Promise<Response> {
@@ -68,12 +68,19 @@ function decode(part: string): string {
   }
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function parseOptionalIdList(raw: unknown): readonly string[] | undefined {
   if (raw === undefined) return undefined;
-  if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string" || item === "")) {
-    throw new GraphError(400, "deliveryIds must be an array of non-empty strings");
+  if (!Array.isArray(raw)) throw new GraphError(400, "deliveryIds must be an array of non-empty strings");
+  const ids: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || item === "") throw new GraphError(400, "deliveryIds must be an array of non-empty strings");
+    ids.push(item);
   }
-  return raw as readonly string[];
+  return ids;
 }
 
 export async function handleConsoleApi(request: Request, env: AdminEnv, config: ConsoleConfig, viewer: Viewer): Promise<Response> {
@@ -100,9 +107,10 @@ export async function handleConsoleApi(request: Request, env: AdminEnv, config: 
     return respond(() => listAllProjections(env, client));
   }
   const match = ROUTE.exec(path);
-  if (match === null) return problem(404, "no such API route");
+  const rawGraph = match?.[1];
+  if (match === null || rawGraph === undefined) return problem(404, "no such API route");
   return respond(async () => {
-    const graph = decode(match[1]!);
+    const graph = decode(rawGraph);
     const action = match[2];
     if (action === undefined) {
       if (method === "GET") return graphDetail(env, client, graph);

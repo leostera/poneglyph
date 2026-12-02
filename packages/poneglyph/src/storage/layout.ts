@@ -56,8 +56,8 @@ export function isShardCount(shards: number): boolean {
 }
 
 export function partitionCount(layout: PartitionLayout): number {
-  const last = layout.eras[layout.eras.length - 1]!;
-  return last.from + last.count;
+  const last = layout.eras[layout.eras.length - 1];
+  return last === undefined ? 0 : last.from + last.count;
 }
 
 export function eraOf(layout: PartitionLayout, partition: number): Era | undefined {
@@ -108,9 +108,11 @@ export function earlierHomes(layout: PartitionLayout, seed: number, now: number,
   const home = homeOf(seed, partitionCount(layout));
   const homes = new Set<number>();
   for (let i = 0; i + 1 < layout.eras.length; i++) {
-    const ended = layout.eras[i + 1]!.at;
-    if (now - ended > windowMs) continue;
-    const count = layout.eras[i]!.from + layout.eras[i]!.count;
+    const current = layout.eras[i];
+    const next = layout.eras[i + 1];
+    if (current === undefined || next === undefined) continue;
+    if (now - next.at > windowMs) continue;
+    const count = current.from + current.count;
     const earlier = homeOf(seed, count);
     if (earlier !== home) homes.add(earlier);
   }

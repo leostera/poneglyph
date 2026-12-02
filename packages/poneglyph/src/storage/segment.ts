@@ -127,11 +127,16 @@ export function blocksFor(blocks: readonly BlockRef[], prefix: string): readonly
   let lo = 0, hi = blocks.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (blocks[mid]!.hi < prefix) lo = mid + 1;
+    const block = blocks[mid];
+    if (block !== undefined && block.hi < prefix) lo = mid + 1;
     else hi = mid;
   }
   let end = lo;
-  while (end < blocks.length && blockMayHold(blocks[end]!, prefix)) end++;
+  while (end < blocks.length) {
+    const block = blocks[end];
+    if (block === undefined || !blockMayHold(block, prefix)) break;
+    end++;
+  }
   return blocks.slice(lo, end);
 }
 
@@ -155,13 +160,19 @@ export function entriesUnder(section: Section, entries: readonly unknown[], pref
 
 // The key's leading part, straight from a stored entry: field SEP entity SEP, or field SEP value SEP.
 function eavLead(entry: unknown): string {
-  const w = entry as unknown[];
-  return `${w[6] as string}${SEP}${w[5] as string}${SEP}`;
+  if (!Array.isArray(entry)) throw new Error("segment EAV entry is not an array");
+  const field = entry[6], entity = entry[5];
+  if (typeof field !== "string" || typeof entity !== "string") throw new Error("segment EAV entry has invalid lead");
+  return `${field}${SEP}${entity}${SEP}`;
 }
 
 function aveLead(entry: unknown): string {
-  const [kind, value, , w] = entry as [number, string, number, unknown[]];
-  return `${w[6] as string}${SEP}${dvKey({ type: DV_KINDS[kind] ?? "string", value })}${SEP}`;
+  if (!Array.isArray(entry)) throw new Error("segment AVE entry is not an array");
+  const kind = entry[0], value = entry[1], w = entry[3];
+  if (typeof kind !== "number" || typeof value !== "string" || !Array.isArray(w) || typeof w[6] !== "string") {
+    throw new Error("segment AVE entry has invalid lead");
+  }
+  return `${w[6]}${SEP}${dvKey({ type: DV_KINDS[kind] ?? "string", value })}${SEP}`;
 }
 
 function hashPair(key: string): [number, number] {
@@ -182,7 +193,8 @@ function buildFilter(keys: ReadonlySet<string>): Filter {
     const [h1, h2] = hashPair(key);
     for (let i = 0; i < FILTER_HASHES; i++) {
       const bit = ((h1 + Math.imul(i, h2)) >>> 0) % bits;
-      data[bit >>> 3]! |= 1 << (bit & 7);
+      const idx = bit >>> 3;
+      data[idx] = (data[idx] ?? 0) | (1 << (bit & 7));
     }
   }
   return { bits, hashes: FILTER_HASHES, data };
@@ -192,7 +204,7 @@ export function filterMayHold(filter: Filter, key: string): boolean {
   const [h1, h2] = hashPair(key);
   for (let i = 0; i < filter.hashes; i++) {
     const bit = ((h1 + Math.imul(i, h2)) >>> 0) % filter.bits;
-    if ((filter.data[bit >>> 3]! & (1 << (bit & 7))) === 0) return false;
+    if (((filter.data[bit >>> 3] ?? 0) & (1 << (bit & 7))) === 0) return false;
   }
   return true;
 }
@@ -238,8 +250,10 @@ export function encodeSegment(facts: readonly IndexedFact[], watermark: number):
     const out: BlockRef[] = [];
     for (let i = 0; i < rows.length; i += BLOCK_ENTRIES) {
       const slice = rows.slice(i, i + BLOCK_ENTRIES);
+      const firstRow = slice[0], lastRow = slice[slice.length - 1];
+      if (firstRow === undefined || lastRow === undefined) continue;
       const bytes = encoder.encode(JSON.stringify(slice.map(encode)));
-      out.push({ lo: loBound(slice[0]!.key), hi: hiBound(slice[slice.length - 1]!.key), offset, length: bytes.byteLength, entries: slice.length });
+      out.push({ lo: loBound(firstRow.key), hi: hiBound(lastRow.key), offset, length: bytes.byteLength, entries: slice.length });
       chunks.push(bytes);
       offset += bytes.byteLength;
     }
@@ -371,28 +385,57 @@ export async function readHeader(store: SegmentStore, ref: SegmentRef, metrics: 
 }
 
 function isCount(n: unknown): n is number {
-  return Number.isSafeInteger(n) && (n as number) >= 0;
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 }
 
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const VALUE_TAG_SET: ReadonlySet<string> = new Set(VALUE_TAGS);
+
 function isSchema(input: unknown): input is SegmentSchema {
-  if (typeof input !== "object" || input === null || Array.isArray(input)) return false;
-  return Object.values(input).every((tags: unknown) => typeof tags === "object" && tags !== null && !Array.isArray(tags)
-    && Object.entries(tags).every(([tag, counts]: [string, unknown]) => (VALUE_TAGS as readonly string[]).includes(tag)
-      && typeof counts === "object" && counts !== null
-      && isCount((counts as Record<string, unknown>)["asserted"]) && isCount((counts as Record<string, unknown>)["retracted"])));
+  if (!isObjectRecord(input)) return false;
+  return Object.values(input).every((tags: unknown) => isObjectRecord(tags)
+    && Object.entries(tags).every(([tag, counts]: [string, unknown]) => VALUE_TAG_SET.has(tag)
+      && isObjectRecord(counts)
+      && isCount(counts["asserted"]) && isCount(counts["retracted"])));
+}
+
+function isBlockRefArray(input: unknown): input is readonly BlockRef[] {
+  return Array.isArray(input);
+}
+
+function parseFilter(f: unknown): Filter {
+  if (!isObjectRecord(f) || !isCount(f["bits"]) || f["bits"] < 8 || !isCount(f["hashes"]) || f["hashes"] < 1 || typeof f["data"] !== "string") {
+    throw new Error("segment filter is invalid");
+  }
+  const data = fromBase64(f["data"]);
+  if (data.length * 8 < f["bits"]) throw new Error("segment filter is short");
+  return { bits: f["bits"], hashes: f["hashes"], data };
 }
 
 function parseHeader(input: unknown): SegmentHeader {
-  const h = input as Omit<SegmentHeader, "filters"> & { filters?: { eav: StoredFilter; ave: StoredFilter } };
-  if (typeof h !== "object" || h === null || h.format !== SEGMENT_FORMAT || !Array.isArray(h.eav) || !Array.isArray(h.ave)) throw new Error("segment header is invalid");
-  if (!isSchema(h.schema)) throw new Error("segment schema is invalid");
-  const filter = (f: StoredFilter | undefined): Filter => {
-    if (!f || !Number.isSafeInteger(f.bits) || f.bits < 8 || !Number.isSafeInteger(f.hashes) || f.hashes < 1 || typeof f.data !== "string") throw new Error("segment filter is invalid");
-    const data = fromBase64(f.data);
-    if (data.length * 8 < f.bits) throw new Error("segment filter is short");
-    return { bits: f.bits, hashes: f.hashes, data };
+  if (!isObjectRecord(input) || input["format"] !== SEGMENT_FORMAT || !isBlockRefArray(input["eav"]) || !isBlockRefArray(input["ave"])) {
+    throw new Error("segment header is invalid");
+  }
+  const watermark = input["watermark"], facts = input["facts"], minEpoch = input["minEpoch"], maxEpoch = input["maxEpoch"];
+  if (typeof watermark !== "number" || typeof facts !== "number" || typeof minEpoch !== "number" || typeof maxEpoch !== "number") {
+    throw new Error("segment header is invalid");
+  }
+  if (!isSchema(input["schema"])) throw new Error("segment schema is invalid");
+  const rawFilters = isObjectRecord(input["filters"]) ? input["filters"] : undefined;
+  return {
+    format: SEGMENT_FORMAT,
+    watermark,
+    facts,
+    minEpoch,
+    maxEpoch,
+    eav: input["eav"],
+    ave: input["ave"],
+    schema: input["schema"],
+    filters: { eav: parseFilter(rawFilters?.["eav"]), ave: parseFilter(rawFilters?.["ave"]) },
   };
-  return { ...h, filters: { eav: filter(h.filters?.eav), ave: filter(h.filters?.ave) } };
 }
 
 /** The entries of one block, as stored: WireFact for EAV, [value kind (DV_KINDS), value, count, WireFact] for AVE. */
@@ -405,7 +448,7 @@ export async function readBlock(store: SegmentStore, ref: SegmentRef, section: S
   }
   const text = await readRange(store, ref.name, LENGTH_DIGITS + ref.headerBytes + block.offset, block.length, metrics);
   metrics.blocksRead++;
-  const entries = JSON.parse(text) as unknown[];
+  const entries: unknown = JSON.parse(text);
   if (!Array.isArray(entries) || entries.length !== block.entries) throw new Error(`segment ${ref.name} has a damaged block`);
   blockCache.set(key, entries, block.length);
   return entries;
@@ -417,7 +460,10 @@ export function eavFact(entry: unknown): IndexedFact {
 
 export function aveEntry(entry: unknown): AveEntry {
   if (!Array.isArray(entry) || entry.length !== 4) throw new Error("segment AVE entry is not a 4-element array");
-  const [kind, value, count, wire] = entry as [number, string, number, unknown];
+  const [kind, value, count, wire] = entry;
+  if (typeof kind !== "number" || typeof value !== "string" || typeof count !== "number") {
+    throw new Error("segment AVE entry has invalid fields");
+  }
   const type = DV_KINDS[kind];
   if (type === undefined) throw new Error(`segment AVE entry has an unknown value kind ${kind}`);
   return { dv: { type, value }, count, fact: fromWire(wire) };
@@ -432,11 +478,15 @@ export async function readEavFacts(bucket: R2Bucket, ref: SegmentRef): Promise<I
   };
   const decoder = new TextDecoder();
   const header = parseHeader(JSON.parse(decoder.decode((await ranged(0, LENGTH_DIGITS + ref.headerBytes)).subarray(LENGTH_DIGITS))));
-  if (header.eav.length === 0) return [];
-  const last = header.eav[header.eav.length - 1]!;
+  const last = header.eav[header.eav.length - 1];
+  if (last === undefined) return [];
   // Offsets count bytes, so decode from the bytes; EAV blocks come first, from offset 0.
   const bytes = await ranged(LENGTH_DIGITS + ref.headerBytes, last.offset + last.length);
   const facts: IndexedFact[] = [];
-  for (const b of header.eav) for (const w of JSON.parse(decoder.decode(bytes.subarray(b.offset, b.offset + b.length))) as unknown[]) facts.push(fromWire(w));
+  for (const b of header.eav) {
+    const parsed: unknown = JSON.parse(decoder.decode(bytes.subarray(b.offset, b.offset + b.length)));
+    if (!Array.isArray(parsed)) throw new Error(`segment ${ref.name} has a damaged EAV block`);
+    for (const w of parsed) facts.push(fromWire(w));
+  }
   return facts;
 }

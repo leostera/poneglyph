@@ -23,7 +23,7 @@ const scopeFrom = (param: string | null): Scope | null => (param === null ? null
 /** A variable named after a field's last segment: onepiece:name gives Name. */
 function variableFor(field: string): string {
   const word = (field.split(/[:/#]/).filter(Boolean).at(-1) ?? "").replace(/[^A-Za-z0-9]/g, "");
-  return /^[A-Za-z]/.test(word) ? word[0]!.toUpperCase() + word.slice(1) : "Value";
+  return /^[A-Za-z]/.test(word) ? word.slice(0, 1).toUpperCase() + word.slice(1) : "Value";
 }
 
 export function PlaygroundPage({ savedId, url }: { savedId: string | undefined; url: URL }) {
@@ -96,7 +96,8 @@ export function PlaygroundPage({ savedId, url }: { savedId: string | undefined; 
     const query = text.trim();
     if (!query || (opened !== undefined && !dirty && name === undefined)) return;
     if (name === undefined && opened === undefined) return setNaming(true);
-    const saved = saveQuery({ ...(name === undefined ? { id: opened!.id, name: opened!.name } : { name }), query, graphs: scope });
+    const target = name !== undefined ? { name } : opened !== undefined ? { id: opened.id, name: opened.name } : { name: "My query" };
+    const saved = saveQuery({ ...target, query, graphs: scope });
     setNaming(false);
     if (saved.id !== savedId) navigate(`/query/${saved.id}`);
   };
@@ -164,7 +165,7 @@ export function PlaygroundPage({ savedId, url }: { savedId: string | undefined; 
           <span className="text-sm font-medium">Graphs</span>
           <Combobox multiple items={ids} value={[...scope]} onValueChange={(v, details) => {
             // Escape in a closed chooser would clear it, which widens the query to every graph.
-            if (details.reason !== "escape-key") setScope(v as string[]);
+            if (details.reason !== "escape-key" && Array.isArray(v)) setScope(v.filter((item): item is string => typeof item === "string"));
           }}>
             <Combobox.TriggerMultipleWithInput aria-label="Graphs to query" value={[...scope]} className="min-w-[320px] grow"
               placeholder={scope.length === 0 ? `All ${ids.length} graphs: type to choose some` : "Add a graph"}
@@ -180,7 +181,7 @@ export function PlaygroundPage({ savedId, url }: { savedId: string | undefined; 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-kumo-line px-3 py-2">
             <span className="text-sm text-kumo-subtle">Capitalised words are variables; one in two atoms joins them.</span>
             <div className="flex items-center gap-2">
-              <Select aria-label="Consistency" value={consistency} onValueChange={(v) => setConsistency(v as Consistency)} items={{ "own-writes": "Own writes", snapshot: "Snapshot" }} />
+              <Select aria-label="Consistency" value={consistency} onValueChange={(v) => { if (v === "own-writes" || v === "snapshot") setConsistency(v); }} items={{ "own-writes": "Own writes", snapshot: "Snapshot" }} />
               <Button variant="primary" icon={PlayIcon} onClick={() => execute()} loading={run?.running ?? false} disabled={ids.length === 0 && scope.length === 0} title="Run (⌘↵)">
                 Run <span className="text-xs opacity-75">⌘↵</span>
               </Button>
@@ -196,7 +197,7 @@ export function PlaygroundPage({ savedId, url }: { savedId: string | undefined; 
 
 /** A name to start from: the fields the query reads. */
 function suggestName(query: string): string {
-  const fields = [...query.matchAll(/([a-z][A-Za-z0-9:_?+.-]*|'[^']*')\s*\(/g)].map((m) => m[1]!.replace(/'/g, "").split(/[:/#]/).at(-1));
+  const fields = [...query.matchAll(/([a-z][A-Za-z0-9:_?+.-]*|'[^']*')\s*\(/g)].map((m) => (m[1] ?? "").replace(/'/g, "").split(/[:/#]/).at(-1));
   return [...new Set(fields)].slice(0, 3).join(", ") || "My query";
 }
 

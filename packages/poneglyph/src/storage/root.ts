@@ -48,6 +48,16 @@ type ShardState = { depth: number; watermark: number; facts: number; seq: number
  * `growAboveCalls` a partition, or partitions refuse calls as overloaded, at least double, and
  * enough for the calls to average half the threshold.
  */
+function isLayout(v: unknown): v is Layout {
+  return typeof v === "object" && v !== null && "version" in v && "eras" in v && "shards" in v && Array.isArray(v.eras) && Array.isArray(v.shards);
+}
+
+function parseStoredLayout(raw: string): Layout {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isLayout(parsed)) throw new Error("stored root layout is invalid");
+  return parsed;
+}
+
 export function growthTarget(input: Readonly<{ partitions: number; callsPerSecond: number | null; overloaded: boolean; growAboveCalls: number }>): number | null {
   const { partitions: n, callsPerSecond: rate, overloaded, growAboveCalls: above } = input;
   if (n >= MAX_PARTITIONS) return null;
@@ -121,8 +131,8 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     const row = this.sql.exec<{ graph: string; layout: string; pending: string | null; published: number }>("SELECT graph, layout, pending, published FROM root").toArray()[0];
     if (row) {
       this.graph = row.graph;
-      this.current = JSON.parse(row.layout) as Layout;
-      this.scaling.pending = row.pending === null ? null : (JSON.parse(row.pending) as Layout);
+      this.current = parseStoredLayout(row.layout);
+      this.scaling.pending = row.pending === null ? null : parseStoredLayout(row.pending);
       this.publish.published = row.published;
     }
     for (const r of this.sql.exec<{ prefix: number; depth: number; watermark: number; facts: number; seq: number; buckets: string }>("SELECT prefix, depth, watermark, facts, seq, buckets FROM shard_reports")) {
@@ -148,7 +158,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
       if (old) {
         const layout = initialLayout(old.partitions, old.shards, 0);
         this.sql.exec("INSERT INTO root (id, graph, layout, pending, published) VALUES (1, ?, ?, NULL, ?)", old.graph, JSON.stringify(layout), old.published);
-        const depth = layout.shards[0]!.depth;
+        const depth = layout.shards[0]?.depth ?? 0;
         if (tables.has("shards")) {
           for (const r of this.sql.exec<{ shard: number; watermark: number; facts: number; buckets: string }>("SELECT shard, watermark, facts, buckets FROM shards").toArray()) {
             this.sql.exec("INSERT INTO shard_reports (prefix, depth, watermark, facts, buckets) VALUES (?, ?, ?, ?, ?)", r.shard, depth, r.watermark, r.facts, r.buckets);
@@ -171,8 +181,18 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
    * Stores the root's state with these changes, then takes them: what the root acts on is always
    * what it stored, so a write storage refuses changes nothing a restart would undo.
    */
+  private requireGraph(): string {
+    if (this.graph === null) throw new Error("root graph is not initialized");
+    return this.graph;
+  }
+
+  private requireLayout(): Layout {
+    if (this.current === null) throw new Error("root layout is not initialized");
+    return this.current;
+  }
+
   private store(changes: Readonly<{ current?: Layout; pending?: Layout | null }>): Layout {
-    const current = changes.current ?? this.current!;
+    const current = changes.current ?? this.requireLayout();
     const pending = changes.pending === undefined ? this.scaling.pending : changes.pending;
     this.sql.exec(
       "INSERT INTO root (id, graph, layout, pending, published) VALUES (1, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET graph = excluded.graph, layout = excluded.layout, pending = excluded.pending, published = excluded.published",
@@ -225,7 +245,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     if (input.split === true) this.considerSplit(input.leaf);
     if (this.publish.running !== null) this.publish.running.reported = true;
     else if (!this.publish.scheduled) await this.schedule(Math.max(Date.now(), this.publish.lastManifestAt + MANIFEST_GAP_MS));
-    return { watermark: this.publish.published, layout: this.current!, publishedSeq: this.publish.manifestedSeq.get(input.leaf.prefix) ?? 0 };
+    return { watermark: this.publish.published, layout: this.requireLayout(), publishedSeq: this.publish.manifestedSeq.get(input.leaf.prefix) ?? 0 };
   }
 
   /**
@@ -263,7 +283,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
   }
 
   private async startShards(layout: Layout): Promise<void> {
-    const graph = this.graph!;
+    const graph = this.requireGraph();
     await Promise.allSettled(layout.shards.map((leaf) => shardStub(this.env, graph, leaf.prefix).start({ graph, leaf, layout }).catch((error: unknown) => {
       this.scaling.lastStartAt = 0;
       console.error(JSON.stringify({ event: "root.shard_start_failed", shard: leaf.prefix, error: String(error) }));
@@ -275,7 +295,8 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     await this.layout({ graph: input.graph });
     if (!Number.isSafeInteger(input.partitions) || input.partitions > MAX_PARTITIONS) throw new RangeError(`a graph has at most ${MAX_PARTITIONS} partitions`);
     if (this.scaling.pending !== null) await this.publishGrowth();
-    if (input.partitions <= partitionCount(this.current!)) return this.current!;
+    const current = this.requireLayout();
+    if (input.partitions <= partitionCount(current)) return current;
     return this.grow(input.partitions);
   }
 
@@ -283,11 +304,12 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
   async split(input: Readonly<{ graph: string; prefix: number }>): Promise<Layout> {
     await this.layout({ graph: input.graph });
     if (this.scaling.pending !== null) await this.publishGrowth();
-    const leaf = this.current!.shards.find((l) => l.prefix === input.prefix);
+    const current = this.requireLayout();
+    const leaf = current.shards.find((l) => l.prefix === input.prefix);
     if (leaf === undefined) throw new RangeError(`the graph has no index shard ${input.prefix}`);
     // Its half is made from what it hands over, so it must exist: a shard that never reported may never have started.
     if (!this.shards.has(leaf.prefix)) throw new RangeError(`index shard ${input.prefix} has not reported yet`);
-    const split = this.store({ current: withSplit(this.current!, leaf) });
+    const split = this.store({ current: withSplit(current, leaf) });
     this.scaling.splitAt.set(leaf.prefix, Date.now());
     await this.startShards(split);
     return split;
@@ -321,21 +343,23 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
 
   /** Installs a layout with more partitions in partition 0, then publishes it with the epoch partition 0 chose. */
   private async grow(partitions: number): Promise<Layout> {
-    this.store({ pending: withEra(this.current!, partitions, Date.now()) });
+    this.store({ pending: withEra(this.requireLayout(), partitions, Date.now()) });
     return this.publishGrowth();
   }
 
   private publishGrowth(): Promise<Layout> {
     this.scaling.installing ??= (async () => {
-      const next = this.scaling.pending!;
+      const next = this.scaling.pending;
+      if (next === null) throw new Error("publishGrowth called without a pending layout");
+      const graph = this.requireGraph();
       // Stamp `at` when installing/publishing, so earlierHomes covers the full token window from publish time
       // and partition 0 and the root hold the exact same era record.
       const attemptAt = Date.now();
       const stamped = { ...next, eras: next.eras.map((era, i) => (i === next.eras.length - 1 ? { ...era, at: attemptAt } : era)) };
-      const { since, at } = await partitionStub(this.env, this.graph!, 0).install({ graph: this.graph!, partition: 0, layout: partitionLayout(stamped) });
+      const { since, at } = await partitionStub(this.env, graph, 0).install({ graph, partition: 0, layout: partitionLayout(stamped) });
       const eras = next.eras.map((era, i) => (i === next.eras.length - 1 ? { ...era, since, at } : era));
       // A split never lands while a growth is pending, so the shards are the current layout's.
-      const grown = this.store({ current: { ...this.current!, version: next.version, eras }, pending: null });
+      const grown = this.store({ current: { ...this.requireLayout(), version: next.version, eras }, pending: null });
       this.scaling.lastGrewAt = Date.now();
       void this.startShards(grown);
       return grown;
@@ -393,11 +417,12 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
       const state = this.shards.get(leaf.prefix);
       if (state !== undefined) included.set(leaf.prefix, state.seq);
     }
+    const graph = this.requireGraph();
     const manifest: Manifest = {
-      graph: this.graph!, partitions: partitionCount(layout), shards: layout.shards.length, watermark,
+      graph, partitions: partitionCount(layout), shards: layout.shards.length, watermark,
       buckets: this.manifestBuckets(layout), updatedAt: Date.now(),
     };
-    await this.env.INDEX.put(manifestKey(this.graph!), JSON.stringify(manifest), { httpMetadata: { contentType: "application/json" } });
+    await this.env.INDEX.put(manifestKey(graph), JSON.stringify(manifest), { httpMetadata: { contentType: "application/json" } });
     for (const [prefix, seq] of included) {
       this.publish.manifestedSeq.set(prefix, Math.max(this.publish.manifestedSeq.get(prefix) ?? 0, seq));
     }
@@ -411,10 +436,11 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     if (this.publish.r2Synced || this.graph === null) return;
     const object = await this.env.INDEX.get(manifestKey(this.graph));
     if (object !== null) {
-      const existing = (await object.json()) as { watermark?: unknown };
-      if (typeof existing.watermark === "number" && Number.isSafeInteger(existing.watermark) && existing.watermark > this.publish.published) {
-        this.sql.exec("UPDATE root SET published = ? WHERE id = 1", existing.watermark);
-        this.publish.published = existing.watermark;
+      const existing: unknown = await object.json();
+      const wm = typeof existing === "object" && existing !== null && "watermark" in existing ? existing.watermark : undefined;
+      if (typeof wm === "number" && Number.isSafeInteger(wm) && wm > this.publish.published) {
+        this.sql.exec("UPDATE root SET published = ? WHERE id = 1", wm);
+        this.publish.published = wm;
       }
     }
     this.publish.r2Synced = true;
@@ -494,7 +520,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
       this.counters.skippedNotifies++;
       return;
     }
-    const w = this.publish.published, graph = this.graph!, n = partitionCount(layout);
+    const w = this.publish.published, graph = this.requireGraph(), n = partitionCount(layout);
     this.publish.notifying = true;
     this.publish.lastNotifyAt = Date.now();
     const t0 = Date.now();

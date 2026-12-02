@@ -52,7 +52,7 @@ export function canonicalValue(value: FactValue): string {
 function canonical(value: FactValue): unknown {
   switch (value.type) {
     case "list": return { type: "list", value: value.value.map(canonical) };
-    case "map": return { type: "map", value: Object.keys(value.value).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((k) => [k, canonical(value.value[k]!)]) };
+    case "map": return { type: "map", value: Object.entries(value.value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => [k, canonical(v)]) };
     case "null": return { type: "null" };
     default: return { type: value.type, value: value.value };
   }
@@ -91,10 +91,16 @@ export function toWire(f: IndexedFact): WireFact {
   return [f.ts, f.partition, f.offset, f.index, f.source, f.entity, f.field, f.value, f.retraction ? 1 : 0];
 }
 
+function isFactValueShape(value: unknown): value is FactValue {
+  return typeof value === "object" && value !== null && "type" in value && typeof value.type === "string";
+}
+
 export function fromWire(w: unknown): IndexedFact {
   if (!Array.isArray(w) || w.length !== 9) throw new Error("segment fact is not a 9-element array");
-  const [ts, partition, offset, index, source, entity, field, value, retraction] = w as WireFact;
-  if (![ts, partition, offset, index].every(Number.isSafeInteger) || typeof source !== "string" || typeof entity !== "string" || typeof field !== "string") {
+  const [ts, partition, offset, index, source, entity, field, value, retraction] = w;
+  if (typeof ts !== "number" || typeof partition !== "number" || typeof offset !== "number" || typeof index !== "number"
+    || !Number.isSafeInteger(ts) || !Number.isSafeInteger(partition) || !Number.isSafeInteger(offset) || !Number.isSafeInteger(index)
+    || typeof source !== "string" || typeof entity !== "string" || typeof field !== "string" || !isFactValueShape(value)) {
     throw new Error("segment fact has invalid fields");
   }
   return { ts, partition, offset, index, source, entity, field, value, retraction: retraction === 1 };

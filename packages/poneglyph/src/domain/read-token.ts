@@ -52,8 +52,14 @@ export function newReadToken(session: string = newSession()): ReadTokenState {
   return Object.freeze({ session, after: 0, watermark: 0, partitions: Object.freeze([]) });
 }
 
+function isEncodedReadToken(value: string): value is ReadToken {
+  return value.startsWith(PREFIX);
+}
+
 export function encodeReadToken(state: ReadTokenState): ReadToken {
-  return `${PREFIX}${base64url(JSON.stringify({ s: state.session, a: state.after, w: state.watermark, p: state.partitions }))}` as ReadToken;
+  const encoded = `${PREFIX}${base64url(JSON.stringify({ s: state.session, a: state.after, w: state.watermark, p: state.partitions }))}`;
+  if (!isEncodedReadToken(encoded)) throw new Error("encoded read token missing prefix");
+  return encoded;
 }
 
 /** A token's fields, as the caller sent them; the graph checks its partitions against its own count. */
@@ -73,8 +79,13 @@ export function parseReadToken(input: unknown, path = "readToken"): ParseResult<
   if (typeof s !== "string" || !SESSION.test(s)) return rejected(path, "read token session is invalid");
   if (typeof a !== "number" || !Number.isSafeInteger(a) || a < 0) return rejected(path, "read token clock is invalid");
   if (typeof w !== "number" || !Number.isSafeInteger(w) || w < 0) return rejected(path, "read token watermark is invalid");
-  if (!Array.isArray(p) || !p.every((n) => Number.isSafeInteger(n) && n >= 0)) return rejected(path, "read token partitions are invalid");
-  return parsed(Object.freeze({ session: s, after: a, watermark: w, partitions: Object.freeze([...new Set(p as number[])].sort((x, y) => x - y)) }));
+  if (!Array.isArray(p)) return rejected(path, "read token partitions are invalid");
+  const partitions = new Set<number>();
+  for (const n of p) {
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) return rejected(path, "read token partitions are invalid");
+    partitions.add(n);
+  }
+  return parsed(Object.freeze({ session: s, after: a, watermark: w, partitions: Object.freeze([...partitions].sort((x, y) => x - y)) }));
 }
 
 /** What a session has seen, from two of its tokens: the later clock and watermark, and every partition either names. */

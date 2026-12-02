@@ -145,7 +145,7 @@ function toolResult(outcome: RunResult) {
 export function normalizeCode(code: string): string {
   let body = code.trim();
   const fenced = /^```[a-zA-Z]*\n([\s\S]*?)\n?```$/.exec(body);
-  if (fenced) body = fenced[1]!.trim();
+  if (fenced?.[1] !== undefined) body = fenced[1].trim();
   if (/^async\s*(\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/.test(body)) return `return await (${body})();`;
   return body;
 }

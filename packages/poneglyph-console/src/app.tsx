@@ -43,8 +43,10 @@ function route(url: URL): Route {
   if (first === "graphs" && graph && tab === "entities" && entity) return { page: "entity", graph, entity };
   if (first === "graphs" && graph && tab === "schema" && entity) return { page: "term", graph, term: entity };
   if (first === "graphs" && graph && parts.length <= 3) {
-    const t = (tab ?? "overview") as GraphTab;
-    if (["overview", "schema", "entities", "query", "projections", "settings"].includes(t)) return { page: "graph", graph, tab: t };
+    const t = tab ?? "overview";
+    if (t === "overview" || t === "schema" || t === "entities" || t === "query" || t === "projections" || t === "settings") {
+      return { page: "graph", graph, tab: t };
+    }
   }
   if (first === "projections" && graph && parts.length === 2) return { page: "projection", name: graph };
   if (first === "query" && parts.length <= 2) return graph ? { page: "query", saved: graph } : { page: "query" };

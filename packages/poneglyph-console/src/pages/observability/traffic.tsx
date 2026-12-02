@@ -17,12 +17,18 @@ const FILTERS = ["graph", "client", "operation", "outcome"] as const;
 
 function byOf(url: URL): Dimension | null {
   const by = param(url, "by") ?? "graph";
-  return by === "none" ? null : by in DIMENSIONS ? (by as Dimension) : "graph";
+  if (by === "none") return null;
+  if (by === "graph" || by === "client" || by === "operation" || by === "outcome") return by;
+  return "graph";
 }
 
 export function TrafficTab({ url }: { url: URL }) {
   const range = rangeOf(url), by = byOf(url);
-  const filters: Partial<Record<Dimension, string>> = Object.fromEntries(FILTERS.flatMap((name) => (param(url, name) === undefined ? [] : [[name, param(url, name)!]])));
+  const filters: Partial<Record<Dimension, string>> = {};
+  for (const name of FILTERS) {
+    const val = param(url, name);
+    if (val !== undefined) filters[name] = val;
+  }
   const traffic = useResource<Traffic>(`/api/observability/traffic?${new URLSearchParams({ range, by: by ?? "none", ...filters })}`, 15_000);
   if (traffic.error instanceof ApiError && traffic.error.status === 404) return <NotRecorded />;
   const data = traffic.data, loading = data === undefined;

@@ -140,14 +140,14 @@ export function poneglyph<E extends Entrypoint>(options: PoneglyphOptions<E>): I
   try {
     parseGrants(grants);
   } catch (error) {
-    throw new RangeError(`poneglyph: ${(error as Error).message}`);
+    throw new RangeError(`poneglyph: ${error instanceof Error ? error.message : String(error)}`);
   }
   const console = options.console === undefined ? undefined : consoleBinding(options.console, name, bucket);
   let projections;
   try {
     projections = parseProjectionsConfig(options.projections);
   } catch (error) {
-    throw new RangeError(`poneglyph: ${(error as Error).message}`);
+    throw new RangeError(`poneglyph: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   return {
@@ -162,21 +162,7 @@ export function poneglyph<E extends Entrypoint>(options: PoneglyphOptions<E>): I
     // A query reads segments from R2 and the caller's writes from partitions: one subrequest each.
     limits: { cpuMs: 30_000, subrequests: 100_000 },
     observability: options.observability ?? { enabled: true },
-    env: {
-      PARTITIONS: { type: "durable-object", worker: name, exportName: "PartitionDO" },
-      SHARDS: { type: "durable-object", worker: name, exportName: "IndexShardDO" },
-      ROOTS: { type: "durable-object", worker: name, exportName: "GraphRootDO" },
-      PROJECTIONS: { type: "durable-object", worker: name, exportName: "ProjectionDO" },
-      INDEX: { type: "r2", name: bucket },
-      GRAPH_GRANTS: { type: "json", value: plainGrants(grants) },
-      // Runs the code agents send to /mcp, each in a sandbox of its own (Dynamic Workers).
-      LOADER: { type: "worker-loader" },
-      ...(options.locationHint === undefined ? {} : { LOCATION_HINT: { type: "text" as const, value: options.locationHint } }),
-      ...(console === undefined ? {} : { CONSOLE: { type: "json" as const, value: console } }),
-      ...(projections.configs.length === 0 ? {} : { PROJECTIONS_CONFIG: { type: "json" as const, value: JSON.parse(JSON.stringify(projections.configs)) as JsonValue } }),
-      ...projections.workerBindings,
-      ...projections.r2Bindings,
-    } as InstanceWorker<E>["env"],
+    env: buildInstanceEnv({ name, bucket, grants, locationHint: options.locationHint, console, projections }),
     exports: {
       PartitionDO: { type: "durable-object", storage: "sqlite" },
       IndexShardDO: { type: "durable-object", storage: "sqlite" },
@@ -186,6 +172,47 @@ export function poneglyph<E extends Entrypoint>(options: PoneglyphOptions<E>): I
   };
 }
 
+
+function toJsonValue(value: unknown): JsonValue {
+  if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
+  if (Array.isArray(value)) return value.map(toJsonValue);
+  if (typeof value === "object") {
+    const out: { [key: string]: JsonValue } = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) out[k] = toJsonValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+function buildInstanceEnv(input: Readonly<{
+  name: string;
+  bucket: string;
+  grants: GraphGrants;
+  locationHint: string | undefined;
+  console: ReturnType<typeof consoleBinding> | undefined;
+  projections: ReturnType<typeof parseProjectionsConfig>;
+}>): InstanceWorker["env"] {
+  const env: InstanceWorker["env"] = {
+    PARTITIONS: { type: "durable-object", worker: input.name, exportName: "PartitionDO" },
+    SHARDS: { type: "durable-object", worker: input.name, exportName: "IndexShardDO" },
+    ROOTS: { type: "durable-object", worker: input.name, exportName: "GraphRootDO" },
+    PROJECTIONS: { type: "durable-object", worker: input.name, exportName: "ProjectionDO" },
+    INDEX: { type: "r2", name: input.bucket },
+    GRAPH_GRANTS: { type: "json", value: plainGrants(input.grants) },
+    // Runs the code agents send to /mcp, each in a sandbox of its own (Dynamic Workers).
+    LOADER: { type: "worker-loader" },
+  };
+  if (input.locationHint !== undefined) env.LOCATION_HINT = { type: "text", value: input.locationHint };
+  if (input.console !== undefined) env.CONSOLE = { type: "json", value: input.console };
+  if (input.projections.configs.length > 0) {
+    env.PROJECTIONS_CONFIG = { type: "json", value: toJsonValue(input.projections.configs) };
+  }
+  for (const [k, v] of Object.entries(input.projections.workerBindings)) env[k] = v;
+  for (const [k, v] of Object.entries(input.projections.r2Bindings)) env[k] = v;
+  return env;
+}
 
 function consoleBinding(options: ConsoleOptions, name: string, bucket: string) {
   const { hostname, access } = options;

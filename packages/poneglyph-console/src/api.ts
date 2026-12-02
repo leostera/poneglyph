@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 
 // The instance's console API (packages/poneglyph/src/server/console.ts), and a small cache over it:
 // a page shows what it last read at once, and reads again in the background when that is old.
@@ -159,8 +159,7 @@ export class ApiError extends Error {
   }
 }
 
-/** Calls the console API; an error carries the instance's message. */
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function apiText(path: string, init: RequestInit = {}): Promise<string> {
   let response: Response;
   try {
     response = await fetch(path, { ...init, credentials: "same-origin", headers: { "content-type": "application/json", ...init.headers } });
@@ -172,19 +171,24 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     let message = text.trim() || `${response.status} ${response.statusText}`;
     try {
-      const body = JSON.parse(text) as { error?: string };
-      if (typeof body.error === "string") message = body.error;
+      const body: unknown = JSON.parse(text);
+      if (typeof body === "object" && body !== null && "error" in body && typeof body.error === "string") message = body.error;
     } catch {
       // A plain-text refusal, such as Access's.
     }
     throw new ApiError(response.status, message);
   }
-  return JSON.parse(text) as T;
+  return text;
+}
+
+/** Calls the console API; an error carries the instance's message. */
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return JSON.parse(await apiText(path, init));
 }
 
 export const graphUrl = (graph: string, ...rest: string[]): string => ["/api/graphs", graph, ...rest].map((p, i) => (i === 0 ? p : encodeURIComponent(p))).join("/");
 
-type Entry = { data?: unknown; error?: Error; loading: boolean; at: number };
+type Entry = { rawText?: string; error?: Error; loading: boolean; at: number };
 const cache = new Map<string, Entry>();
 const listeners = new Set<() => void>();
 let version = 0;
@@ -204,9 +208,9 @@ function load(key: string, path: string, init?: RequestInit): void {
   if (entry?.loading) return;
   cache.set(key, { ...entry, loading: true, at: entry?.at ?? 0 });
   emit();
-  api(path, init).then(
-    (data) => cache.set(key, { data, loading: false, at: Date.now() }),
-    (error: Error) => cache.set(key, { ...(entry?.data === undefined ? {} : { data: entry.data }), error, loading: false, at: Date.now() }),
+  apiText(path, init).then(
+    (rawText) => cache.set(key, { rawText, loading: false, at: Date.now() }),
+    (error: Error) => cache.set(key, { ...(entry?.rawText === undefined ? {} : { rawText: entry.rawText }), error, loading: false, at: Date.now() }),
   ).finally(emit);
 }
 
@@ -232,8 +236,10 @@ function useCached<T>(key: string | null, path: string | null, init: RequestInit
     // eslint-disable-next-line react-hooks/exhaustive-deps -- init is derived directly from key
   }, [key, path, maxAgeMs]);
   const entry = key === null ? undefined : cache.get(key);
+  const rawText = entry?.rawText;
+  const data: T | undefined = useMemo(() => (rawText === undefined ? undefined : JSON.parse(rawText)), [rawText]);
   return {
-    data: entry?.data as T | undefined,
+    data,
     error: entry?.error,
     loading: key !== null && (entry === undefined || entry.loading),
     reload: () => {

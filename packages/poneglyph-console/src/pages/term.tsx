@@ -74,9 +74,9 @@ function TermAside({ graphId, termId, props, watermark }: { graphId: string; ter
         <Figure label="Declared">{term === undefined ? "…" : term.builtIn ? "By Poneglyph" : term.declared ? "Yes" : "No"}</Figure>
         {term?.kind === "class" && <Figure label="Instances" hint="Entities that name this class, or a class below it, in a type field: Type, or a subfield of it.">{count}</Figure>}
         {term?.kind === "class" && usage && usage.count > usage.direct && <Figure label="Directly">{whole(usage.direct)}</Figure>}
-        {term?.kind === "class" && <Figure label="Subclasses">{whole(props!.terms.filter((t) => t.subclassOf.includes(termId)).length)}</Figure>}
+        {term?.kind === "class" && props !== null && <Figure label="Subclasses">{whole(props.terms.filter((t) => t.subclassOf.includes(termId)).length)}</Figure>}
         {term?.kind === "field" && <Figure label="Active facts">{count}</Figure>}
-        {term?.kind === "value" && <Figure label="Fields with this range">{whole(props!.terms.filter((t) => t.range.includes(termId)).length)}</Figure>}
+        {term?.kind === "value" && props !== null && <Figure label="Fields with this range">{whole(props.terms.filter((t) => t.range.includes(termId)).length)}</Figure>}
         <Figure label="Read at" hint="The index watermark the schema was read at."><span className="font-mono text-sm font-normal">{watermark ?? "…"}</span></Figure>
       </Figures>
       {term?.kind === "field" && p && (
@@ -387,7 +387,7 @@ function Facts({ graph, term, usage }: Props) {
 
 function ValueDetail({ graph, term, terms, index }: Props) {
   const tag = term.id.slice("schema:value:".length);
-  const fields = terms.filter((t) => t.kind === "field" && (t.range.includes(term.id) || t.observed.includes(tag as never)));
+  const fields = terms.filter((t) => t.kind === "field" && (t.range.includes(term.id) || t.observed.some((o) => o === tag)));
   return (
     <>
       <Definitions>

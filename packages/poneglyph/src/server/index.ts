@@ -74,8 +74,47 @@ function parseOptions(input: unknown, keys: readonly string[], what: string): Re
   return ok(input);
 }
 
-const readOptions = (input: unknown) => parseOptions(input, ["readToken", "consistency"], "reads") as Result<GraphReadOptions, ReadFailure>;
-const writeOptions = (input: unknown) => parseOptions(input, ["clientRequestToken", "readToken"], "writes") as Result<GraphWriteOptions, ReadFailure>;
+function parseReadOptionFields(fields: Readonly<Record<string, unknown>>): Result<GraphReadOptions, ReadFailure> {
+  const result: { readToken?: string; consistency?: "own-writes" | "snapshot" } = {};
+  if (fields["readToken"] !== undefined) {
+    if (typeof fields["readToken"] !== "string") {
+      return err(invalid({ path: "readToken", message: "expected a read token from an earlier answer" }));
+    }
+    result.readToken = fields["readToken"];
+  }
+  if (fields["consistency"] !== undefined) {
+    if (fields["consistency"] !== "own-writes" && fields["consistency"] !== "snapshot") {
+      return err(invalid({ path: "consistency", message: "expected own-writes or snapshot" }));
+    }
+    result.consistency = fields["consistency"];
+  }
+  return ok(result);
+}
+
+function readOptions(input: unknown): Result<GraphReadOptions, ReadFailure> {
+  const fields = parseOptions(input, ["readToken", "consistency"], "reads");
+  if (!fields.ok) return fields;
+  return parseReadOptionFields(fields.value);
+}
+
+function writeOptions(input: unknown): Result<GraphWriteOptions, ReadFailure> {
+  const fields = parseOptions(input, ["clientRequestToken", "readToken"], "writes");
+  if (!fields.ok) return fields;
+  const result: { clientRequestToken?: string; readToken?: string } = {};
+  if (fields.value["clientRequestToken"] !== undefined) {
+    if (typeof fields.value["clientRequestToken"] !== "string") {
+      return err(invalid({ path: "clientRequestToken", message: "expected a non-empty client request token" }));
+    }
+    result.clientRequestToken = fields.value["clientRequestToken"];
+  }
+  if (fields.value["readToken"] !== undefined) {
+    if (typeof fields.value["readToken"] !== "string") {
+      return err(invalid({ path: "readToken", message: "expected a read token from an earlier answer" }));
+    }
+    result.readToken = fields.value["readToken"];
+  }
+  return ok(result);
+}
 
 /** What a handle may do: the graph's client, and whether the app may write to it. */
 type Access = Result<Readonly<{ client: GraphClient; write: boolean }>, ReadFailure>;
@@ -134,7 +173,9 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
     if (!fields.ok) return fields;
     const { graphId, query, ...options } = fields.value;
     if (typeof query !== "string") return err(invalid({ path: "query", message: "expected a Datalog query string" }));
-    return new Graph(typeof graphId === "string" ? graphId : "", await this.#access(graphId)).query(query, options as GraphReadOptions);
+    const parsed = parseReadOptionFields(options);
+    if (!parsed.ok) return parsed;
+    return new Graph(typeof graphId === "string" ? graphId : "", await this.#access(graphId)).query(query, parsed.value);
   }
 
   /** A handle for the graph, whatever it is given: its operations answer why they cannot run. */
@@ -191,14 +232,16 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
     const source = sandboxModule(normalizeCode(code));
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source)));
     const id = `${clientId}:${[...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
-    const exports = this.ctx.exports as unknown as { CodemodeApi(options: { props: { clientId: string } }): Fetcher };
+    const codemodeApi = getCodemodeApiFactory(this.ctx.exports);
+    if (codemodeApi === null) return { ok: false, error: "the code did not run: CodemodeApi export is unavailable", logs: [] };
     try {
       const worker = this.env.LOADER.get(id, () => ({
         compatibilityDate: COMPATIBILITY_DATE, mainModule: "run.js", modules: { "run.js": source },
-        env: { PONEGLYPH: exports.CodemodeApi({ props: { clientId } }) },
+        env: { PONEGLYPH: codemodeApi({ props: { clientId } }) },
         globalOutbound: null,
       }));
-      const entry = worker.getEntrypoint() as unknown as { run(): Promise<RunResult> };
+      const entry = worker.getEntrypoint();
+      if (!isSandboxEntrypoint(entry)) return { ok: false, error: "the code did not run: sandbox entrypoint missing run()", logs: [] };
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<RunResult>((resolve) => {
         timer = setTimeout(() => resolve({ ok: false, error: `the code ran for more than ${RUN_TIMEOUT_MS / 1000} s`, logs: [] }), RUN_TIMEOUT_MS);
@@ -216,6 +259,22 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
 
 const RUN_TIMEOUT_MS = 30_000;
 
+type CodemodeApiFactory = (options: { props: { clientId: string } }) => Fetcher;
+
+function isCodemodeApiFactory(value: unknown): value is CodemodeApiFactory {
+  return typeof value === "function";
+}
+
+function getCodemodeApiFactory(exportsObj: unknown): CodemodeApiFactory | null {
+  if (typeof exportsObj !== "object" || exportsObj === null || !("CodemodeApi" in exportsObj)) return null;
+  const candidate: unknown = exportsObj.CodemodeApi;
+  return isCodemodeApiFactory(candidate) ? candidate : null;
+}
+
+function isSandboxEntrypoint(value: unknown): value is { run(): Promise<RunResult> } {
+  return typeof value === "object" && value !== null && "run" in value && typeof value.run === "function";
+}
+
 function plain(text: string, status: number): Response {
   return new Response(`${text}\n`, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
 }
@@ -229,7 +288,9 @@ export class CodemodeApi extends WorkerEntrypoint<ServiceEnv> {
     return forAgents(() => listGraphs(this.env, this.#client()));
   }
   query(graphId: unknown, datalog: unknown, options?: unknown) {
-    const { consistency, limit } = (typeof options === "object" && options !== null ? options : {}) as { consistency?: unknown; limit?: unknown };
+    const opt = isRecord(options) ? options : {};
+    const consistency = opt["consistency"];
+    const limit = opt["limit"];
     return forAgents(async () => {
       if (typeof graphId !== "string" || typeof datalog !== "string") throw new GraphError(400, "query(datalog) takes a Datalog string");
       if (consistency !== undefined && consistency !== "own-writes" && consistency !== "snapshot") throw new GraphError(400, "consistency is own-writes or snapshot");

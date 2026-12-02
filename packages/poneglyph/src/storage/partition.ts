@@ -58,6 +58,36 @@ type RowMeta = { seq: number; epochMax: number; createdAt: number; bytes: number
 type TokenEntry = readonly [hash: string, txId: TransactionId, ts: number, partition: number, offset: number, payloadHash: string, session: string];
 type Waiting = { input: AppendInput; resolve: (r: AppendResult) => void; reject: (e: unknown) => void };
 
+function isPartitionLayout(v: unknown): v is PartitionLayout {
+  return typeof v === "object" && v !== null && "version" in v && "eras" in v && Array.isArray(v.eras);
+}
+
+function parsePartitionLayout(raw: string): PartitionLayout {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isPartitionLayout(parsed)) throw new Error("stored partition layout is invalid");
+  return parsed;
+}
+
+function isTokenEntryArray(v: unknown): v is TokenEntry[] {
+  return Array.isArray(v);
+}
+
+function parseTokenEntries(raw: string): TokenEntry[] {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isTokenEntryArray(parsed)) throw new Error("stored partition tokens are invalid");
+  return parsed;
+}
+
+function isStoredTxArray(v: unknown): v is StoredTx[] {
+  return Array.isArray(v);
+}
+
+function parseStoredTxs(raw: string): StoredTx[] {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isStoredTxArray(parsed)) throw new Error("stored partition batch is invalid");
+  return parsed;
+}
+
 export class PartitionDO extends DurableObject<StorageEnv> implements PartitionRpc {
   private readonly sql = this.ctx.storage.sql;
   private rows: RowMeta[] = [];
@@ -132,7 +162,7 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     this.sql.exec("CREATE TABLE IF NOT EXISTS layout (id INTEGER PRIMARY KEY CHECK (id = 1), layout TEXT NOT NULL)");
     this.state.graph = this.sql.exec<{ name: string }>("SELECT name FROM graph").toArray()[0]?.name ?? null;
     const layout = this.sql.exec<{ layout: string }>("SELECT layout FROM layout").toArray()[0];
-    this.known = layout === undefined ? null : (JSON.parse(layout.layout) as PartitionLayout);
+    this.known = layout === undefined ? null : parsePartitionLayout(layout.layout);
     for (const row of this.sql.exec<{ name: string; value: number }>("SELECT name, value FROM state")) {
       if (row.name === "closed") this.state.closed = row.value;
       if (row.name === "floor") this.state.floor = row.value;
@@ -146,7 +176,7 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     for (const row of this.sql.exec<{ seq: number; epoch_max: number; ts_max: number; offset_max: number; created_at: number; tokens: string; bytes: number }>(
       "SELECT seq, epoch_max, ts_max, offset_max, created_at, tokens, length(batch) AS bytes FROM log ORDER BY seq")) {
       // The partition wrote these rows itself, so their ids are its own TransactionIds.
-      const entries = JSON.parse(row.tokens) as TokenEntry[];
+      const entries = parseTokenEntries(row.tokens);
       for (const entry of entries) this.rememberToken(entry);
       this.rows.push({ seq: row.seq, epochMax: row.epoch_max, createdAt: row.created_at, bytes: row.bytes, tokens: entries.map((e) => [e[0], e[1]]) });
       this.state.lastTs = Math.max(this.state.lastTs, row.ts_max);
@@ -229,8 +259,9 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
   /** The index check: starts the shards if the index has not reached every row held, trims, and stays set while rows are held. */
   override async alarm(): Promise<void> {
     this.work.checkScheduled = false;
-    if (this.state.graph === null || this.rows.length === 0) return;
-    if (this.rows[this.rows.length - 1]!.epochMax > this.state.indexed) {
+    const lastRow = this.rows[this.rows.length - 1];
+    if (this.state.graph === null || lastRow === undefined) return;
+    if (lastRow.epochMax > this.state.indexed) {
       this.lastIndexerStart = 0;
       await this.ensureIndexer(this.state.graph);
     }
@@ -270,7 +301,7 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
       if (first.kind === "conflict" || first.kind === "moved" || !record) return first;
       return this.replay(record, input);
     }
-    const layout = this.known!;
+    const layout = this.known ?? input.layout;
     const seed = hash32(hash);
     if (homeOf(seed, partitionCount(layout)) !== this.state.partition) return { kind: "moved", layout };
     const earlier = earlierHomes(layout, seed, now, settings(this.env).tokenWindowMs + CLOCK_SLACK_MS);
@@ -297,16 +328,18 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
    * it from now on, and it is stored here.
    */
   private async claimThenStore(input: AppendInput, earlier: readonly number[], arrived: number): Promise<AppendResult> {
-    const hash = input.tokenHash!;
+    const hash = input.tokenHash;
+    if (hash === null) return this.enqueue(input, arrived);
+    const currentLayout = this.known ?? input.layout;
     const answers = await Promise.all(earlier.map((p) =>
-      partitionStub(this.env, input.graph, p).claim({ graph: input.graph, partition: p, tokenHash: hash, layout: this.known! })));
+      partitionStub(this.env, input.graph, p).claim({ graph: input.graph, partition: p, tokenHash: hash, layout: currentLayout })));
     const found = answers.find((a) => a.record !== null)?.record;
     if (found) {
       this.work.claimed.set(hash, { record: found, at: Date.now() });
       return this.replay(found, input);
     }
     // If this partition learned a newer layout while awaiting claims, defer to the new home.
-    const layout = this.known!;
+    const layout = this.known ?? currentLayout;
     if (homeOf(hash32(hash), partitionCount(layout)) !== this.state.partition) return { kind: "moved", layout };
     return this.enqueue(input, arrived);
   }
@@ -335,7 +368,8 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     this.remember(input.partition);
     this.rememberGraph(input.graph);
     if (this.state.partition !== 0) throw new Error(`partition ${this.state.partition} was asked to install a layout; only partition 0 is`);
-    const era = input.layout.eras[input.layout.eras.length - 1]!;
+    const era = input.layout.eras[input.layout.eras.length - 1];
+    if (era === undefined) throw new Error("layout has no eras");
     if (this.known !== null && this.known.version >= input.layout.version) {
       const held = this.known.eras.find((e) => e.version === era.version);
       if (held === undefined) throw new Error(`partition 0 knows layout ${this.known.version} and has no era of version ${era.version}`);
@@ -401,7 +435,10 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
         this.counters.commits++;
         this.counters.txs += entries.length;
         this.counters.maxBatch = Math.max(this.counters.maxBatch, entries.length);
-        batch.forEach((w, i) => w.resolve({ kind: "stored", txId: entries[i]!.txId, key: entries[i]!.key }));
+        batch.forEach((w, i) => {
+          const entry = entries[i];
+          if (entry !== undefined) w.resolve({ kind: "stored", txId: entry.txId, key: entry.key });
+        });
       }
     } finally {
       this.work.flushing = false;
@@ -409,8 +446,12 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
   }
 
   private insertRow(group: StoredEntry[], now: number): { seq: number; batch: readonly StoredTx[]; meta: RowMeta; tokens: TokenEntry[] } {
-    const last = group[group.length - 1]!;
-    const tokens = group.filter((e) => e.tokenHash !== null).map((e): TokenEntry => [e.tokenHash!, e.txId, e.key.ts, e.key.partition, e.key.offset, e.payloadHash, e.session]);
+    const last = group[group.length - 1];
+    if (last === undefined) throw new Error("insertRow called with empty group");
+    const tokens: TokenEntry[] = [];
+    for (const e of group) {
+      if (e.tokenHash !== null) tokens.push([e.tokenHash, e.txId, e.key.ts, e.key.partition, e.key.offset, e.payloadHash, e.session]);
+    }
     const batch = group.map(({ txId, key, session, facts }) => ({ txId, key, session, facts }));
     const epochMax = epochOf(last.key.ts);
     const text = JSON.stringify(batch);
@@ -477,14 +518,17 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     let lo = 0, hi = this.rows.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      if (this.rows[mid]!.epochMax > epoch) hi = mid;
+      const row = this.rows[mid];
+      if (row !== undefined && row.epochMax > epoch) hi = mid;
       else lo = mid + 1;
     }
     for (let i = lo; i < this.rows.length; i++) {
-      const seq = this.rows[i]!.seq;
+      const row = this.rows[i];
+      if (row === undefined) continue;
+      const seq = row.seq;
       let batch = this.state.parsed.get(seq);
       if (batch === undefined) {
-        batch = JSON.parse(this.sql.exec<{ batch: string }>("SELECT batch FROM log WHERE seq = ?", seq).one().batch) as StoredTx[];
+        batch = parseStoredTxs(this.sql.exec<{ batch: string }>("SELECT batch FROM log WHERE seq = ?", seq).one().batch);
         this.rememberParsed(seq, batch);
       }
       for (const tx of batch) if (epochOf(tx.key.ts) > epoch) yield tx;
@@ -495,7 +539,9 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     this.state.parsed.set(seq, batch);
     this.state.parsedFacts += factCount(batch);
     while (this.state.parsedFacts > PARSED_CACHE_FACTS && this.state.parsed.size > 1) {
-      const [oldest, held] = this.state.parsed.entries().next().value!;
+      const first = this.state.parsed.entries().next();
+      if (first.done) break;
+      const [oldest, held] = first.value;
       this.state.parsed.delete(oldest);
       this.state.parsedFacts -= factCount(held);
     }
@@ -516,7 +562,7 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
   async logRows(input: Readonly<{ after: number; limit: number }>): Promise<LogRows> {
     const limit = Math.max(1, Math.min(256, Math.floor(input.limit)));
     const rows = this.sql.exec<{ seq: number; batch: string }>("SELECT seq, batch FROM log WHERE seq > ? ORDER BY seq LIMIT ?", input.after, limit)
-      .toArray().map((row) => ({ seq: row.seq, txs: JSON.parse(row.batch) as StoredTx[] }));
+      .toArray().map((row) => ({ seq: row.seq, txs: parseStoredTxs(row.batch) }));
     return { archived: this.state.archived, rows };
   }
 
@@ -552,13 +598,25 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     const cutoff = now - settings(this.env).tokenWindowMs;
     for (const [hash, held] of this.work.claimed) if (held.at < cutoff) this.work.claimed.delete(hash);
     let n = 0;
-    while (n < this.rows.length && this.rows[n]!.epochMax <= this.state.indexed && this.rows[n]!.createdAt < cutoff) n++;
+    while (n < this.rows.length) {
+      const row = this.rows[n];
+      if (row === undefined || row.epochMax > this.state.indexed || row.createdAt >= cutoff) break;
+      n++;
+    }
     if (n === 0) return;
     const due = this.rows.slice(0, n).filter((row) => row.seq > this.state.archived);
     for (let i = 0; i < due.length;) {
-      let j = i + 1, bytes = due[i]!.bytes;
-      while (j < due.length && bytes + due[j]!.bytes <= MAX_CHUNK_BYTES) bytes += due[j++]!.bytes;
-      const first = due[i]!.seq, last = due[j - 1]!.seq;
+      const firstRow = due[i];
+      if (firstRow === undefined) break;
+      let j = i + 1, bytes = firstRow.bytes;
+      while (j < due.length) {
+        const nextRow = due[j];
+        if (nextRow === undefined || bytes + nextRow.bytes > MAX_CHUNK_BYTES) break;
+        bytes += nextRow.bytes;
+        j++;
+      }
+      const lastRow = due[j - 1] ?? firstRow;
+      const first = firstRow.seq, last = lastRow.seq;
       const batches = this.sql.exec<{ batch: string }>("SELECT batch FROM log WHERE seq >= ? AND seq <= ? ORDER BY seq", first, last).toArray().map((r) => r.batch);
       await writeLogChunk(this.env.INDEX, { graph, partition: this.state.partition, first, last, batches });
       this.setState("archived", last);
@@ -567,7 +625,8 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     }
     // The rows go with the floor that marks them deleted: a floor below deleted rows would pass a
     // read whose tail lacks them as complete (rule trimmedTailsRestartReads).
-    const last = this.rows[n - 1]!;
+    const last = this.rows[n - 1];
+    if (last === undefined) return;
     const floor = Math.max(this.state.floor, last.epochMax);
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM log WHERE seq <= ?", last.seq);

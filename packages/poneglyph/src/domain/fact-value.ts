@@ -72,9 +72,9 @@ export function toValue(value: FactValue): Value {
     case "list":
       return value.value.map(toValue);
     case "map": {
-      const out: Record<string, Value> = Object.create(null) as Record<string, Value>;
-      for (const [key, item] of Object.entries(value.value)) out[key] = toValue(item);
-      return out;
+      const pairs: [string, Value][] = [];
+      for (const [key, item] of Object.entries(value.value)) pairs.push([key, toValue(item)]);
+      return Object.fromEntries(pairs);
     }
   }
 }
@@ -211,12 +211,13 @@ function parseMap(input: unknown, path: string, depth: number): ParseResult<Fact
   }
 
   const entries = Object.entries(input).sort(([left], [right]) => compareUnicodeScalars(left, right));
-  const values: Record<string, FactValue> = Object.create(null) as Record<string, FactValue>;
+  const pairs: [string, FactValue][] = [];
   for (const [key, item] of entries) {
     const value = parseAtDepth(item, `${path}.${key}`, depth + 1);
     if (!value.ok) return value;
-    values[key] = value.value;
+    pairs.push([key, value.value]);
   }
+  const values: Record<string, FactValue> = Object.fromEntries(pairs);
 
   return parsed(Object.freeze({ type: "map", value: Object.freeze(values) }));
 }

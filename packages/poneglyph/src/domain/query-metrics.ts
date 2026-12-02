@@ -43,19 +43,22 @@ export function parseQueryMetrics(input: unknown, path = "metrics"): ParseResult
   for (const name of COSTS) if (!isCount(source[name])) return rejected(`${path}.source.${name}`, "expected a non-negative integer");
   const skipped = source["segmentsSkipped"];
   if (skipped !== undefined && !isCount(skipped)) return rejected(`${path}.source.segmentsSkipped`, "expected a non-negative integer");
-  const count = (record: Record<string, unknown>, name: string): number => record[name] as number;
+  const count = (record: Record<string, unknown>, name: string): number => {
+    const value = record[name];
+    return isCount(value) ? value : 0;
+  };
   return parsed(Object.freeze({
     totalMs: count(input, "totalMs"), manifestMs: count(input, "manifestMs"), tailMs: count(input, "tailMs"),
     evaluationMs: count(input, "evaluationMs"), waitedMs: count(input, "waitedMs"), restarts: count(input, "restarts"), tailTxs: count(input, "tailTxs"),
     source: Object.freeze({
       scans: count(source, "scans"), tuplesRead: count(source, "tuplesRead"), segmentsTouched: count(source, "segmentsTouched"),
-      ...(skipped === undefined ? {} : { segmentsSkipped: skipped as number }),
+      ...(skipped === undefined ? {} : { segmentsSkipped: skipped }),
       blocksRead: count(source, "blocksRead"), bytesRead: count(source, "bytesRead"),
       r2Gets: count(source, "r2Gets"), edgeHits: count(source, "edgeHits"), cacheHits: count(source, "cacheHits"),
     }),
   }));
 }
 
-function isCount(n: unknown): boolean {
-  return Number.isSafeInteger(n) && (n as number) >= 0;
+function isCount(n: unknown): n is number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 }

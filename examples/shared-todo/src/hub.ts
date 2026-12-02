@@ -32,10 +32,21 @@ export class TodoHubDO extends DurableObject {
     if (!isRecord(input) || input["type"] !== "invalidate" ||
         typeof input["graphId"] !== "string" || typeof input["txId"] !== "string" ||
         typeof input["readToken"] !== "string" ||
-        !Array.isArray(input["changedLists"]) || !input["changedLists"].every((list) => typeof list === "string")) {
+        !Array.isArray(input["changedLists"])) {
       return jsonResponse({ error: "invalid invalidation event" }, 400);
     }
-    return jsonResponse(this.broadcast(input as unknown as TodoInvalidation));
+    const changedLists: string[] = [];
+    for (const list of input["changedLists"]) {
+      if (typeof list !== "string") return jsonResponse({ error: "invalid invalidation event" }, 400);
+      changedLists.push(list);
+    }
+    return jsonResponse(this.broadcast({
+      type: "invalidate",
+      graphId: input["graphId"],
+      txId: input["txId"],
+      readToken: input["readToken"],
+      changedLists,
+    }));
   }
 
   private broadcast(invalidation: TodoInvalidation): Readonly<{ delivered: number }> {

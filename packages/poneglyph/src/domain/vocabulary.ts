@@ -163,7 +163,31 @@ export function isBuiltIn(id: string): boolean {
  */
 export function schemaTerms(statements: readonly SchemaStatement[], observed: readonly ObservedField[]): SchemaTerm[] {
   const terms = new Map<string, Draft>();
-  for (const b of BUILT_IN) terms.set(b.id, { ...blank(b.id), ...b, builtIn: true, declared: true, stated: b.kind } as Draft);
+  for (const b of BUILT_IN) {
+    const base = blank(b.id);
+    terms.set(b.id, {
+      ...base,
+      kind: b.kind,
+      label: b.label,
+      doc: b.doc,
+      deprecated: b.deprecated ?? base.deprecated,
+      rdf: b.rdf ?? base.rdf,
+      example: b.example ?? base.example,
+      subclassOf: b.subclassOf ? [...b.subclassOf] : base.subclassOf,
+      domain: b.domain ? [...b.domain] : base.domain,
+      range: b.range ? [...b.range] : base.range,
+      subfieldOf: b.subfieldOf ? [...b.subfieldOf] : base.subfieldOf,
+      inverseOf: b.inverseOf ? [...b.inverseOf] : base.inverseOf,
+      functional: b.functional ?? base.functional,
+      inverseFunctional: b.inverseFunctional ?? base.inverseFunctional,
+      transitive: b.transitive ?? base.transitive,
+      symmetric: b.symmetric ?? base.symmetric,
+      observed: b.observed ? [...b.observed] : base.observed,
+      builtIn: true,
+      declared: true,
+      stated: b.kind,
+    });
+  }
   const at = (id: string): Draft => {
     let term = terms.get(id);
     if (term === undefined) terms.set(id, (term = blank(id)));
@@ -188,22 +212,21 @@ export function schemaTerms(statements: readonly SchemaStatement[], observed: re
     const term = at(s.entity);
     term.declared = true;
     switch (s.field) {
-      case SCHEMA.type: term.stated ??= KINDS[id!] ?? null; break;
+      case SCHEMA.type: if (id !== null) term.stated ??= KINDS[id] ?? null; break;
       case SCHEMA.label: term.label ??= text; break;
       case SCHEMA.doc: term.doc ??= text; break;
       case SCHEMA.deprecated: term.deprecated ||= yes; break;
-      case SCHEMA.subclassOf: term.inferred ??= "class"; add(term.subclassOf, id!); infer(id!, "class"); break;
-      case SCHEMA.domain: term.inferred ??= "field"; add(term.domain, id!); infer(id!, "class"); break;
-      case SCHEMA.range: term.inferred ??= "field"; add(term.range, id!); infer(id!, VALUE_TYPES.has(id!) ? "value" : "class"); break;
-      case SCHEMA.subfieldOf: term.inferred ??= "field"; add(term.subfieldOf, id!); infer(id!, "field"); break;
-      case SCHEMA.inverseOf: {
+      case SCHEMA.subclassOf: if (id !== null) { term.inferred ??= "class"; add(term.subclassOf, id); infer(id, "class"); } break;
+      case SCHEMA.domain: if (id !== null) { term.inferred ??= "field"; add(term.domain, id); infer(id, "class"); } break;
+      case SCHEMA.range: if (id !== null) { term.inferred ??= "field"; add(term.range, id); infer(id, VALUE_TYPES.has(id) ? "value" : "class"); } break;
+      case SCHEMA.subfieldOf: if (id !== null) { term.inferred ??= "field"; add(term.subfieldOf, id); infer(id, "field"); } break;
+      case SCHEMA.inverseOf: if (id !== null) {
         term.inferred ??= "field";
-        add(term.inverseOf, id!);
+        add(term.inverseOf, id);
         // owl:inverseOf is symmetric: each field is the other's inverse.
-        if (!isBuiltIn(id!)) add(at(id!).inverseOf, s.entity);
-        infer(id!, "field");
-        break;
-      }
+        if (!isBuiltIn(id)) add(at(id).inverseOf, s.entity);
+        infer(id, "field");
+      } break;
       case SCHEMA.functional: term.inferred ??= "field"; term.functional ||= yes; break;
       case SCHEMA.inverseFunctional: term.inferred ??= "field"; term.inverseFunctional ||= yes; break;
       case SCHEMA.transitive: term.inferred ??= "field"; term.transitive ||= yes; break;
@@ -236,7 +259,9 @@ const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 export function below(terms: readonly SchemaTerm[], id: string, up: (term: SchemaTerm) => readonly string[]): string[] {
   const found = [id];
   for (let i = 0; i < found.length; i++) {
-    for (const term of terms) if (up(term).includes(found[i]!) && !found.includes(term.id)) found.push(term.id);
+    const current = found[i];
+    if (current === undefined) break;
+    for (const term of terms) if (up(term).includes(current) && !found.includes(term.id)) found.push(term.id);
   }
   return found;
 }
@@ -246,7 +271,9 @@ export function above(terms: readonly SchemaTerm[], id: string, up: (term: Schem
   const byId = new Map(terms.map((term) => [term.id, term]));
   const found = [id];
   for (let i = 0; i < found.length; i++) {
-    const term = byId.get(found[i]!);
+    const current = found[i];
+    if (current === undefined) break;
+    const term = byId.get(current);
     for (const parent of term === undefined ? [] : up(term)) if (!found.includes(parent)) found.push(parent);
   }
   return found;
