@@ -135,6 +135,12 @@ impl State {
         !self.scheduled || self.running || self.alarm != Unset
     }
 
+    // Inductive strengthening: while the alarm handler runs, `scheduled` stays false
+    // (reports set `meanwhile` instead of calling setAlarm).
+    fn running_clears_scheduled(self) -> Bool {
+        !self.running || !self.scheduled
+    }
+
     fn published_is_reported(self) -> Bool {
         self.published <= self.reported && self.reported <= self.shard
     }
@@ -155,7 +161,7 @@ model fixed {
     const FORGETS_REFUSED_ALARMS = true;
     init = State::init;
     next = State::next;
-    invariants = [State::belief_matches_storage, State::published_is_reported];
+    invariants = [State::belief_matches_storage, State::running_clears_scheduled, State::published_is_reported];
     properties = [State::reports_are_published];
     fairness = [weakly_fair(State::tick), weakly_fair(State::report), weakly_fair(State::fire), weakly_fair(State::written)];
 }
@@ -165,6 +171,7 @@ model reports_set_the_running_alarm {
     ..fixed;
     const FAULTS = 0;
     const RUNNING_ALARM_SETS_NEXT = false;
+    invariants = [State::belief_matches_storage, State::published_is_reported];
     expect = invariant(State::belief_matches_storage);
 }
 

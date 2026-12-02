@@ -17,7 +17,7 @@ export class GraphAuthorizationError extends Error {
   constructor() { super("Graph access denied"); this.name = "GraphAuthorizationError"; }
 }
 
-function record(value: unknown): value is Record<string, unknown> {
+function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 export const CLIENT_ID = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
@@ -26,7 +26,7 @@ function clientId(value: unknown): string {
   return value;
 }
 export function parseIdentity(props: unknown): ClientIdentity {
-  if (!record(props) || Object.keys(props).length !== 1 || !Object.hasOwn(props, "clientId")) throw new GraphAuthorizationError();
+  if (!isRecord(props) || Object.keys(props).length !== 1 || !Object.hasOwn(props, "clientId")) throw new GraphAuthorizationError();
   return Object.freeze({ clientId: clientId(props["clientId"]) });
 }
 
@@ -37,11 +37,11 @@ type ParsedGrants = ReadonlyMap<string, ReadonlyMap<string, readonly GraphPermis
  * Throws a RangeError naming the first bad entry; the config helper surfaces it at deploy time.
  */
 export function parseGrants(input: unknown): ParsedGrants {
-  if (!record(input)) throw new RangeError("grants must be an object of client ids");
+  if (!isRecord(input)) throw new RangeError("grants must be an object of client ids");
   const grants = new Map<string, ReadonlyMap<string, readonly GraphPermission[]>>();
   for (const [client, rawGraphs] of Object.entries(input)) {
     if (!CLIENT_ID.test(client)) throw new RangeError(`grants: ${JSON.stringify(client)} is not a client id (${CLIENT_ID.source})`);
-    if (!record(rawGraphs)) throw new RangeError(`grants.${client} must be an object of graph ids`);
+    if (!isRecord(rawGraphs)) throw new RangeError(`grants.${client} must be an object of graph ids`);
     const graphs = new Map<string, readonly GraphPermission[]>();
     for (const [rawGraph, rawPermissions] of Object.entries(rawGraphs)) {
       const at = `grants.${client}.${rawGraph}`;

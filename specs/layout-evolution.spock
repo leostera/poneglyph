@@ -138,6 +138,11 @@ impl State {
         self.root_since == 0 || self.root_since == self.p0_since
     }
 
+    // Inductive strengthening: once root has published growth, p0 is at v2 and growth is no longer pending.
+    fn published_growth_cleared_pending(self) -> Bool {
+        self.root_since == 0 || (self.p0_version == 2 && !self.pending_mem && !self.pending_sql && self.root_partitions == 2)
+    }
+
     // 3. If p0 installed v2, root eventually publishes growth (liveness).
     fn installed_growth_published() -> Temporal {
         leads_to(|s: State| s.p0_version == 2, |s: State| s.root_partitions == 2)
@@ -150,7 +155,7 @@ model fixed {
     const IDEMPOTENT_P0_INSTALL = true;
     init = State::init;
     next = State::next;
-    invariants = [State::split_never_lost, State::era_since_agrees];
+    invariants = [State::split_never_lost, State::era_since_agrees, State::published_growth_cleared_pending];
     properties = [State::installed_growth_published];
     fairness = [weakly_fair(State::publish_growth)];
     deadlock = false;

@@ -1,0 +1,11 @@
+% Workers runtime code (`packages/poneglyph/src/storage/` and `src/server/`) reads configuration from `env` bindings, never `process.env`.
+%
+% Cloudflare Workers receive bindings and variables via the per-request/DO `env` parameter rather than Node's `process.env`.
+
+process_env(File, Line) :-
+  ts:expr(Member, _, member, env, File, Line),
+  ts:operand(Member, 0, Obj),
+  ts:expr(Obj, _, name, process, _, _).
+
+process_env(File, Line), startsWith(File, "packages/poneglyph/src/storage/");
+process_env(File, Line), startsWith(File, "packages/poneglyph/src/server/")

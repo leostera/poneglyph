@@ -100,6 +100,11 @@ impl State {
         !(self.p0_stored && self.p1_stored)
     }
 
+    // Inductive strengthening: p1 only stores token T after fencing p0.
+    fn p1_stored_implies_p0_fenced(self) -> Bool {
+        !self.p1_stored || self.p0_fenced
+    }
+
     // Once grown, the write eventually completes and is stored on exactly one partition.
     fn eventually_acked() -> Temporal {
         eventually(|s: State| s.acked && (s.p0_stored || s.p1_stored) && !(s.p0_stored && s.p1_stored))
@@ -111,7 +116,7 @@ model fixed {
     const FENCE_ON_EMPTY_CLAIM = true;
     init = State::init;
     next = State::next;
-    invariants = [State::token_stored_at_most_once];
+    invariants = [State::token_stored_at_most_once, State::p1_stored_implies_p0_fenced];
     properties = [State::eventually_acked];
     fairness = [weakly_fair(State::grow), weakly_fair(State::retry_at_p1)];
     deadlock = false;
@@ -121,6 +126,7 @@ model fixed {
 model skips_claim_from_earlier_home {
     ..fixed;
     const CLAIM_EARLIER_HOME = false;
+    invariants = [State::token_stored_at_most_once];
     properties = [];
     fairness = [];
     expect = invariant(State::token_stored_at_most_once);
@@ -130,6 +136,7 @@ model skips_claim_from_earlier_home {
 model unfenced_claim_allows_late_attempt {
     ..fixed;
     const FENCE_ON_EMPTY_CLAIM = false;
+    invariants = [State::token_stored_at_most_once];
     properties = [];
     fairness = [];
     expect = invariant(State::token_stored_at_most_once);

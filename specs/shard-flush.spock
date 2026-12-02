@@ -73,6 +73,11 @@ impl State {
         self.watermark == self.stored && self.held == self.segments
     }
 
+    // Inductive strengthening: stored segments cover every epoch up to stored watermark.
+    fn stored_segments_complete(self) -> Bool {
+        all e in 1..self.stored + 1 { e in self.segments }
+    }
+
     // A reader at the published watermark finds every fact at or below it.
     fn readers_see_every_fact(self) -> Bool {
         all e in 1..self.published + 1 { e in self.named }
@@ -90,7 +95,7 @@ model fixed {
     const TAKES_AFTER_COMMIT = true;
     init = State::init;
     next = State::next;
-    invariants = [State::memory_follows_storage, State::readers_see_every_fact];
+    invariants = [State::memory_follows_storage, State::stored_segments_complete, State::readers_see_every_fact];
     properties = [State::indexes_every_fact];
     fairness = [weakly_fair(State::flush), weakly_fair(State::publish)];
 }

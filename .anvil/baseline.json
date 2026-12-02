@@ -123,12 +123,6 @@
     {
       "rule": "typescript/comment-banner",
       "bindings": {
-        "Text": "--- Negative self-test: spock trace MUST reject a broken trace violating disjoint_queues ---"
-      }
-    },
-    {
-      "rule": "typescript/comment-banner",
-      "bindings": {
         "Text": "--- Scenario 1: DLQ enabled (2 batches: batch 0 fails->DLQ->replayed->delivered; batch 1 fails->DLQ->discarded) ---"
       }
     },
@@ -143,19 +137,6 @@
       "bindings": {
         "Text": "export default defineConfig({ worker: poneglyph({ name: \"my-db\", entrypoint, grants }) });"
       }
-    },
-    {
-      "rule": "typescript/comment-tracker-reference",
-      "bindings": {
-        "Text": "A graph grows at most this often, and judges its load over this long (Durability PR #129 grows after five seconds, again after ten)."
-      }
-    },
-    {
-      "rule": "typescript/lint-disable-says-why",
-      "bindings": {
-        "Text": "eslint-disable-next-line react-hooks/exhaustive-deps"
-      },
-      "count": 2
     },
     {
       "rule": "typescript/nested-closures",
@@ -1991,13 +1972,6 @@
     {
       "rule": "typescript/no-as-cast",
       "bindings": {
-        "E": "packages/poneglyph/tests/node/spock-trace.test.ts#runSpockTrace~e49",
-        "T": "packages/poneglyph/tests/node/spock-trace.test.ts#runSpockTrace~t9"
-      }
-    },
-    {
-      "rule": "typescript/no-as-cast",
-      "bindings": {
         "E": "packages/poneglyph/tests/node/spock-trace.test.ts~f0~f0~f1~e19",
         "T": "packages/poneglyph/tests/node/spock-trace.test.ts~f0~f0~f1~t4"
       }
@@ -3067,14 +3041,6 @@
       "rule": "typescript/sort-has-comparator",
       "bindings": {
         "Call": "packages/poneglyph/tests/storage/source.test.ts#answer~e27"
-      }
-    },
-    {
-      "rule": "typescript/type-guards-say-is",
-      "bindings": {
-        "F": "packages/poneglyph/src/server/authorization.ts#record",
-        "Name": "record",
-        "T": "packages/poneglyph/src/server/authorization.ts#record~t1"
       }
     }
   ]

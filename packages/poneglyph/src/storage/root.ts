@@ -27,7 +27,7 @@ import type { Manifest } from "./manifest.js";
 const MANIFEST_GAP_MS = 1_000;
 const NOTIFY_GAP_MS = 2_000;
 const NOTIFY_BATCH = 128;
-/** A graph grows at most this often, and judges its load over this long (Durability PR #129 grows after five seconds, again after ten). */
+/** A graph grows at most every ten seconds, judging partition load over a five-second window. */
 const GROW_EVERY_MS = 10_000;
 const LOAD_WINDOW_MS = 5_000;
 /** Overloaded partitions the Workers report within the load window that make a graph grow, whatever its calls. */

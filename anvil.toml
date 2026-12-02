@@ -26,5 +26,7 @@ deny = [
   "cloudflare-config-node-safe",
   "client-sdk-node-safe",
   "domain-no-storage-or-server",
+  "console-no-storage-or-server",
+  "no-process-env-in-worker-src",
 ]
 off = []

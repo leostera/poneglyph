@@ -194,6 +194,18 @@ model fixed {
     deadlock = false;
 }
 
+// Trace-conformance model hiding internal indexing/cache/trim transitions so callers only emit RPCs.
+model trace_observed {
+    ..fixed;
+    hidden = [
+        State::publish_wm1,
+        State::publish_wm2,
+        State::trim_partition,
+        State::refresh_cache,
+        State::stale_isolate_cache,
+    ];
+}
+
 // Bug 1: isolate trusts a cached manifest older than token.watermark after token pruned partitions.
 model trusts_stale_cache {
     ..fixed;

@@ -126,7 +126,7 @@ function ProjectionsPanel({
   useEffect(() => {
     if (expanded !== null) void refreshDeadLetters(expanded);
     else setDeadLetters(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-fetch only when the selected (graph, projection) identity changes -- re-fetch only when the selected (graph, projection) identity changes
   }, [expanded?.graph, expanded?.name]);
 
   async function runAction(key: string, fn: () => Promise<unknown>, reloadDlqFor?: SelectedDlq) {

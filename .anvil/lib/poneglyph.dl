@@ -1,0 +1,4 @@
+% Shared Poneglyph reachability relations for project rules.
+
+reaches(Root, Root) :- ts:resolved(Root, _, _).
+reaches(Root, To) :- reaches(Root, From), ts:resolved(From, _, To).

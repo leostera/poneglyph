@@ -229,8 +229,7 @@ function useCached<T>(key: string | null, path: string | null, init: RequestInit
     if (key === null || path === null) return;
     const entry = cache.get(key);
     if (entry === undefined || (!entry.loading && Date.now() - entry.at > maxAgeMs)) load(key, path, init);
-    // init follows from key.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- init is derived directly from key
   }, [key, path, maxAgeMs]);
   const entry = key === null ? undefined : cache.get(key);
   return {

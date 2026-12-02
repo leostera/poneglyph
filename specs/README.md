@@ -6,13 +6,21 @@ terminal predicates, and liveness properties under fairness. Each file pairs a m
 (`fixed`) with bug models that reintroduce concrete bugs (`expect = invariant(...);` or
 `expect = property;`), proving every check can fail when the design regresses.
 
-All 19 `.spock` files (62 models) run in parallel via `spock test specs`:
+All 19 `.spock` files (63 models) run in parallel via `spock` (`spock test specs`):
 
 ```sh
-cargo install --locked spock-cli --version 0.5.0
+cargo install --locked spock-cli --version 0.6.0
 bun run specs:check          # spock test specs
 spock test specs --no-cache  # fresh check without cache
+spock prove specs/projection-dlq.spock --model fixed_dlq_enabled  # unbounded Z3 inductive proof
 ```
+
+Ten `fixed` models (`manifest-monotonicity`, `partition-commit`, `projection-delivery`,
+`projection-dlq` enabled/disabled, `write-ordering-idempotency`, `token-claim-fencing`,
+`shard-flush`, `manifest-alarm`, `layout-evolution`) are also proved inductively by `spock prove`
+via Z3, and `packages/poneglyph/tests/node/spock-trace.test.ts` checks real Miniflare Worker +
+Durable Object runs against `projection-dlq.spock`, `write-ordering-idempotency.spock`, and
+`read-your-writes.spock` (using `hidden = [...]`, stdin `-`, and `--json`).
 
 The earlier TypeScript `tsmodel` specs (`partitioned-writes.ts`, `growing-partitions.ts`) were
 retired after migrating all of their properties and rules into the `.spock` suite below. Schema
@@ -22,7 +30,7 @@ tag counts are a local computation rather than a protocol and are checked exhaus
 | Spec | What it covers |
 | --- | --- |
 | [`write-ordering-idempotency.spock`](write-ordering-idempotency.spock) | Causal write ordering (`readToken.after`) and single-partition `clientRequestToken` idempotency & payload-conflict rejection (`partition.ts`, `keys.ts`). Models: `fixed`; `ignores_read_token_after`, `allows_duplicate_token`, `ignores_payload_conflict`. |
-| [`read-your-writes.spock`](read-your-writes.spock) | Read-your-writes, read tokens, isolate manifest caching, tail trimming, and cross-session idempotent replay (`operations.ts`): bypassing stale cached manifests below `token.watermark`, restarting when `tail.floor > watermark`, and waiting on `manifestAt` for cross-session replays. Models: `fixed`; `trusts_stale_cache`, `ignores_trimmed_tail`, `cross_session_skips_wait`. |
+| [`read-your-writes.spock`](read-your-writes.spock) | Read-your-writes, read tokens, isolate manifest caching, tail trimming, and cross-session idempotent replay (`operations.ts`): bypassing stale cached manifests below `token.watermark`, restarting when `tail.floor > watermark`, and waiting on `manifestAt` for cross-session replays. Models: `fixed`, `trace_observed` (`hidden` internal transitions); `trusts_stale_cache`, `ignores_trimmed_tail`, `cross_session_skips_wait`. |
 | [`partition-commit.spock`](partition-commit.spock) | Multi-row partition group commits: wrapping all rows of a batch in one `transactionSync` and adopting into memory after commit prevents partial commits when a later row fails SQL. Models: `fixed`; `partial_group_commit`. |
 | [`partition-trim-alarm.spock`](partition-trim-alarm.spock) | Partition alarm liveness and archival/trimming across restarts and refused `setAlarm`: awaiting `setAlarm` inside `alarm()` ensures workerd retries refused reschedules, and returning the root's published watermark from `ensureIndexing()` lets restarted partitions learn the watermark and trim expired rows. Models: `fixed`; `unawaited_set_alarm`, `forgets_indexed_on_restart`. |
 | [`shard-handoff.spock`](shard-handoff.spock) | Partition-to-shard handoff and the closed-epoch barrier (`partition.ts`, `shard.ts`): bounded partial-epoch handoffs return `prevEpoch`, partition 0 caps handoffs below a new growth era's `since` for shards on old layouts, and restarted partitions recover `closedEpoch` from SQLite. Models: `fixed`; `partial_epoch_advances_watermark`, `uncapped_growth_handoff`, `restart_reopens_closed_epoch`. |

@@ -48,27 +48,52 @@ type TraceLine = Readonly<{
   state?: Readonly<Record<string, unknown>>;
 }>;
 
+type SpockTraceReport = Readonly<{
+  outcomeKind: string;
+  matched: number;
+}>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function parseTraceReport(raw: string): SpockTraceReport | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return null;
+    const outcome = parsed["outcome"];
+    const matched = parsed["matched"];
+    if (!isRecord(outcome) || typeof outcome["kind"] !== "string" || typeof matched !== "number") return null;
+    return { outcomeKind: outcome["kind"], matched };
+  } catch {
+    return null;
+  }
+}
+
 function runSpockTrace(
   specRelative: string,
   model: string,
   lines: readonly TraceLine[],
-  dir: string,
-): { status: number; output: string } {
+): { status: number; report: SpockTraceReport | null; output: string } {
   if (SPOCK === null) throw new Error("spock binary not found");
   const specPath = resolve(REPO_ROOT, specRelative);
-  const tracePath = resolve(dir, `${model}.jsonl`);
   const payload = lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
-  // Synchronous write is fine for small test traces; keep runSpockTrace synchronous after async setup.
-  execFileSync("node", ["-e", "require('node:fs').writeFileSync(process.argv[1], process.argv[2])", tracePath, payload]);
   try {
-    const stdout = execFileSync(SPOCK, ["trace", specPath, tracePath, "--model", model], {
+    const stdout = execFileSync(SPOCK, ["trace", specPath, "-", "--model", model, "--json"], {
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
+      input: payload,
+      stdio: ["pipe", "pipe", "pipe"],
     });
-    return { status: 0, output: stdout };
-  } catch (error) {
-    const err = error as { status?: number; stdout?: string; stderr?: string };
-    return { status: err.status ?? 1, output: `${err.stdout ?? ""}\n${err.stderr ?? ""}`.trim() };
+    return { status: 0, report: parseTraceReport(stdout), output: stdout };
+  } catch (error: unknown) {
+    const status = isRecord(error) && typeof error["status"] === "number" ? error["status"] : 1;
+    const stdout = isRecord(error) && typeof error["stdout"] === "string" ? error["stdout"] : "";
+    const stderr = isRecord(error) && typeof error["stderr"] === "string" ? error["stderr"] : "";
+    return {
+      status,
+      report: parseTraceReport(stdout),
+      output: `${stdout}\n${stderr}`.trim(),
+    };
   }
 }
 
@@ -290,8 +315,10 @@ traceDescribe("spock trace runtime conformance", () => {
         }
       }
 
-      const res1 = runSpockTrace("specs/projection-dlq.spock", "fixed_dlq_enabled", dlqTrace, directory);
+      const res1 = runSpockTrace("specs/projection-dlq.spock", "fixed_dlq_enabled", dlqTrace);
       expect(res1.status, res1.output).toBe(0);
+      expect(res1.report?.outcomeKind).toBe("matches");
+      expect(res1.report?.matched).toBe(dlqTrace.length);
 
       // --- Scenario 2: DLQ disabled -> enters Error keeping pending batch -> heal -> start() -> delivers! ---
       await sinkCall("/fail", { always: true });
@@ -324,17 +351,19 @@ traceDescribe("spock trace runtime conformance", () => {
         { action: "op_start", state: { status: "Running" } },
         { action: "deliver_ok", state: { status: okDetail.state.status === "running" ? "Running" : "Error", delivered: [0] } },
       ];
-      const res2 = runSpockTrace("specs/projection-dlq.spock", "fixed_dlq_disabled", nodlqTrace, directory);
+      const res2 = runSpockTrace("specs/projection-dlq.spock", "fixed_dlq_disabled", nodlqTrace);
       expect(res2.status, res2.output).toBe(0);
+      expect(res2.report?.outcomeKind).toBe("matches");
 
-      // --- Negative self-test: spock trace MUST reject a broken trace violating disjoint_queues ---
+      // Negative self-test: spock trace MUST reject a broken trace violating disjoint_queues.
       const badTrace: TraceLine[] = [
         { state: { status: "Running", sink_ok: false, pending: [0, 1], dlq: [], delivered: [], discarded: [] } },
         { action: "deliver_fail" },
-        { action: "deliver_fail", state: { pending: [0, 1], dlq: [0] } }, // batch 0 in BOTH pending and dlq!
+        { action: "deliver_fail", state: { pending: [0, 1], dlq: [0] } },
       ];
-      const badRes = runSpockTrace("specs/projection-dlq.spock", "fixed_dlq_enabled", badTrace, directory);
-      expect(badRes.status).not.toBe(0);
+      const badRes = runSpockTrace("specs/projection-dlq.spock", "fixed_dlq_enabled", badTrace);
+      expect(badRes.status).toBe(14);
+      expect(badRes.report?.outcomeKind).not.toBe("matches");
     } finally {
       await runtime?.dispose();
       await rm(directory, { recursive: true, force: true });
@@ -471,11 +500,170 @@ traceDescribe("spock trace runtime conformance", () => {
         { action: "write_token_conflict_p2", state: { t_payload: "P1", conflict_overwrote: false } },
         { action: "write_dependent", state: { dependent_done: true, causal_ok: strictlyAfter } },
       ];
-      const res = runSpockTrace("specs/write-ordering-idempotency.spock", "fixed", trace, directory);
+      const res = runSpockTrace("specs/write-ordering-idempotency.spock", "fixed", trace);
       expect(res.status, res.output).toBe(0);
+      expect(res.report?.outcomeKind).toBe("matches");
+      expect(res.report?.matched).toBe(trace.length);
     } finally {
       await runtime?.dispose();
       await rm(directory, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("real Miniflare two-session RYW + cross-session replay conforms to specs/read-your-writes.spock (hidden internal steps)", async () => {
+    const directory = await mkdtemp(resolve(tmpdir(), "poneglyph-spock-trace-ryw-"));
+    let runtime: Miniflare | undefined;
+    try {
+      const pkgDir = resolve(import.meta.dirname, "../..");
+      await build({
+        absWorkingDir: pkgDir,
+        entryPoints: { service: "src/server/index.ts" },
+        outdir: directory,
+        outExtension: { ".js": ".mjs" },
+        bundle: true,
+        format: "esm",
+        platform: "browser",
+        target: "es2024",
+        external: ["cloudflare:*", "node:*"],
+      });
+
+      const driverCode = `
+        export default {
+          async fetch(request, env) {
+            const { op, graphId, facts, clientRequestToken, readToken, query } = await request.json();
+            using graph = await env.SERVICE.getGraph({ graphId });
+            if (op === "transact") {
+              return Response.json(await graph.transact(facts, {
+                ...(clientRequestToken ? { clientRequestToken } : {}),
+                ...(readToken ? { readToken } : {}),
+              }));
+            }
+            if (op === "query") {
+              return Response.json(await graph.query(query, { ...(readToken ? { readToken } : {}) }));
+            }
+            return new Response("unknown", { status: 400 });
+          }
+        };
+      `;
+
+      runtime = new Miniflare({
+        host: "127.0.0.1",
+        port: 0,
+        resourcePersistencePath: resolve(directory, "state"),
+        telemetry: { enabled: false },
+        log: new Log(LogLevel.WARN),
+        workers: [
+          {
+            config: {
+              name: "driver",
+              manifest: { mainModule: "index.mjs", modules: { "index.mjs": { type: "esm", contents: driverCode } } },
+              compatibilityDate: "2026-10-13",
+              compatibilityFlags: ["nodejs_compat"],
+              env: { SERVICE: { type: "worker", worker: "service", props: { clientId: "writer" } } },
+            },
+          },
+          {
+            config: {
+              name: "service",
+              manifest: { mainModule: "index.mjs", modules: { "index.mjs": { type: "esm", contents: await readFile(resolve(directory, "service.mjs"), "utf8") } } },
+              compatibilityDate: "2026-10-13",
+              compatibilityFlags: ["nodejs_compat"],
+              env: {
+                PARTITIONS: { type: "durable-object", worker: "service", exportName: "PartitionDO" },
+                SHARDS: { type: "durable-object", worker: "service", exportName: "IndexShardDO" },
+                ROOTS: { type: "durable-object", worker: "service", exportName: "GraphRootDO" },
+                INDEX: { type: "r2" },
+                GRAPH_GRANTS: { type: "json", value: { writer: { "*": ["read", "write"] } } },
+                INITIAL_PARTITIONS: { type: "text", value: "1" },
+                INDEX_CHECK_MS: { type: "text", value: "1000" },
+              },
+              exports: {
+                PartitionDO: { type: "durable-object", storage: "sqlite" },
+                IndexShardDO: { type: "durable-object", storage: "sqlite" },
+                GraphRootDO: { type: "durable-object", storage: "sqlite" },
+                ProjectionDO: { type: "durable-object", storage: "sqlite" },
+              },
+            },
+          },
+        ],
+      });
+      await runtime.ready;
+      const mf = runtime;
+      const call = async (body: unknown): Promise<Record<string, unknown>> => {
+        const res = await mf.dispatchFetch("https://driver.test/", { method: "POST", body: JSON.stringify(body) });
+        expect(res.status).toBe(200);
+        const json: unknown = await res.json();
+        if (!isRecord(json)) throw new Error("expected object response");
+        return json;
+      };
+      const expectWriteOk = (raw: Record<string, unknown>): { replayed: boolean; readToken: string } => {
+        expect(raw["ok"]).toBe(true);
+        const value = raw["value"];
+        if (!isRecord(value) || typeof value["replayed"] !== "boolean" || typeof value["readToken"] !== "string") {
+          throw new Error("unexpected write receipt shape");
+        }
+        return { replayed: value["replayed"], readToken: value["readToken"] };
+      };
+      const expectReadRows = (raw: Record<string, unknown>): { pairs: Array<[string, string]>; readToken: string } => {
+        expect(raw["ok"]).toBe(true);
+        const value = raw["value"];
+        if (!isRecord(value) || !Array.isArray(value["rows"]) || typeof value["readToken"] !== "string") {
+          throw new Error("unexpected query answer shape");
+        }
+        const pairs: Array<[string, string]> = [];
+        for (const row of value["rows"]) {
+          if (!isRecord(row)) continue;
+          const e = row["E"];
+          const v = row["V"];
+          if (typeof e === "string" && typeof v === "string") {
+            pairs.push([e, v]);
+          }
+        }
+        return { pairs, readToken: value["readToken"] };
+      };
+
+      const graphId = "trace-ryw";
+      const w1 = [{ source: "app:test", entity: "app:e:1", field: "app:v", value: { type: "text", value: "W1" } }];
+      const w2 = [{ source: "app:test", entity: "app:e:2", field: "app:v", value: { type: "text", value: "W2" } }];
+      const query = `'app:v'(E, V)`;
+      const replayToken = "ryw-tok-1";
+
+      const s1w1 = expectWriteOk(await call({ op: "transact", graphId, facts: w1, clientRequestToken: replayToken }));
+      const s1q1 = expectReadRows(await call({ op: "query", graphId, query, readToken: s1w1.readToken }));
+      const s1SeesW1 = s1q1.pairs.some(([e, v]) => e === "app:e:1" && v === "W1");
+      expect(s1SeesW1).toBe(true);
+
+      const s2Replay = expectWriteOk(await call({ op: "transact", graphId, facts: w1, clientRequestToken: replayToken }));
+      expect(s2Replay.replayed).toBe(true);
+      const s2q1 = expectReadRows(await call({ op: "query", graphId, query, readToken: s2Replay.readToken }));
+      const s2SeesW1 = s2q1.pairs.some(([e, v]) => e === "app:e:1" && v === "W1");
+      expect(s2SeesW1).toBe(true);
+
+      const s1w2 = expectWriteOk(await call({ op: "transact", graphId, facts: w2, readToken: s1q1.readToken }));
+      const s1q2 = expectReadRows(await call({ op: "query", graphId, query, readToken: s1w2.readToken }));
+      const s1SeesBoth =
+        s1q2.pairs.some(([e, v]) => e === "app:e:1" && v === "W1") &&
+        s1q2.pairs.some(([e, v]) => e === "app:e:2" && v === "W2");
+      expect(s1SeesBoth).toBe(true);
+
+      // Only caller-observed RPC steps are emitted; hidden = [publish_wm1, publish_wm2,
+      // trim_partition, refresh_cache, stale_isolate_cache] lets Spock close internal transitions.
+      const rywTrace: TraceLine[] = [
+        { state: { ryw_ok: true, p_has_w1: false, p_has_w2: false } },
+        { action: "s1_write_w1", state: { p_has_w1: true } },
+        { action: "s1_read", state: { ryw_ok: s1SeesW1 } },
+        { action: "s2_replay_w1", state: { s2_acked_w1: true } },
+        { action: "s2_read", state: { ryw_ok: s1SeesW1 && s2SeesW1 } },
+        { action: "s1_write_w2", state: { p_has_w2: true } },
+        { action: "s1_read", state: { ryw_ok: s1SeesW1 && s2SeesW1 && s1SeesBoth } },
+      ];
+      const res = runSpockTrace("specs/read-your-writes.spock", "trace_observed", rywTrace);
+      expect(res.status, res.output).toBe(0);
+      expect(res.report?.outcomeKind).toBe("matches");
+      expect(res.report?.matched).toBe(rywTrace.length);
+    } finally {
+      await runtime?.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 45_000);
 });
