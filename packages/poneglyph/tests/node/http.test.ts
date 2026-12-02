@@ -141,7 +141,7 @@ async function onConsole(path: string, init: RequestInit & { token?: string | nu
 describe("/mcp through a binding", () => {
   test("initializes, and lists one tool: execute, read-only, with the API's types", async () => {
     const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
-    expect(init.result).toMatchObject({ protocolVersion: "2025-06-18", serverInfo: { name: "poneglyph", version: "0.3.0" }, capabilities: { tools: {} } });
+    expect(init.result).toMatchObject({ protocolVersion: "2025-06-18", serverInfo: { name: "poneglyph", version: "0.4.0" }, capabilities: { tools: {} } });
     const listed = (await rpc("tools/list")).result as { tools: { name: string; description: string; annotations: { readOnlyHint: boolean } }[] };
     expect(listed.tools.map((t) => t.name)).toEqual(["execute"]);
     expect(listed.tools[0]!.annotations.readOnlyHint).toBe(true);
@@ -215,7 +215,7 @@ describe("the console's hostname, behind Access", () => {
 
   test("the API answers as the console's client id", async () => {
     const instance = await (await onConsole("/api/instance")).json() as Record<string, unknown>;
-    expect(instance).toMatchObject({ name: "my-db", version: "0.3.0", clientId: "console", viewer: { kind: "person", email: "ada@example.com" } });
+    expect(instance).toMatchObject({ name: "my-db", version: "0.4.0", clientId: "console", viewer: { kind: "person", email: "ada@example.com" } });
     const graphs = await (await onConsole("/api/graphs")).json() as { id: string; permissions: string[] }[];
     expect(graphs.map((g) => g.id)).toEqual(["secret", "tasks"]);
     expect(graphs[0]!.permissions).toEqual(["read"]);
