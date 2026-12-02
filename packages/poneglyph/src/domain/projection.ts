@@ -254,6 +254,12 @@ export type ParsedProjections = Readonly<{
 
 export const DEFAULT_R2_PREFIX = "entities/";
 
+function encodeKeySegment(segment: string): string {
+  if (segment === ".") return "%2E";
+  if (segment === "..") return "%2E%2E";
+  return encodeURIComponent(segment);
+}
+
 /**
  * Deterministic R2 object key for the built-in R2 entity projection.
  * Default layout: `entities/{ns}/{kind}/{id}.json` (e.g. `onepiece:crew:luffy` ->
@@ -269,13 +275,13 @@ export function projectionEntityKey(prefix: string, graph: string, entity: strin
       const kind = parts[1]!;
       const id = parts.slice(2).join(":");
       if (ns.length > 0 && kind.length > 0 && id.length > 0) {
-        return `${cleanPrefix}${encodeURIComponent(ns)}/${encodeURIComponent(kind)}/${encodeURIComponent(id)}.json`;
+        return `${cleanPrefix}${encodeKeySegment(ns)}/${encodeKeySegment(kind)}/${encodeKeySegment(id)}.json`;
       }
     } else if (parts.length === 2 && parts[0]!.length > 0 && parts[1]!.length > 0) {
-      return `${cleanPrefix}${encodeURIComponent(graph)}/${encodeURIComponent(parts[0]!)}/${encodeURIComponent(parts[1]!)}.json`;
+      return `${cleanPrefix}${encodeKeySegment(graph)}/${encodeKeySegment(parts[0]!)}/${encodeKeySegment(parts[1]!)}.json`;
     }
   }
-  return `${cleanPrefix}${encodeURIComponent(graph)}/entity/${encodeURIComponent(entity)}.json`;
+  return `${cleanPrefix}${encodeKeySegment(graph)}/entity/${encodeKeySegment(entity)}.json`;
 }
 
 /** Whether a resolved projection config applies to `graphId`. */
