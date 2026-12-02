@@ -1,0 +1,136 @@
+// Cross-era clientRequestToken claiming and fencing during partition growth
+// (packages/poneglyph/src/storage/partition.ts `claimThenStore` and `claim`).
+//
+// Replaces the remaining rules of the retired `growing-partitions.ts` spec:
+//   - `movedTokensAreClaimed`: when partition growth moves a token's home from p0 to p1,
+//     p1 claims the token from p0 (its earlier home) before storing a new copy, returning
+//     p0's write if one exists.
+//   - `claimsFence`: when p0 answers p1's `claim` with "not found", p0 records the token as
+//     claimed so a late first attempt routed to p0 by a stale Worker layout is refused with
+//     `moved` instead of creating a second copy on p0!
+
+const CLAIM_EARLIER_HOME: Bool;
+const FENCE_ON_EMPTY_CLAIM: Bool;
+
+struct State {
+    // Partition 0 (era 1 home) state for token T.
+    p0_stored: Bool,
+    p0_fenced: Bool,
+    // Partition 1 (era 2 home) state for token T.
+    p1_stored: Bool,
+    // Whether a stale Worker has an in-flight first attempt targeting p0 (layout v1).
+    late_attempt_in_flight: Bool,
+    // Whether growth to layout v2 (moving token T's home from p0 -> p1) has been published.
+    grown: Bool,
+    // Whether the caller received an acknowledged write (with original or claimed answer).
+    acked: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            p0_stored: false,
+            p0_fenced: false,
+            p1_stored: false,
+            late_attempt_in_flight: true,
+            grown: false,
+            acked: false,
+        }
+    }
+
+    // Graph grows from 1 partition (p0) to 2 partitions (p0, p1); token T's new home is p1.
+    action grow(self) -> State {
+        require !self.grown;
+        Self { ..self, grown: true }
+    }
+
+    // The in-flight era-1 attempt reaches p0 (may arrive before OR after growth & p1's claim!).
+    action late_attempt_reaches_p0(self) -> State {
+        require self.late_attempt_in_flight;
+        if self.p0_fenced {
+            // Fenced by an earlier claim from p1: p0 refuses with `moved` (does not store!).
+            Self { ..self, late_attempt_in_flight: false }
+        } else if self.p0_stored {
+            Self { ..self, late_attempt_in_flight: false, acked: true }
+        } else {
+            // Stored on p0 (answer may still be lost, so caller may retry on p1 after growth).
+            Self { ..self, late_attempt_in_flight: false, p0_stored: true }
+        }
+    }
+
+    // Caller's era-1 write on p0 gets acknowledged without loss.
+    action ack_p0(self) -> State {
+        require self.p0_stored && !self.acked;
+        Self { ..self, acked: true }
+    }
+
+    // Caller retries (or sends) token T to its new home p1 after growth.
+    action retry_at_p1(self) -> State {
+        require self.grown && !self.p1_stored;
+        if CLAIM_EARLIER_HOME {
+            if self.p0_stored {
+                // Claim found the write on p0: p1 answers with p0's write without storing a second copy!
+                Self { ..self, acked: true }
+            } else {
+                // Claim found nothing on p0: p0 fences token T, and p1 stores the sole copy!
+                Self {
+                    ..self,
+                    p0_fenced: FENCE_ON_EMPTY_CLAIM,
+                    p1_stored: true,
+                    acked: true,
+                }
+            }
+        } else {
+            // BUG: p1 stores directly without claiming from p0!
+            Self { ..self, p1_stored: true, acked: true }
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.grow(),
+            self.late_attempt_reaches_p0(),
+            self.ack_p0(),
+            self.retry_at_p1(),
+        }
+    }
+
+    // Token T is stored on at most ONE partition across the entire graph.
+    fn token_stored_at_most_once(self) -> Bool {
+        !(self.p0_stored && self.p1_stored)
+    }
+
+    // Once grown, the write eventually completes and is stored on exactly one partition.
+    fn eventually_acked() -> Temporal {
+        eventually(|s: State| s.acked && (s.p0_stored || s.p1_stored) && !(s.p0_stored && s.p1_stored))
+    }
+}
+
+model fixed {
+    const CLAIM_EARLIER_HOME = true;
+    const FENCE_ON_EMPTY_CLAIM = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::token_stored_at_most_once];
+    properties = [State::eventually_acked];
+    fairness = [weakly_fair(State::grow), weakly_fair(State::retry_at_p1)];
+    deadlock = false;
+}
+
+// Bug 1 (`movedTokensAreClaimed`): p1 stores without claiming from p0, creating duplicates on both p0 and p1.
+model skips_claim_from_earlier_home {
+    ..fixed;
+    const CLAIM_EARLIER_HOME = false;
+    properties = [];
+    fairness = [];
+    expect = invariant(State::token_stored_at_most_once);
+}
+
+// Bug 2 (`claimsFence`): p0 answers an empty claim without fencing, so a late era-1 attempt stores a duplicate on p0.
+model unfenced_claim_allows_late_attempt {
+    ..fixed;
+    const FENCE_ON_EMPTY_CLAIM = false;
+    properties = [];
+    fairness = [];
+    expect = invariant(State::token_stored_at_most_once);
+}

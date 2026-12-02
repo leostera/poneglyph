@@ -40,26 +40,17 @@ jobs:
         run: bun run build
 
   specs:
-    name: tsmodel specs
+    name: spock specs
     runs-on: ubuntu-latest
     steps:
       - name: Checkout poneglyph
         uses: actions/checkout@v4
 
-      - name: Install Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install workspace dependencies
-        run: bun install --frozen-lockfile
+      - name: Install spock 0.5.0
+        run: cargo install --locked spock-cli --version 0.5.0
 
       - name: Check every spec
-        # tsmodel exits 0 when a search stops at a limit, with "~" results that are not proofs.
-        run: |
-          set -o pipefail
-          bun run specs:check | tee tsmodel-check.txt
-          if grep -q "stopped at the" tsmodel-check.txt; then
-            echo "a spec stopped at a limit before exploring everything" >&2
-            exit 1
-          fi
+        run: spock test specs --no-cache

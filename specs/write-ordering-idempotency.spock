@@ -1,0 +1,175 @@
+// Causal write ordering and single-partition clientRequestToken idempotency
+// (packages/poneglyph/src/storage/partition.ts `append` and `keys.ts`).
+//
+// Replaces the remaining rules of the retired `partitioned-writes.ts` spec:
+//   - `dependentWritesAfter`: every write's key comes strictly after the caller's earlier writes
+//     and strictly after everything its earlier reads covered (`after = max(token.after, lastTsOf(wm))`).
+//   - `appendsAreIdempotent`: retrying a `clientRequestToken` within the token window returns the
+//     original key without storing a second copy; reusing a token with different facts returns 409.
+
+const ENFORCE_AFTER: Bool;
+const DEDUP_TOKENS: Bool;
+const CHECK_PAYLOAD_CONFLICT: Bool;
+
+type Payload = | P1 | P2
+
+struct State {
+    // Partition wall clock & last assigned key timestamp.
+    clock: 1..=4,
+    last_key: 0..=4,
+    // Published watermark a caller may read at (ahead of local partition clock).
+    read_wm: 0..=3,
+    // Caller's causal floor (`readToken.after`).
+    caller_after: 0..=4,
+    // Whether every new write's key was strictly greater than caller_after when submitted.
+    causal_ok: Bool,
+    // Whether dependent write has been issued.
+    dependent_done: Bool,
+    // Partition's stored rows for token T: count stored and payload stored.
+    t_copies: 0..=2,
+    t_payload: Option<Payload>,
+    t_key: 0..=4,
+    // Whether an illegal conflict overwrite happened.
+    conflict_overwrote: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            clock: 1,
+            last_key: 0,
+            read_wm: 2,
+            caller_after: 0,
+            causal_ok: true,
+            dependent_done: false,
+            t_copies: 0,
+            t_payload: None,
+            t_key: 0,
+            conflict_overwrote: false,
+        }
+    }
+
+    // Caller performs a read at watermark `read_wm`, advancing `caller_after` to at least `read_wm`.
+    action caller_read(self) -> State {
+        require self.caller_after < self.read_wm;
+        Self { ..self, caller_after: self.read_wm }
+    }
+
+    // Caller submits write with token T and payload P1 (initial attempt or retry after lost answer).
+    action write_token_p1(self) -> State {
+        require self.t_copies < 2;
+        if self.t_copies > 0 && DEDUP_TOKENS {
+            // Idempotent replay: returns original key without adding a copy.
+            let next_after = if self.t_key > self.caller_after { self.t_key } else { self.caller_after };
+            Self {
+                ..self,
+                caller_after: next_after,
+            }
+        } else {
+            let floor = if ENFORCE_AFTER { self.caller_after } else { 0 };
+            let base = if floor > self.last_key { floor } else { self.last_key };
+            let key = if self.clock > base { self.clock } else { base + 1 };
+            require key <= 4;
+            let ok = self.t_copies > 0 || key > self.caller_after;
+            let next_after = if key > self.caller_after { key } else { self.caller_after };
+            Self {
+                ..self,
+                last_key: key,
+                caller_after: next_after,
+                causal_ok: self.causal_ok && ok,
+                t_copies: self.t_copies + 1,
+                t_payload: Some(P1),
+                t_key: if self.t_key == 0 { key } else { self.t_key },
+            }
+        }
+    }
+
+    // Caller attempts to reuse token T with a DIFFERENT payload P2 (must be rejected with 409).
+    action write_token_conflict_p2(self) -> State {
+        require self.t_copies > 0;
+        if CHECK_PAYLOAD_CONFLICT {
+            // Rejected as 409 Conflict: partition state unchanged.
+            Self { ..self }
+        } else {
+            // BUG: overwrites or ignores payload mismatch!
+            Self { ..self, t_payload: Some(P2), conflict_overwrote: true }
+        }
+    }
+
+    // Caller submits a dependent write without a token after reading or writing.
+    action write_dependent(self) -> State {
+        require self.caller_after > 0 && !self.dependent_done;
+        let floor = if ENFORCE_AFTER { self.caller_after } else { 0 };
+        let base = if floor > self.last_key { floor } else { self.last_key };
+        let key = if self.clock > base { self.clock } else { base + 1 };
+        require key <= 4;
+        let ok = key > self.caller_after;
+        let next_after = if key > self.caller_after { key } else { self.caller_after };
+        Self {
+            ..self,
+            last_key: key,
+            dependent_done: true,
+            caller_after: next_after,
+            causal_ok: self.causal_ok && ok,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.caller_read(),
+            self.write_token_p1(),
+            self.write_token_conflict_p2(),
+            self.write_dependent(),
+        }
+    }
+
+    // 1. Every new write's key comes strictly after what the caller already saw (read_wm and prior writes).
+    fn writes_follow_caller_view(self) -> Bool {
+        self.causal_ok
+    }
+
+    // 2. Retries of a token within its window store at most one copy.
+    fn tokens_stored_once(self) -> Bool {
+        self.t_copies <= 1
+    }
+
+    // 3. Reusing a token with a different payload never mutates stored facts.
+    fn conflict_never_overwrites(self) -> Bool {
+        !self.conflict_overwrote
+    }
+}
+
+model fixed {
+    const ENFORCE_AFTER = true;
+    const DEDUP_TOKENS = true;
+    const CHECK_PAYLOAD_CONFLICT = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::writes_follow_caller_view,
+        State::tokens_stored_once,
+        State::conflict_never_overwrites,
+    ];
+    deadlock = false;
+}
+
+// Bug 1: partition stamps writes from local clock alone, ignoring caller's readToken.after.
+model ignores_read_token_after {
+    ..fixed;
+    const ENFORCE_AFTER = false;
+    expect = invariant(State::writes_follow_caller_view);
+}
+
+// Bug 2: partition appends a second copy on retry instead of deduplicating clientRequestToken.
+model allows_duplicate_token {
+    ..fixed;
+    const DEDUP_TOKENS = false;
+    expect = invariant(State::tokens_stored_once);
+}
+
+// Bug 3: partition accepts a reused clientRequestToken with a mismatched payload hash.
+model ignores_payload_conflict {
+    ..fixed;
+    const CHECK_PAYLOAD_CONFLICT = false;
+    expect = invariant(State::conflict_never_overwrites);
+}

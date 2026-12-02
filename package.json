@@ -20,7 +20,6 @@
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261011.1",
     "@leostera/poneglyph": "workspace:*",
-    "@tsmodel/tsmodel": "0.17.0",
     "@types/node": "25.6.0",
     "esbuild": "0.28.2",
     "miniflare": "5.20261006.1-alpha",
@@ -38,7 +37,6 @@
     "test:battery": "bun run typecheck && bun run build:examples && vitest run --config vitest.config.ts",
     "test": "bun run test:battery",
     "check": "bun run test:battery",
-    "specs:check": "tsmodel check",
-    "specs:spock": "spock test specs"
+    "specs:check": "spock test specs"
   }
 }
