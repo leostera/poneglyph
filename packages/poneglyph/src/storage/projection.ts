@@ -940,11 +940,9 @@ async function selectEntitiesFromTxs(
     if (candidates.length === 0) return [];
   }
 
-  const source = (select.entityKinds.length > 0 || select.where !== null) ? makeSource(env, manifest) : null;
-
-  if (select.entityKinds.length > 0 && source !== null) {
+  if (select.entityKinds.length > 0) {
     const wantedKinds = new Set(select.entityKinds);
-    const typeFields = await resolveTypeFields(source, select.typeField);
+    const typeFields = await resolveTypeFields(makeSource(env, manifest), select.typeField);
     const typeFieldSet = new Set(typeFields);
     const matched: string[] = [];
     for (const entity of candidates) {
@@ -958,10 +956,11 @@ async function selectEntitiesFromTxs(
         matched.push(entity);
         continue;
       }
-      // Otherwise check whether the entity currently holds one of those kinds at `manifest.watermark`.
+      // Fresh SegmentFactSource per entity so a large batch never hits a cross-entity tuple budget.
+      const entitySource = makeSource(env, manifest);
       let hasKind = false;
       for (const tf of typeFields) {
-        const facts = await source.entityFacts(tf, entity);
+        const facts = await entitySource.entityFacts(tf, entity);
         if (facts.some((f) => {
           const id = valueAsId(f.value);
           return id !== null && wantedKinds.has(id);
@@ -976,7 +975,7 @@ async function selectEntitiesFromTxs(
     if (candidates.length === 0) return [];
   }
 
-  if (select.where !== null && select.whereEntityVar !== null && source !== null) {
+  if (select.where !== null && select.whereEntityVar !== null) {
     const parsed = parseDatalogQuery(select.where);
     if (!parsed.ok) throw new Error(`invalid projection where clause: ${parsed.error.message}`);
     const whereFields = new Set(select.whereFields);
@@ -989,7 +988,7 @@ async function selectEntitiesFromTxs(
         continue;
       }
       const boundQuery = bindEntityVar(parsed.value, select.whereEntityVar, entity);
-      for await (const _binding of evaluateDatalog(boundQuery, source, { maxResults: 1 })) {
+      for await (const _binding of evaluateDatalog(boundQuery, makeSource(env, manifest), { maxResults: 1 })) {
         matched.push(entity);
         break;
       }
@@ -1070,28 +1069,32 @@ async function scanBackfillPage(
     let list = [...all].sort();
     if (select.entityKinds.length > 0) {
       const wantedKinds = new Set(select.entityKinds);
-      const typeFields = await resolveTypeFields(source, select.typeField);
+      const typeFields = await resolveTypeFields(makeSource(env, manifest), select.typeField);
       const filtered: string[] = [];
       for (const e of list) {
+        const entitySource = makeSource(env, manifest);
         for (const tf of typeFields) {
-          const facts = await source.entityFacts(tf, e);
+          const facts = await entitySource.entityFacts(tf, e);
           if (facts.some((f) => { const id = valueAsId(f.value); return id !== null && wantedKinds.has(id); })) {
             filtered.push(e);
             break;
           }
         }
+        if (select.fields.length === 0 && filtered.length > pageSize) break;
       }
       list = filtered;
     }
     if (select.fields.length > 0) {
       const filtered: string[] = [];
       for (const e of list) {
+        const entitySource = makeSource(env, manifest);
         for (const field of select.fields) {
-          if ((await source.entityFacts(field, e)).length > 0) {
+          if ((await entitySource.entityFacts(field, e)).length > 0) {
             filtered.push(e);
             break;
           }
         }
+        if (filtered.length > pageSize) break;
       }
       list = filtered;
     }
@@ -1099,10 +1102,10 @@ async function scanBackfillPage(
   }
 
   if (select.entityKinds.length > 0) {
-    const typeFields = await resolveTypeFields(source, select.typeField);
+    const typeFields = await resolveTypeFields(makeSource(env, manifest), select.typeField);
     for (const tf of typeFields) {
       for (const kind of select.entityKinds) {
-        for await (const tuple of source.scan({ field: tf as Uri, value: { type: "string", value: kind } })) {
+        for await (const tuple of makeSource(env, manifest).scan({ field: tf as Uri, value: { type: "string", value: kind } })) {
           const id = tuple.entity.value;
           if (afterEntity === null || id > afterEntity) all.add(id);
         }
@@ -1112,12 +1115,14 @@ async function scanBackfillPage(
     if (select.fields.length > 0) {
       const filtered: string[] = [];
       for (const e of list) {
+        const entitySource = makeSource(env, manifest);
         for (const field of select.fields) {
-          if ((await source.entityFacts(field, e)).length > 0) {
+          if ((await entitySource.entityFacts(field, e)).length > 0) {
             filtered.push(e);
             break;
           }
         }
+        if (filtered.length > pageSize) break;
       }
       list = filtered;
     }
@@ -1126,7 +1131,7 @@ async function scanBackfillPage(
 
   const fieldsToScan = select.fields.length > 0 ? select.fields : await manifestFields(env, manifest);
   for (const field of fieldsToScan) {
-    for await (const tuple of source.scan({ field: field as Uri })) {
+    for await (const tuple of makeSource(env, manifest).scan({ field: field as Uri })) {
       const id = tuple.entity.value;
       if (afterEntity === null || id > afterEntity) all.add(id);
     }
@@ -1148,6 +1153,8 @@ async function deliverToWorker(env: StorageEnv, binding: string, delivery: Proje
  * (preventing stale retries/backfills from overwriting newer writes) and writes one JSON file per
  * entity. Entities with zero active facts still write `{ id, ..., facts: [] }` as a tombstone.
  */
+const R2_WRITE_CONCURRENCY = 8;
+
 async function deliverToR2(env: StorageEnv, sink: ResolvedProjectionR2Sink, delivery: ProjectionDelivery): Promise<void> {
   const bucket = (env as unknown as Record<string, unknown>)[sink.binding] as R2Bucket | undefined;
   if (bucket === undefined || typeof bucket.put !== "function") {
@@ -1156,28 +1163,32 @@ async function deliverToR2(env: StorageEnv, sink: ResolvedProjectionR2Sink, deli
   const manifest = await readManifest(env, delivery.graph, true);
   const watermark = Math.max(delivery.watermark, manifest?.watermark ?? 0);
   const fields = manifest === null ? [] : await manifestFields(env, manifest);
-  const source = manifest === null ? null : makeSource(env, manifest);
 
-  for (const entity of delivery.entities) {
-    const active: IndexedFact[] = [];
-    if (source !== null) {
-      const perField = await Promise.all(fields.map((field) => source.entityFacts(field, entity)));
-      for (const list of perField) active.push(...list);
-    }
-    active.sort((a, b) =>
-      (a.field < b.field ? -1 : a.field > b.field ? 1 : 0)
-      || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)
-      || compareText(canonicalValue(a.value), canonicalValue(b.value)),
-    );
-    const doc: ProjectionEntityDocument = {
-      id: entity,
-      graph: delivery.graph,
-      watermark,
-      updatedAt: Date.now(),
-      facts: active.map((f) => ({ field: f.field, value: f.value, source: f.source })),
-    };
-    const key = projectionEntityKey(sink.prefix, delivery.graph, entity);
-    await bucket.put(key, JSON.stringify(doc), { httpMetadata: { contentType: "application/json" } });
+  for (let i = 0; i < delivery.entities.length; i += R2_WRITE_CONCURRENCY) {
+    const slice = delivery.entities.slice(i, i + R2_WRITE_CONCURRENCY);
+    await Promise.all(slice.map(async (entity) => {
+      const active: IndexedFact[] = [];
+      if (manifest !== null) {
+        // Fresh SegmentFactSource per entity so a large batch never trips a cross-entity tuple budget.
+        const source = makeSource(env, manifest);
+        const perField = await Promise.all(fields.map((field) => source.entityFacts(field, entity)));
+        for (const list of perField) active.push(...list);
+      }
+      active.sort((a, b) =>
+        (a.field < b.field ? -1 : a.field > b.field ? 1 : 0)
+        || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)
+        || compareText(canonicalValue(a.value), canonicalValue(b.value)),
+      );
+      const doc: ProjectionEntityDocument = {
+        id: entity,
+        graph: delivery.graph,
+        watermark,
+        updatedAt: Date.now(),
+        facts: active.map((f) => ({ field: f.field, value: f.value, source: f.source })),
+      };
+      const key = projectionEntityKey(sink.prefix, delivery.graph, entity);
+      await bucket.put(key, JSON.stringify(doc), { httpMetadata: { contentType: "application/json" } });
+    }));
   }
 }
 
