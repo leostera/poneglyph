@@ -752,8 +752,10 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     this.runningAlarm = run;
     let moreWork = false;
     try {
-      const scannedMore = await this.scanLiveChanges(config);
-      if (scannedMore) moreWork = true;
+      if (meta.cursorWatermark === 0 || meta.knownWatermark > meta.cursorWatermark) {
+        const scannedMore = await this.scanLiveChanges(config);
+        if (scannedMore) moreWork = true;
+      }
 
       const afterScan = this.requireMeta();
       if (afterScan.status === "running" && afterScan.backfillStatus === "running") {
@@ -807,8 +809,10 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       let cursor: PartitionCursor = { ...prior };
       let changed = false;
 
-      // Up to 2 passes in case PartitionDO archived and deleted rows between chunk list and logRows.
-      for (let pass = 0; pass < 2; pass++) {
+      // Ask PartitionDO first so we only issue R2 Class A LIST calls when rows past cursor.lastSeq
+      // were actually archived to R2 chunks (specs/projection-delivery.spock).
+      let page = await partitionStub(this.env, graph, p).logRows({ after: cursor.lastSeq, limit: ROWS_PER_PARTITION_TICK });
+      if (page.archived > cursor.lastSeq) {
         const chunkRes = await readLogChunksAfter(this.env.INDEX, graph, p, cursor.lastChunkKey, CHUNKS_PER_PARTITION_TICK);
         for (const { key, chunk } of chunkRes.chunks) {
           if (chunk.last <= cursor.lastSeq) {
@@ -838,41 +842,37 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
         }
         if (chunkRes.more) {
           moreWork = true;
-          break;
-        }
-
-        const page = await partitionStub(this.env, graph, p).logRows({ after: cursor.lastSeq, limit: ROWS_PER_PARTITION_TICK });
-        const firstSeq = page.rows[0]?.seq;
-        if ((firstSeq === undefined ? page.archived > cursor.lastSeq : firstSeq > cursor.lastSeq + 1) && page.archived > cursor.lastSeq) {
-          // Rows past lastSeq were archived while we read: loop once to pick up the new R2 chunk.
+          if (changed) updatedCursors.set(p, cursor);
           continue;
         }
+        page = await partitionStub(this.env, graph, p).logRows({ after: cursor.lastSeq, limit: ROWS_PER_PARTITION_TICK });
+        if (page.archived > cursor.lastSeq) moreWork = true;
+      }
 
-        let hitFutureEpoch = false;
-        for (const row of page.rows) {
-          const rowMaxEpoch = maxEpochOf(row.txs);
-          if (rowMaxEpoch > targetWatermark) {
-            hitFutureEpoch = true;
-            if (minEpochOf(row.txs) <= targetWatermark) heldByStraddlingRow = true;
-            break;
-          }
-          let maxTs = cursor.lastTs;
-          let maxOffset = cursor.lastOffset;
-          for (const tx of row.txs) {
-            if (!isAfterKey(tx.key, cursor.lastTs, cursor.lastOffset)) continue;
-            collectedTxs.push(tx);
-            if (isAfterKey(tx.key, maxTs, maxOffset)) {
-              maxTs = tx.key.ts;
-              maxOffset = tx.key.offset;
-            }
-          }
-          cursor = { ...cursor, lastSeq: row.seq, lastTs: maxTs, lastOffset: maxOffset };
-          changed = true;
+      let hitFutureEpoch = false;
+      for (const row of page.rows) {
+        if (row.seq <= cursor.lastSeq) continue;
+        const rowMaxEpoch = maxEpochOf(row.txs);
+        if (rowMaxEpoch > targetWatermark) {
+          hitFutureEpoch = true;
+          if (minEpochOf(row.txs) <= targetWatermark) heldByStraddlingRow = true;
+          break;
         }
-        if (!hitFutureEpoch && page.rows.length === ROWS_PER_PARTITION_TICK) {
-          moreWork = true;
+        let maxTs = cursor.lastTs;
+        let maxOffset = cursor.lastOffset;
+        for (const tx of row.txs) {
+          if (!isAfterKey(tx.key, cursor.lastTs, cursor.lastOffset)) continue;
+          collectedTxs.push(tx);
+          if (isAfterKey(tx.key, maxTs, maxOffset)) {
+            maxTs = tx.key.ts;
+            maxOffset = tx.key.offset;
+          }
         }
-        break;
+        cursor = { ...cursor, lastSeq: row.seq, lastTs: maxTs, lastOffset: maxOffset };
+        changed = true;
+      }
+      if (!hitFutureEpoch && page.rows.length === ROWS_PER_PARTITION_TICK) {
+        moreWork = true;
       }
 
       if (changed) updatedCursors.set(p, cursor);

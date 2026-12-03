@@ -55,6 +55,17 @@ export type PoneglyphOptions<E extends Entrypoint = Entrypoint> = Readonly<{
    * kind, field, or Datalog filter, and deliver batches to a bound Worker RPC sink or an R2 bucket.
    */
   projections?: ProjectionDefinitions;
+  /**
+   * Origin URL used for Cloudflare Cache API keys of immutable R2 segment ranges (reducing R2 Class B reads).
+   * Defaults to `https://<console.hostname>` when `console` is configured.
+   */
+  cacheOrigin?: string;
+  /** Interval between active index shard flushes in milliseconds (100–30000). Default 2000. */
+  flushMs?: number;
+  /** Partitions a new graph starts with before auto-growth (1–512). Default 1. */
+  initialPartitions?: number;
+  /** Optional Workers Analytics Engine dataset name for zero-DO-cost raw event telemetry. */
+  analytics?: string;
 }>;
 
 export type ConsoleOptions = Readonly<{
@@ -90,10 +101,12 @@ type DurableObjectNamespaceBinding = { type: "durable-object"; worker: string; e
 type SqliteClass = { type: "durable-object"; storage: "sqlite" };
 type WorkerServiceBinding = { type: "worker"; worker: string; exportName?: string };
 type R2BucketBinding = { type: "r2"; name: string };
+type AnalyticsEngineDatasetBinding = { type: "analytics-engine-dataset"; name?: string };
 type InstanceBinding =
   | DurableObjectNamespaceBinding
   | R2BucketBinding
   | WorkerServiceBinding
+  | AnalyticsEngineDatasetBinding
   | { type: "worker-loader" }
   | { type: "text"; value: string }
   | { type: "json"; value: JsonValue };
@@ -119,6 +132,10 @@ export type InstanceWorker<E extends Entrypoint = Entrypoint> = {
     GRAPH_GRANTS: { type: "json"; value: Record<string, Record<string, string[]>> };
     LOADER: { type: "worker-loader" };
     LOCATION_HINT?: { type: "text"; value: string };
+    CACHE_ORIGIN?: { type: "text"; value: string };
+    FLUSH_MS?: { type: "text"; value: string };
+    INITIAL_PARTITIONS?: { type: "text"; value: string };
+    ANALYTICS?: AnalyticsEngineDatasetBinding;
     CONSOLE?: { type: "json"; value: { hostname: string; teamDomain: string; aud: string; clientId: string; name: string; bucket: string } };
     PROJECTIONS_CONFIG?: { type: "json"; value: JsonValue };
   } & Record<string, InstanceBinding>;
@@ -163,7 +180,18 @@ export function poneglyph<E extends Entrypoint>(options: PoneglyphOptions<E>): I
     // A query reads segments from R2 and the caller's writes from partitions: one subrequest each.
     limits: { cpuMs: 30_000, subrequests: 100_000 },
     observability: options.observability ?? { enabled: true },
-    env: buildInstanceEnv({ name, bucket, grants, locationHint: options.locationHint, console, projections }),
+    env: buildInstanceEnv({
+      name,
+      bucket,
+      grants,
+      locationHint: options.locationHint,
+      cacheOrigin: options.cacheOrigin ?? (console === undefined ? undefined : `https://${console.hostname}`),
+      flushMs: options.flushMs,
+      initialPartitions: options.initialPartitions,
+      analytics: options.analytics,
+      console,
+      projections,
+    }),
     exports: {
       PartitionDO: { type: "durable-object", storage: "sqlite" },
       IndexShardDO: { type: "durable-object", storage: "sqlite" },
@@ -193,6 +221,10 @@ function buildInstanceEnv(input: Readonly<{
   bucket: string;
   grants: GraphGrants;
   locationHint: string | undefined;
+  cacheOrigin: string | undefined;
+  flushMs: number | undefined;
+  initialPartitions: number | undefined;
+  analytics: string | undefined;
   console: ReturnType<typeof consoleBinding> | undefined;
   projections: ReturnType<typeof parseProjectionsConfig>;
 }>): InstanceWorker["env"] {
@@ -208,6 +240,10 @@ function buildInstanceEnv(input: Readonly<{
     LOADER: { type: "worker-loader" },
   };
   if (input.locationHint !== undefined) env.LOCATION_HINT = { type: "text", value: input.locationHint };
+  if (input.cacheOrigin !== undefined) env.CACHE_ORIGIN = { type: "text", value: input.cacheOrigin };
+  if (input.flushMs !== undefined) env.FLUSH_MS = { type: "text", value: String(input.flushMs) };
+  if (input.initialPartitions !== undefined) env.INITIAL_PARTITIONS = { type: "text", value: String(input.initialPartitions) };
+  if (input.analytics !== undefined) env.ANALYTICS = { type: "analytics-engine-dataset", name: input.analytics };
   if (input.console !== undefined) env.CONSOLE = { type: "json", value: input.console };
   if (input.projections.configs.length > 0) {
     env.PROJECTIONS_CONFIG = { type: "json", value: toJsonValue(input.projections.configs) };

@@ -409,4 +409,56 @@ describe("the index check", () => {
     // Still set: the partition holds the row until the token window is over.
     expect(await runInDurableObject(stub, (_p: PartitionDO, state) => state.storage.getAlarm())).not.toBeNull();
   });
+
+  it("skips SQLite closed writes on idle handoffs and skips no-op root manifest republishes", async () => {
+    const graph = await freshGraph(1);
+    const first = await write(graph, [fact("app:task:1", "open")]);
+    await waitForWatermark(graph, epochOf(first.key.ts));
+
+    const rootLayout = (await status(testEnv, graph)).root.layout;
+    if (rootLayout === null) throw new Error("expected root layout");
+    const layout = partitionLayout(rootLayout);
+    const pStub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
+
+    // With forceClose: false and no rows above `from`, handoff performs zero SQLite state writes.
+    await runInDurableObject(pStub, async (partition: PartitionDO) => {
+      const refusal = refuseOnce(partition, (query) => query.startsWith("INSERT INTO state"));
+      const sql = sqlOf(partition);
+      const before = sql.exec<{ value: number }>("SELECT value FROM state WHERE name = 'closed'").toArray()[0]?.value ?? 0;
+      const h = await partition.handoff({
+        partition: 0,
+        from: before,
+        maxFacts: 1_000,
+        maxBytes: 1_000_000,
+        shard: 0,
+        shards: 1,
+        layout,
+        forceClose: false,
+      });
+      expect(refusal.refused).toBe(0);
+      expect(h.txs).toBe(0);
+      expect(h.closed).toBe(before);
+    });
+
+    // Repeating an identical shard report to GraphRootDO must neither write SQLite nor schedule an alarm.
+    const rStub = rootStub(testEnv, graph);
+    const alarmAfterNoop = await runInDurableObject(rStub, async (root: GraphRootDO, state: DurableObjectState) => {
+      await state.storage.deleteAlarm();
+      const row = sqlOf(root).exec<{ prefix: number; depth: number; watermark: number; facts: number; seq: number; buckets: string }>(
+        "SELECT prefix, depth, watermark, facts, seq, buckets FROM shard_reports WHERE prefix = 0",
+      ).one();
+      const refusal = refuseOnce(root, (query) => query.startsWith("INSERT INTO shard_reports"));
+      await root.report({
+        graph,
+        leaf: { depth: row.depth, prefix: row.prefix },
+        watermark: row.watermark,
+        facts: row.facts,
+        seq: row.seq,
+        buckets: JSON.parse(row.buckets),
+      });
+      expect(refusal.refused).toBe(0);
+      return state.storage.getAlarm();
+    });
+    expect(alarmAfterNoop).toBeNull();
+  });
 });

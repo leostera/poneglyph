@@ -35,7 +35,7 @@ import { MAX_CHUNK_BYTES, writeLogChunk, type LogRows } from "./log.js";
 
 const MAX_ROW_BYTES = 1_500_000; // under SQLite's 2 MB per value
 const TRIM_EVERY_MS = 10_000;
-const START_INDEXER_EVERY_MS = 60_000;
+const START_INDEXER_EVERY_MS = 5_000;
 /** How far back the calls a partition reports for its graph's growth reach. */
 const LOAD_WINDOW_MS = 5_000;
 /** Clocks of the root and the partitions differ a little, and Workers cache layouts for 10 s: an era that ended this much past the token window is still claimed from. */
@@ -129,6 +129,7 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     calls: Map<number, number>;
     pending: Waiting[];
     flushing: boolean;
+    lingerTimer: ReturnType<typeof setTimeout> | null;
     trimming: Promise<void> | null;
     lastTrim: number;
     checkScheduled: boolean;
@@ -139,6 +140,7 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     calls: new Map(),
     pending: [],
     flushing: false,
+    lingerTimer: null,
     trimming: null,
     lastTrim: 0,
     checkScheduled: false,
@@ -311,14 +313,30 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     return result;
   }
 
-  /** Stores the write with the next group commit. */
+  /** Stores the write with the next group commit, briefly coalescing under sustained load to cut SQLite row writes. */
   private enqueue(input: AppendInput, arrived: number): Promise<AppendResult> {
     return new Promise<AppendResult>((resolve, reject) => {
       this.work.pending.push({ input, resolve: (r) => {
         this.service.record(Date.now() - arrived);
         resolve(r);
       }, reject });
-      if (!this.work.flushing) void this.flush();
+      if (this.work.flushing) return;
+      const lingerMs = settings(this.env).commitLingerMs;
+      const shouldLinger = lingerMs > 0 && this.work.pending.length < 64 && this.callsIn(arrived) >= 250;
+      if (shouldLinger) {
+        if (this.work.lingerTimer === null) {
+          this.work.lingerTimer = setTimeout(() => {
+            this.work.lingerTimer = null;
+            if (!this.work.flushing && this.work.pending.length > 0) void this.flush();
+          }, lingerMs);
+        }
+        return;
+      }
+      if (this.work.lingerTimer !== null) {
+        clearTimeout(this.work.lingerTimer);
+        this.work.lingerTimer = null;
+      }
+      void this.flush();
     });
   }
 
@@ -473,8 +491,12 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     this.remember(input.partition);
     this.learn(input.layout);
     const now = Date.now();
-    const closed = Math.max(this.state.closed, wallEpoch(now) - 1);
-    if (closed > this.state.closed) {
+    const lastRow = this.rows[this.rows.length - 1];
+    const hasUnindexed = lastRow !== undefined && lastRow.epochMax > input.from;
+    const layout = this.known !== null && this.known.version > input.layout.version ? this.known : null;
+    const shouldClose = hasUnindexed || input.forceClose !== false;
+    const closed = shouldClose ? Math.max(this.state.closed, wallEpoch(now) - 1) : this.state.closed;
+    if (shouldClose && closed > this.state.closed) {
       this.setState("closed", closed);
       this.state.closed = closed;
     }
@@ -482,27 +504,29 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     const limit = this.state.partition === 0 && this.known !== null ? Math.min(closed, capFor(this.known, input.layout.version)) : closed;
     const facts: WireFact[] = [];
     let read = 0, bytes = 0, txs = 0, current = -1, covered = limit;
-    for (const tx of this.txsAbove(input.from)) {
-      const epoch = epochOf(tx.key.ts);
-      if (epoch > limit) break;
-      if (epoch !== current) {
-        // Whole epochs only, and always at least one, so a shard that is behind still moves.
-        if (current !== -1 && (read >= input.maxFacts || bytes >= input.maxBytes)) {
-          covered = current;
-          break;
+    if (hasUnindexed) {
+      for (const tx of this.txsAbove(input.from)) {
+        const epoch = epochOf(tx.key.ts);
+        if (epoch > limit) break;
+        if (epoch !== current) {
+          // Whole epochs only, and always at least one, so a shard that is behind still moves.
+          if (current !== -1 && (read >= input.maxFacts || bytes >= input.maxBytes)) {
+            covered = current;
+            break;
+          }
+          current = epoch;
         }
-        current = epoch;
+        txs++;
+        read += tx.facts.length;
+        tx.facts.forEach((f, index) => {
+          if (bucketOf(f.field, BUCKETS) % input.shards !== input.shard) return;
+          facts.push([tx.key.ts, tx.key.partition, tx.key.offset, index, f.source, f.entity, f.field, f.value, f.retraction ? 1 : 0]);
+          bytes += factBytes(f);
+        });
       }
-      txs++;
-      read += tx.facts.length;
-      tx.facts.forEach((f, index) => {
-        if (bucketOf(f.field, BUCKETS) % input.shards !== input.shard) return;
-        facts.push([tx.key.ts, tx.key.partition, tx.key.offset, index, f.source, f.entity, f.field, f.value, f.retraction ? 1 : 0]);
-        bytes += factBytes(f);
-      });
     }
-    const layout = this.known !== null && this.known.version > input.layout.version ? this.known : null;
-    return { closed, covered, txs, facts, layout, calls: this.callsIn(now), windowMs: LOAD_WINDOW_MS, pending: this.work.pending.length };
+    const open = lastRow !== undefined && lastRow.epochMax > covered;
+    return { closed, covered, txs, facts, layout, calls: this.callsIn(now), windowMs: LOAD_WINDOW_MS, pending: this.work.pending.length, ...(open ? { open: true } : {}) };
   }
 
   /** The session's transactions above the reader's watermark, and how far rows are deleted. (Not `tail`: Workers reserve that name for Tail Workers.) */

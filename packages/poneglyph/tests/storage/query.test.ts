@@ -137,9 +137,13 @@ describe("queries on the index", () => {
       await new Promise((resolve) => setTimeout(resolve, 1_100));
     }
     const s = await waitForWatermark(graph, last);
-    await waitForWatermark(graph, last + 30); // a couple more flushes, so compaction has run below the watermark
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    const compacted = (await status(testEnv, graph)).shards.reduce((n, sh) => n + sh.compactions.runs, 0);
+    let compacted = 0;
+    const compactDeadline = Date.now() + 15_000;
+    while (Date.now() < compactDeadline) {
+      compacted = (await status(testEnv, graph)).shards.reduce((n, sh) => n + sh.compactions.runs, 0);
+      if (compacted > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
     expect(compacted).toBeGreaterThan(0);
     expect(s.root.indexed.facts).toBe(all.length);
 

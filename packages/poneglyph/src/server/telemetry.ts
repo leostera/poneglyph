@@ -13,8 +13,8 @@ import { GraphError } from "../storage/operations.js";
 import { GraphAuthorizationError } from "./authorization.js";
 
 const FINE_BUCKET_MS = 15_000;
-const FLUSH_INTERVAL_MS = 1_500;
-const FLUSH_EVENT_THRESHOLD = 200;
+const FLUSH_INTERVAL_MS = 15_000;
+const FLUSH_EVENT_THRESHOLD = 2_000;
 const MAX_BUFFERED_CELLS = 2_000;
 
 type BufferedTraffic = {
@@ -92,10 +92,22 @@ export function recordCall(
   ctx: Pick<ExecutionContext, "waitUntil"> | undefined,
   call: RecordedCall,
 ): void {
+  const durationMs = Number.isFinite(call.durationMs) && call.durationMs >= 0 ? call.durationMs : 0;
+  const fp = call.query === undefined ? null : fingerprintDatalog(call.query.source);
+  if (env.ANALYTICS !== undefined) {
+    try {
+      env.ANALYTICS.writeDataPoint({
+        indexes: [call.graph],
+        blobs: [call.graph, call.client, call.operation, call.outcome, fp?.id ?? ""],
+        doubles: [durationMs, call.facts ?? 0, call.query?.rows ?? 0, call.query?.tuples ?? 0, call.outcome === "ok" ? 0 : 1],
+      });
+    } catch {
+      // Best-effort platform analytics sink: never fail the caller.
+    }
+  }
   if (env.TELEMETRY === undefined) return;
   const now = Date.now();
   const bucket = bucketFloor(now, FINE_BUCKET_MS);
-  const durationMs = Number.isFinite(call.durationMs) && call.durationMs >= 0 ? call.durationMs : 0;
 
   const tKey = `${bucket}\0${call.graph}\0${call.client}\0${call.operation}\0${call.outcome}`;
   let tCell = trafficBuffer.get(tKey);
@@ -121,7 +133,6 @@ export function recordCall(
   }
 
   if (call.query !== undefined) {
-    const fp = fingerprintDatalog(call.query.source);
     if (fp !== null) {
       const qKey = `${bucket}\0${call.graph}\0${fp.id}`;
       let qCell = queryBuffer.get(qKey);

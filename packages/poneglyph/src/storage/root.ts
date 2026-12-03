@@ -37,7 +37,7 @@ const LOAD_WINDOW_MS = 5_000;
 const GROW_ON_OVERLOADS = 3;
 /** A shard splits at most this often. */
 const SPLIT_EVERY_MS = 10_000;
-const START_SHARDS_EVERY_MS = 10_000;
+const START_SHARDS_EVERY_MS = 5_000;
 
 export type { Load, ReportAnswer, RootStatus, ShardReport } from "./environment.js";
 
@@ -234,7 +234,12 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     const seq = input.seq ?? 0;
     // A late report: from before a split, or older than the last.
     const late = prior !== undefined && (prior.depth > input.leaf.depth || prior.watermark > input.watermark || (prior.depth === input.leaf.depth && prior.watermark === input.watermark && prior.seq > seq));
-    if (!late) {
+    const unchanged = prior !== undefined
+      && prior.depth === input.leaf.depth
+      && prior.watermark === input.watermark
+      && prior.facts === input.facts
+      && prior.seq === seq;
+    if (!late && !unchanged) {
       // Persist before taking in memory so a refused SQL write never leaks unpersisted shard state into manifests.
       this.sql.exec("INSERT INTO shard_reports (prefix, depth, watermark, facts, seq, buckets) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (prefix) DO UPDATE SET depth = excluded.depth, watermark = excluded.watermark, facts = excluded.facts, seq = excluded.seq, buckets = excluded.buckets",
         input.leaf.prefix, input.leaf.depth, input.watermark, input.facts, seq, JSON.stringify(input.buckets));
@@ -243,8 +248,14 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     this.counters.reports++;
     if (input.load !== undefined) this.considerGrowth(input.load);
     if (input.split === true) this.considerSplit(input.leaf);
-    if (this.publish.running !== null) this.publish.running.reported = true;
-    else if (!this.publish.scheduled) await this.schedule(Math.max(Date.now(), this.publish.lastManifestAt + MANIFEST_GAP_MS));
+    const needsPublish = !unchanged
+      || this.publish.manifests === 0
+      || (this.publish.manifestedSeq.get(input.leaf.prefix) ?? 0) < seq
+      || this.graphWatermark(layout) > this.publish.published;
+    if (needsPublish) {
+      if (this.publish.running !== null) this.publish.running.reported = true;
+      else if (!this.publish.scheduled) await this.schedule(Math.max(Date.now(), this.publish.lastManifestAt + MANIFEST_GAP_MS));
+    }
     return { watermark: this.publish.published, layout: this.requireLayout(), publishedSeq: this.publish.manifestedSeq.get(input.leaf.prefix) ?? 0 };
   }
 

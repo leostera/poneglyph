@@ -67,3 +67,25 @@ test("a dev instance runs the package's own instance Worker, in dev only", () =>
   assert.match(String(dev.config.entrypoint), /[\\/]server[\\/]index\.js$/);
   assert.deepEqual(Reflect.get(dev.config.env, "GRAPH_GRANTS"), { type: "json", value: { "my-app": { "*": ["read"] } } });
 });
+
+test("poneglyph auto-wires CACHE_ORIGIN from console hostname and supports cost-tuning & analytics options", () => {
+  const withConsole = poneglyph({
+    name: "my-db",
+    entrypoint: "./index.ts",
+    console: { hostname: "db.example.com", access: { teamDomain: "team.cloudflareaccess.com", aud: "a".repeat(64) } },
+  });
+  assert.deepEqual(withConsole.env.CACHE_ORIGIN, { type: "text", value: "https://db.example.com" });
+
+  const tuned = poneglyph({
+    name: "my-db",
+    entrypoint: "./index.ts",
+    cacheOrigin: "https://cache.example.com",
+    flushMs: 5_000,
+    initialPartitions: 2,
+    analytics: "poneglyph_events",
+  });
+  assert.deepEqual(tuned.env.CACHE_ORIGIN, { type: "text", value: "https://cache.example.com" });
+  assert.deepEqual(tuned.env.FLUSH_MS, { type: "text", value: "5000" });
+  assert.deepEqual(tuned.env.INITIAL_PARTITIONS, { type: "text", value: "2" });
+  assert.deepEqual(tuned.env.ANALYTICS, { type: "analytics-engine-dataset", name: "poneglyph_events" });
+});

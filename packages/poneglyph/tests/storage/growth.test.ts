@@ -142,7 +142,11 @@ describe("growing while storage fails", () => {
         return parsed.eras.length > 1;
       });
     });
-    await expect(runInDurableObject(rootStub(testEnv, graph), (root: GraphRootDO) => root.resize({ graph, partitions: 4 }))).rejects.toThrow("storage refused");
+    const candidate = {
+      version: 2,
+      eras: [{ version: 1, from: 0, count: 2, since: 0, at: 0 }, { version: 2, from: 2, count: 2, since: 0, at: 1 }],
+    };
+    await expect(runInDurableObject(zero, (p: PartitionDO) => p.install({ graph, partition: 0, layout: candidate }))).rejects.toThrow("storage refused");
     const grown = await rootStub(testEnv, graph).resize({ graph, partitions: 4 });
     expect(refusal.refused).toBe(1);
     await evictDurableObject(zero);

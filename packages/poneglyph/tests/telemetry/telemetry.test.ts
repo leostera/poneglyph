@@ -5,7 +5,7 @@ import {
 } from "../../src/telemetry/model.js";
 import { telemetryStub } from "../../src/storage/environment.js";
 import type { TelemetryDO } from "../../src/server/telemetry-do.js";
-import { getTestEnv } from "../storage/support/graphs.js";
+import { getTestEnv, sqlOf } from "../storage/support/graphs.js";
 
 const testEnv = getTestEnv();
 
@@ -122,5 +122,42 @@ describe("TelemetryDO", () => {
     // Fine tier only holds `now` (midAt was > 2h old and pruned).
     const fine = await stub.queryTraffic({ range: "1h", by: "graph", filters: {}, allowedGraphs: "*", now });
     expect(fine.total.requests).toBe(1);
+  });
+
+  it("coalesces ingest batches in memory before alarm persistence and drops duplicate secondary indexes", async () => {
+    const stub = stubOf(`tel-coalesce-${Date.now()}`);
+    const now = Date.now();
+    const h = emptyLatencyHist();
+    observeLatency(h, 4);
+
+    // Three ingests into the same bucket stage in memory with zero SQLite row writes until alarm().
+    for (let i = 0; i < 3; i++) {
+      await stub.ingest({
+        traffic: [{ at: now, graph: "tasks", client: "app", operation: "query", outcome: "ok", count: 2, facts: 0, hist: h }],
+        queries: [],
+      });
+    }
+
+    const beforeAlarm = await runInDurableObject(stub, (t: TelemetryDO) => {
+      const sql = sqlOf(t);
+      const rows = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM traffic_cells").one().n;
+      const indexes = sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('traffic_cells_tier_bucket', 'query_cells_tier_bucket')").toArray();
+      return { rows, indexes };
+    });
+    expect(beforeAlarm.rows).toBe(0);
+    expect(beforeAlarm.indexes).toHaveLength(0);
+
+    // Live queries still reflect staged in-memory deltas immediately.
+    const live = await stub.queryTraffic({ range: "15m", by: "graph", filters: {}, allowedGraphs: "*", now });
+    expect(live.total.requests).toBe(6);
+
+    // Alarm commits all 3 ingests as 2 coalesced rows (fine + coarse).
+    await runInDurableObject(stub, (t: TelemetryDO) => t.alarm());
+    const afterAlarm = await runInDurableObject(stub, (t: TelemetryDO) =>
+      sqlOf(t).exec<{ n: number }>("SELECT COUNT(*) AS n FROM traffic_cells").one().n);
+    expect(afterAlarm).toBe(2);
+
+    const persisted = await stub.queryTraffic({ range: "15m", by: "graph", filters: {}, allowedGraphs: "*", now });
+    expect(persisted.total.requests).toBe(6);
   });
 });

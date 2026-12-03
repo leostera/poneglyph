@@ -52,11 +52,14 @@ export type HandoffInput = Readonly<{
   shard: number;
   shards: number;
   layout: PartitionLayout;
+  /** Advance and persist `closed` even if this partition holds no rows above `from`. */
+  forceClose?: boolean;
 }>;
 
 /**
  * `covered`: the highest epoch whose facts for the shard are all in `facts` (or were handed off
- * before). `layout`: the partition's, when newer than the shard's. `calls`: the writes it took in
+ * before). `open`: true when rows exist in an epoch above `covered` (e.g. the current open slot).
+ * `layout`: the partition's, when newer than the shard's. `calls`: the writes it took in
  * the last few seconds, and `windowMs` how long that is.
  */
 export type Handoff = Readonly<{
@@ -68,6 +71,7 @@ export type Handoff = Readonly<{
   calls: number;
   windowMs: number;
   pending: number;
+  open?: boolean;
 }>;
 
 export type TokenRecord = Readonly<{ txId: TransactionId; key: Key; payloadHash: string; session: string }>;
@@ -278,9 +282,11 @@ export interface StorageEnv {
   PROJECTIONS_CONFIG?: unknown;
   /** Instance-wide traffic and query-shape telemetry rollups. Optional for older test harnesses. */
   TELEMETRY?: DurableObjectNamespace<TelemetryRpc>;
+  /** Optional Workers Analytics Engine dataset for zero-DO-cost raw event telemetry. */
+  ANALYTICS?: AnalyticsEngineDataset;
   /** Segments, manifests and the archived log. */
   INDEX: R2Bucket;
-  /** Partitions a new graph starts with; it adds more as its writes grow (RFD0011). Default 16. */
+  /** Partitions a new graph starts with; it adds more as its writes grow (RFD0011). Default 1. */
   INITIAL_PARTITIONS?: string;
   /** Calls a second per partition, on average over a few seconds, above which a graph adds partitions. Default 300. */
   GROW_ABOVE_CALLS?: string;
@@ -290,6 +296,10 @@ export interface StorageEnv {
   TOKEN_WINDOW_MS?: string;
   /** How often a partition holding rows the index has not reached checks that the index shards run. Default 30 s. */
   INDEX_CHECK_MS?: string;
+  /** Interval between active index shard flushes in ms. Default 2000. */
+  FLUSH_MS?: string;
+  /** Adaptive group-commit linger in ms applied only when a partition sustains heavy write load. Default 10. */
+  COMMIT_LINGER_MS?: string;
   /** The Worker's own origin, for Cache API keys of segment ranges. Default: empty, read R2 only. */
   CACHE_ORIGIN?: string;
 }
@@ -300,6 +310,8 @@ export type Settings = Readonly<{
   indexCheckMs: number;
   initialPartitions: number;
   growAboveCalls: number;
+  flushMs: number;
+  commitLingerMs: number;
 }>;
 
 const HINTS: ReadonlyMap<string, DurableObjectLocationHint> = new Map([
@@ -316,10 +328,12 @@ const HINTS: ReadonlyMap<string, DurableObjectLocationHint> = new Map([
 
 /** The most partitions a graph grows to: what one root notifies, and every index shard reads, each second. */
 export const MAX_PARTITIONS = 512;
-const INITIAL_PARTITIONS = 16;
+const INITIAL_PARTITIONS = 1;
 const GROW_ABOVE_CALLS = 300;
 const DEFAULT_TOKEN_WINDOW_MS = 5 * 60_000;
 const DEFAULT_INDEX_CHECK_MS = 30_000;
+const DEFAULT_FLUSH_MS = 2_000;
+const DEFAULT_COMMIT_LINGER_MS = 10;
 
 function integerSetting(input: string | undefined, fallback: number, name: string, min: number, max: number): number {
   if (input === undefined || input === "") return fallback;
@@ -342,6 +356,8 @@ export function settings(env: StorageEnv): Settings {
     indexCheckMs: integerSetting(env.INDEX_CHECK_MS, DEFAULT_INDEX_CHECK_MS, "INDEX_CHECK_MS", 1_000, 60 * 60_000),
     initialPartitions: integerSetting(env.INITIAL_PARTITIONS, INITIAL_PARTITIONS, "INITIAL_PARTITIONS", 1, MAX_PARTITIONS),
     growAboveCalls: integerSetting(env.GROW_ABOVE_CALLS, GROW_ABOVE_CALLS, "GROW_ABOVE_CALLS", 1, 100_000),
+    flushMs: integerSetting(env.FLUSH_MS, DEFAULT_FLUSH_MS, "FLUSH_MS", 100, 30_000),
+    commitLingerMs: integerSetting(env.COMMIT_LINGER_MS, DEFAULT_COMMIT_LINGER_MS, "COMMIT_LINGER_MS", 0, 50),
   };
 }
 

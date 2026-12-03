@@ -57,6 +57,7 @@ export default defineConfig({
         compatibilityDate: "2026-10-06",
         bindings: {
           INITIAL_PARTITIONS: "4",
+          FLUSH_MS: "1000",
           LOCATION_HINT: "weur",
           TOKEN_WINDOW_MS: "10000",
           // Tests fire the index check themselves (runDurableObjectAlarm), so none fires after a test has ended.

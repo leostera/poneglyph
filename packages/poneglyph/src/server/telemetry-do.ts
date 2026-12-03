@@ -1,22 +1,27 @@
 // Instance-wide telemetry Durable Object: stores dual-tier (15 s fine, 5 m coarse) traffic
 // rollups and fingerprinted query statistics in SQLite, pruned automatically via alarm.
 //
-// Worker isolates aggregate calls locally in memory and flush compact batches in waitUntil, so
-// telemetry never adds latency to the write or query path.
+// Worker isolates aggregate calls locally in memory and flush compact batches in waitUntil.
+// TelemetryDO further coalesces incoming batches in memory and commits to SQLite once per 15 s
+// bucket, keeping SQLite row writes bounded (~3–5M rows/mo, inside the Workers Paid free tier)
+// even at 100k ops/s, while merging unflushed deltas live on reads for zero-lag dashboards.
 
 import { DurableObject } from "cloudflare:workers";
 import {
   addLatencyHist, aggregateQueryStats, aggregateTraffic, bucketFloor, COARSE_RETENTION_MS,
-  FINE_RETENTION_MS, isObservabilityOutcome, OBSERVABILITY_RANGES, parseHistogramJson, timeWindow,
-  type ObservabilityDimension, type ObservabilityFilters, type ObservabilityRange,
-  type QueryShapeDelta, type QueryStatsResponse, type TelemetryBatch, type TrafficCellDelta,
-  type TrafficResponse,
+  emptyLatencyHist, FINE_RETENTION_MS, isObservabilityOutcome, OBSERVABILITY_RANGES,
+  parseHistogramJson, timeWindow,
+  type ObservabilityDimension, type ObservabilityFilters, type ObservabilityOutcome,
+  type ObservabilityRange, type QueryShapeDelta, type QueryStatsResponse, type TelemetryBatch,
+  type TrafficCellDelta, type TrafficResponse,
 } from "../telemetry/model.js";
 import type { StorageEnv, TelemetryRpc } from "../storage/environment.js";
 
 const FINE_TIER = 15;
 const COARSE_TIER = 300;
+const PERSIST_EVERY_MS = 15_000;
 const PRUNE_EVERY_MS = 15 * 60_000;
+const MAX_PENDING_CELLS = 1_000;
 const MAX_SHAPES_PER_GRAPH_BUCKET = 200;
 const MAX_CLIENTS_PER_SHAPE = 16;
 const OVERFLOW_SHAPE_ID = "__other__";
@@ -48,6 +53,34 @@ type QueryRow = {
   hist: string;
 };
 
+type MutableTrafficDelta = {
+  tier: number;
+  bucket: number;
+  graph: string;
+  client: string;
+  operation: string;
+  outcome: ObservabilityOutcome;
+  count: number;
+  facts: number;
+  hist: number[];
+};
+
+type MutableQueryDelta = {
+  tier: number;
+  bucket: number;
+  id: string;
+  graph: string;
+  datalog: string;
+  example: string;
+  clients: string[];
+  calls: number;
+  errors: number;
+  totalMs: number;
+  rows: number;
+  tuples: number;
+  hist: number[];
+};
+
 function parseClientsJson(raw: string): string[] {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -73,10 +106,15 @@ function allowGraph(graph: string, allowed: readonly string[] | "*"): boolean {
 
 export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryRpc {
   private readonly sql: SqlStorage;
+  private readonly pendingTraffic = new Map<string, MutableTrafficDelta>();
+  private readonly pendingQueries = new Map<string, MutableQueryDelta>();
+  private lastPruneAt = 0;
 
   constructor(ctx: DurableObjectState, env: StorageEnv) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    // Both PRIMARY KEYs already lead with (tier, bucket), so range scans by tier & bucket use the
+    // PK directly with zero secondary-index write amplification. Drop any legacy duplicate indexes.
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS traffic_cells (
         tier INTEGER NOT NULL,
@@ -90,7 +128,7 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
         hist TEXT NOT NULL,
         PRIMARY KEY (tier, bucket, graph, client, operation, outcome)
       );
-      CREATE INDEX IF NOT EXISTS traffic_cells_tier_bucket ON traffic_cells (tier, bucket);
+      DROP INDEX IF EXISTS traffic_cells_tier_bucket;
       CREATE TABLE IF NOT EXISTS query_cells (
         tier INTEGER NOT NULL,
         bucket INTEGER NOT NULL,
@@ -107,27 +145,29 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
         hist TEXT NOT NULL,
         PRIMARY KEY (tier, bucket, graph, shape_id)
       );
-      CREATE INDEX IF NOT EXISTS query_cells_tier_bucket ON query_cells (tier, bucket);
+      DROP INDEX IF EXISTS query_cells_tier_bucket;
     `);
   }
 
   async ingest(batch: TelemetryBatch): Promise<void> {
     if (batch.traffic.length === 0 && batch.queries.length === 0) return;
-    this.ctx.storage.transactionSync(() => {
-      for (const delta of batch.traffic) {
-        if (delta.count <= 0) continue;
-        this.upsertTraffic(FINE_TIER, bucketFloor(delta.at, FINE_TIER * 1_000), delta);
-        this.upsertTraffic(COARSE_TIER, bucketFloor(delta.at, COARSE_TIER * 1_000), delta);
-      }
-      for (const delta of batch.queries) {
-        if (delta.calls <= 0) continue;
-        this.upsertQuery(FINE_TIER, bucketFloor(delta.at, FINE_TIER * 1_000), delta);
-        this.upsertQuery(COARSE_TIER, bucketFloor(delta.at, COARSE_TIER * 1_000), delta);
-      }
-    });
+    for (const delta of batch.traffic) {
+      if (delta.count <= 0) continue;
+      this.stageTraffic(FINE_TIER, bucketFloor(delta.at, FINE_TIER * 1_000), delta);
+      this.stageTraffic(COARSE_TIER, bucketFloor(delta.at, COARSE_TIER * 1_000), delta);
+    }
+    for (const delta of batch.queries) {
+      if (delta.calls <= 0) continue;
+      this.stageQuery(FINE_TIER, bucketFloor(delta.at, FINE_TIER * 1_000), delta);
+      this.stageQuery(COARSE_TIER, bucketFloor(delta.at, COARSE_TIER * 1_000), delta);
+    }
+    if (this.pendingTraffic.size + this.pendingQueries.size >= MAX_PENDING_CELLS) {
+      this.flushPending();
+    }
+    const target = Date.now() + (this.hasPending() ? PERSIST_EVERY_MS : PRUNE_EVERY_MS);
     const currentAlarm = await this.ctx.storage.getAlarm();
-    if (currentAlarm === null) {
-      await this.ctx.storage.setAlarm(Date.now() + PRUNE_EVERY_MS);
+    if (currentAlarm === null || currentAlarm > target) {
+      await this.ctx.storage.setAlarm(target);
     }
   }
 
@@ -159,6 +199,20 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
         count: row.count,
         facts: row.facts,
         hist: parseHistogramJson(row.hist),
+      });
+    }
+    for (const pending of this.pendingTraffic.values()) {
+      if (pending.tier !== tier || pending.bucket < from || pending.bucket >= to) continue;
+      if (!allowGraph(pending.graph, input.allowedGraphs)) continue;
+      cells.push({
+        at: pending.bucket,
+        graph: pending.graph,
+        client: pending.client,
+        operation: pending.operation,
+        outcome: pending.outcome,
+        count: pending.count,
+        facts: pending.facts,
+        hist: [...pending.hist],
       });
     }
     return aggregateTraffic(cells, input.range, input.by, input.filters, now);
@@ -196,34 +250,153 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
         hist: parseHistogramJson(row.hist),
       });
     }
+    for (const pending of this.pendingQueries.values()) {
+      if (pending.tier !== tier || pending.bucket < from || pending.bucket >= to) continue;
+      if (!allowGraph(pending.graph, input.allowedGraphs)) continue;
+      cells.push({
+        at: pending.bucket,
+        id: pending.id,
+        graph: pending.graph,
+        datalog: pending.datalog,
+        example: pending.example,
+        clients: [...pending.clients],
+        calls: pending.calls,
+        errors: pending.errors,
+        totalMs: pending.totalMs,
+        rows: pending.rows,
+        tuples: pending.tuples,
+        hist: [...pending.hist],
+      });
+    }
     return aggregateQueryStats(cells, input.range, input.filters, now);
   }
 
   override async alarm(): Promise<void> {
     const now = Date.now();
-    const fineCutoff = now - FINE_RETENTION_MS;
-    const coarseCutoff = now - COARSE_RETENTION_MS;
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec("DELETE FROM traffic_cells WHERE (tier = ? AND bucket < ?) OR (tier = ? AND bucket < ?)", FINE_TIER, fineCutoff, COARSE_TIER, coarseCutoff);
-      this.sql.exec("DELETE FROM query_cells WHERE (tier = ? AND bucket < ?) OR (tier = ? AND bucket < ?)", FINE_TIER, fineCutoff, COARSE_TIER, coarseCutoff);
-    });
-    const remainingTraffic = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM traffic_cells LIMIT 1").one().n;
-    const remainingQueries = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM query_cells LIMIT 1").one().n;
-    if (remainingTraffic > 0 || remainingQueries > 0) {
+    const hadPending = this.hasPending();
+    if (hadPending) this.flushPending();
+    const shouldPrune = !hadPending || now - this.lastPruneAt >= PRUNE_EVERY_MS;
+    if (shouldPrune) {
+      const fineCutoff = now - FINE_RETENTION_MS;
+      const coarseCutoff = now - COARSE_RETENTION_MS;
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("DELETE FROM traffic_cells WHERE (tier = ? AND bucket < ?) OR (tier = ? AND bucket < ?)", FINE_TIER, fineCutoff, COARSE_TIER, coarseCutoff);
+        this.sql.exec("DELETE FROM query_cells WHERE (tier = ? AND bucket < ?) OR (tier = ? AND bucket < ?)", FINE_TIER, fineCutoff, COARSE_TIER, coarseCutoff);
+      });
+      this.lastPruneAt = now;
+    }
+    const hasTraffic = this.sql.exec<{ n: number }>("SELECT 1 AS n FROM traffic_cells LIMIT 1").toArray().length > 0;
+    const hasQueries = hasTraffic || this.sql.exec<{ n: number }>("SELECT 1 AS n FROM query_cells LIMIT 1").toArray().length > 0;
+    if (this.hasPending()) {
+      await this.ctx.storage.setAlarm(now + PERSIST_EVERY_MS);
+    } else if (hasQueries) {
       await this.ctx.storage.setAlarm(now + PRUNE_EVERY_MS);
     }
   }
 
-  private upsertTraffic(tier: number, bucket: number, delta: TrafficCellDelta): void {
+  private hasPending(): boolean {
+    return this.pendingTraffic.size > 0 || this.pendingQueries.size > 0;
+  }
+
+  private stageTraffic(tier: number, bucket: number, delta: TrafficCellDelta): void {
+    const key = `${tier}\0${bucket}\0${delta.graph}\0${delta.client}\0${delta.operation}\0${delta.outcome}`;
+    const existing = this.pendingTraffic.get(key);
+    if (existing === undefined) {
+      const hist = emptyLatencyHist();
+      addLatencyHist(hist, delta.hist);
+      this.pendingTraffic.set(key, {
+        tier,
+        bucket,
+        graph: delta.graph,
+        client: delta.client,
+        operation: delta.operation,
+        outcome: delta.outcome,
+        count: delta.count,
+        facts: delta.facts,
+        hist,
+      });
+      return;
+    }
+    existing.count += delta.count;
+    existing.facts += delta.facts;
+    addLatencyHist(existing.hist, delta.hist);
+  }
+
+  private stageQuery(tier: number, bucket: number, delta: QueryShapeDelta): void {
+    let shapeId = delta.id;
+    let datalog = delta.datalog;
+    let example = delta.example;
+    let key = `${tier}\0${bucket}\0${delta.graph}\0${shapeId}`;
+    let existing = this.pendingQueries.get(key);
+    if (existing === undefined && shapeId !== OVERFLOW_SHAPE_ID) {
+      const inSql = this.sql.exec<{ shape_id: string }>(
+        "SELECT shape_id FROM query_cells WHERE tier = ? AND bucket = ? AND graph = ?",
+        tier, bucket, delta.graph,
+      ).toArray();
+      const distinct = new Set<string>(inSql.map((r) => r.shape_id));
+      for (const p of this.pendingQueries.values()) {
+        if (p.tier === tier && p.bucket === bucket && p.graph === delta.graph) distinct.add(p.id);
+      }
+      distinct.delete(OVERFLOW_SHAPE_ID);
+      if (!distinct.has(shapeId) && distinct.size >= MAX_SHAPES_PER_GRAPH_BUCKET) {
+        shapeId = OVERFLOW_SHAPE_ID;
+        datalog = OVERFLOW_DATALOG;
+        example = OVERFLOW_DATALOG;
+        key = `${tier}\0${bucket}\0${delta.graph}\0${shapeId}`;
+        existing = this.pendingQueries.get(key);
+      }
+    }
+    if (existing === undefined) {
+      const hist = emptyLatencyHist();
+      addLatencyHist(hist, delta.hist);
+      this.pendingQueries.set(key, {
+        tier,
+        bucket,
+        id: shapeId,
+        graph: delta.graph,
+        datalog,
+        example,
+        clients: mergeClients([], delta.clients),
+        calls: delta.calls,
+        errors: delta.errors,
+        totalMs: delta.totalMs,
+        rows: delta.rows,
+        tuples: delta.tuples,
+        hist,
+      });
+      return;
+    }
+    existing.clients = mergeClients(existing.clients, delta.clients);
+    existing.calls += delta.calls;
+    existing.errors += delta.errors;
+    existing.totalMs += delta.totalMs;
+    existing.rows += delta.rows;
+    existing.tuples += delta.tuples;
+    addLatencyHist(existing.hist, delta.hist);
+  }
+
+  private flushPending(): void {
+    if (!this.hasPending()) return;
+    const traffic = [...this.pendingTraffic.values()];
+    const queries = [...this.pendingQueries.values()];
+    this.ctx.storage.transactionSync(() => {
+      for (const delta of traffic) this.upsertTraffic(delta);
+      for (const delta of queries) this.upsertQuery(delta);
+    });
+    this.pendingTraffic.clear();
+    this.pendingQueries.clear();
+  }
+
+  private upsertTraffic(delta: MutableTrafficDelta): void {
     const existing = this.sql.exec<{ count: number; facts: number; hist: string }>(
       "SELECT count, facts, hist FROM traffic_cells WHERE tier = ? AND bucket = ? AND graph = ? AND client = ? AND operation = ? AND outcome = ?",
-      tier, bucket, delta.graph, delta.client, delta.operation, delta.outcome,
+      delta.tier, delta.bucket, delta.graph, delta.client, delta.operation, delta.outcome,
     ).toArray()[0];
 
     if (existing === undefined) {
       this.sql.exec(
         "INSERT INTO traffic_cells (tier, bucket, graph, client, operation, outcome, count, facts, hist) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        tier, bucket, delta.graph, delta.client, delta.operation, delta.outcome, delta.count, delta.facts, JSON.stringify(delta.hist),
+        delta.tier, delta.bucket, delta.graph, delta.client, delta.operation, delta.outcome, delta.count, delta.facts, JSON.stringify(delta.hist),
       );
       return;
     }
@@ -233,32 +406,32 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
     this.sql.exec(
       "UPDATE traffic_cells SET count = ?, facts = ?, hist = ? WHERE tier = ? AND bucket = ? AND graph = ? AND client = ? AND operation = ? AND outcome = ?",
       existing.count + delta.count, existing.facts + delta.facts, JSON.stringify(mergedHist),
-      tier, bucket, delta.graph, delta.client, delta.operation, delta.outcome,
+      delta.tier, delta.bucket, delta.graph, delta.client, delta.operation, delta.outcome,
     );
   }
 
-  private upsertQuery(tier: number, bucket: number, delta: QueryShapeDelta): void {
+  private upsertQuery(delta: MutableQueryDelta): void {
     let shapeId = delta.id;
     let datalog = delta.datalog;
     let example = delta.example;
 
     let existing = this.sql.exec<{ clients: string; calls: number; errors: number; total_ms: number; total_rows: number; total_tuples: number; hist: string }>(
       "SELECT clients, calls, errors, total_ms, total_rows, total_tuples, hist FROM query_cells WHERE tier = ? AND bucket = ? AND graph = ? AND shape_id = ?",
-      tier, bucket, delta.graph, shapeId,
+      delta.tier, delta.bucket, delta.graph, shapeId,
     ).toArray()[0];
 
     if (existing === undefined && shapeId !== OVERFLOW_SHAPE_ID) {
       const distinctCount = this.sql.exec<{ n: number }>(
         "SELECT COUNT(*) AS n FROM query_cells WHERE tier = ? AND bucket = ? AND graph = ?",
-        tier, bucket, delta.graph,
+        delta.tier, delta.bucket, delta.graph,
       ).one().n;
       if (distinctCount >= MAX_SHAPES_PER_GRAPH_BUCKET) {
         shapeId = OVERFLOW_SHAPE_ID;
         datalog = OVERFLOW_DATALOG;
         example = OVERFLOW_DATALOG;
-        existing = this.sql.exec<{ clients: string; calls: number; errors: number; total_ms: number; total_rows: number; total_tuples: number; hist: string }>(
+        existing = this.sql.exec<{ clients: string; calls: number; errors: number; total_ms: number; total_tuples: number; total_rows: number; hist: string }>(
           "SELECT clients, calls, errors, total_ms, total_rows, total_tuples, hist FROM query_cells WHERE tier = ? AND bucket = ? AND graph = ? AND shape_id = ?",
-          tier, bucket, delta.graph, shapeId,
+          delta.tier, delta.bucket, delta.graph, shapeId,
         ).toArray()[0];
       }
     }
@@ -266,7 +439,7 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
     if (existing === undefined) {
       this.sql.exec(
         "INSERT INTO query_cells (tier, bucket, graph, shape_id, datalog, example, clients, calls, errors, total_ms, total_rows, total_tuples, hist) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        tier, bucket, delta.graph, shapeId, datalog, example, JSON.stringify(mergeClients([], delta.clients)),
+        delta.tier, delta.bucket, delta.graph, shapeId, datalog, example, JSON.stringify(mergeClients([], delta.clients)),
         delta.calls, delta.errors, delta.totalMs, delta.rows, delta.tuples, JSON.stringify(delta.hist),
       );
       return;
@@ -279,7 +452,7 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
       "UPDATE query_cells SET clients = ?, calls = ?, errors = ?, total_ms = ?, total_rows = ?, total_tuples = ?, hist = ? WHERE tier = ? AND bucket = ? AND graph = ? AND shape_id = ?",
       JSON.stringify(mergedClients), existing.calls + delta.calls, existing.errors + delta.errors,
       existing.total_ms + delta.totalMs, existing.total_rows + delta.rows, existing.total_tuples + delta.tuples,
-      JSON.stringify(mergedHist), tier, bucket, delta.graph, shapeId,
+      JSON.stringify(mergedHist), delta.tier, delta.bucket, delta.graph, shapeId,
     );
   }
 }

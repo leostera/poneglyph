@@ -14,7 +14,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
-  partitionStub, rootStub, shardStub,
+  partitionStub, rootStub, settings, shardStub,
   type AdoptInput, type FlushStat, type Load, type ShardInput, type ShardRpc, type ShardStatus, type StorageEnv,
 } from "./environment.js";
 import { BUCKETS, bucketOf, compareFacts, fromWire, lastWrites, resolveActive, type IndexedFact } from "./facts.js";
@@ -22,8 +22,10 @@ import { epochEndMs, epochOf } from "./keys.js";
 import { halves, initialLayout, isShardCount, isLeaf, MAX_DEPTH, newer, owns, partitionCount, partitionLayout, type Layout, type Leaf, type PartitionLayout } from "./layout.js";
 import { encodeSegment, readEavFacts, type SegmentRef } from "./segment.js";
 
-const FLUSH_MS = 1_000;
-const IDLE_STOP_MS = 600_000; // stop scheduling itself; partitions start it again on their next write
+const WAKE_FLUSH_MS = 1_000;
+// Strictly greater than partition START_INDEXER_EVERY_MS + root START_SHARDS_EVERY_MS (10 s)
+// so a throttled ensureIndexer() can never assume a sleeping shard is still running.
+const IDLE_STOP_MS = 20_000;
 // What a flush reads, split across the partitions: FACTS_PER_FLUSH bounds the facts partitions parse
 // (one transaction holds up to 1,000), FLUSH_BYTES the bytes of the shard's own facts they hand
 // over, which is what the shard holds in memory. Durable Objects have 128 MB, shared with the other
@@ -144,7 +146,8 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     this.takeLayout(input.layout);
     this.lastActivity = Date.now();
     const alarm = await this.ctx.storage.getAlarm();
-    if (alarm === null || alarm > Date.now() + FLUSH_MS) await this.ctx.storage.setAlarm(Date.now() + FLUSH_MS);
+    const delay = Math.min(WAKE_FLUSH_MS, settings(this.env).flushMs);
+    if (alarm === null || alarm > Date.now() + delay) await this.ctx.storage.setAlarm(Date.now() + delay);
   }
 
   private requireMeta(): Meta {
@@ -185,7 +188,7 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     }
     this.reportPending = true;
     await this.report();
-    await this.ctx.storage.setAlarm(Date.now() + FLUSH_MS);
+    await this.ctx.storage.setAlarm(Date.now() + Math.min(WAKE_FLUSH_MS, settings(this.env).flushMs));
   }
 
   /** Hands the buckets of each new half to its object, until this shard is a leaf of the root's layout. */
@@ -220,8 +223,11 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
   override async alarm(): Promise<void> {
     const started = Date.now();
     let behind = false;
+    let open = false;
     try {
-      behind = await this.flush();
+      const outcome = await this.flush();
+      behind = outcome.behind;
+      open = outcome.open;
       if (this.splitDue !== null) await this.split(this.splitDue);
       // Apart from the flush, so the two never hold their memory at once; not while behind.
       else if (!behind) await this.compactOnce();
@@ -230,14 +236,25 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
       if (this.errors.length > 20) this.errors.shift();
       console.error(JSON.stringify({ event: "shard.flush_failed", shard: this.meta?.prefix, error: String(error) }));
     }
-    if (!behind && !this.hasRetired() && Date.now() - this.lastActivity > IDLE_STOP_MS) return;
-    await this.ctx.storage.setAlarm(Math.max(Date.now() + 50, behind ? 0 : started + FLUSH_MS));
+    const now = Date.now();
+    const needsSync = this.reportPending || this.hasUnconfirmedRetired()
+      || (this.meta !== null && this.graphWatermark < this.meta.watermark);
+    if (!behind && !open && !needsSync && now - this.lastActivity > IDLE_STOP_MS) {
+      const nextRetire = this.nextRetiredDeleteAt();
+      if (nextRetire !== null) {
+        await this.ctx.storage.setAlarm(Math.max(now + 50, nextRetire));
+      }
+      return;
+    }
+    const flushMs = settings(this.env).flushMs;
+    const nextAt = behind ? now + 50 : open ? now + 100 : Math.max(now + 50, started + flushMs);
+    await this.ctx.storage.setAlarm(nextAt);
   }
 
-  /** Returns whether a partition held back more than one flush takes. */
-  private async flush(): Promise<boolean> {
+  /** Returns whether a partition held back more than one flush takes, or holds rows in an open epoch. */
+  private async flush(): Promise<Readonly<{ behind: boolean; open: boolean }>> {
     const meta = this.meta;
-    if (meta === null) return false;
+    if (meta === null) return { behind: false, open: false };
     const t0 = Date.now();
     const partitions = partitionCount(meta.layout);
     const parts = Array.from({ length: partitions }, (_, p) => p);
@@ -246,27 +263,56 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     const maxFacts = Math.min(MAX_FACTS_PER_HANDOFF, Math.max(1_000, Math.floor((FACTS_PER_FLUSH * shards) / partitions)));
     const maxBytes = Math.max(MIN_HANDOFF_BYTES, Math.floor(FLUSH_BYTES / partitions));
     const handoffs = await Promise.all(parts.map((p) =>
-      partitionStub(this.env, meta.graph, p).handoff({ partition: p, from: meta.watermark, maxFacts, maxBytes, shard: meta.prefix, shards, layout: meta.layout })));
+      partitionStub(this.env, meta.graph, p).handoff({
+        partition: p, from: meta.watermark, maxFacts, maxBytes, shard: meta.prefix, shards, layout: meta.layout, forceClose: false,
+      })));
+    // If any partition handed off transactions, ask lagging quiet partitions to close up to that
+    // epoch so the graph watermark advances without wasting SQLite writes on fully idle ticks.
+    const anyTxs = handoffs.some((h) => h.txs > 0);
+    if (anyTxs && partitions > 1) {
+      const targetEpoch = Math.max(...handoffs.filter((h) => h.txs > 0).map((h) => h.covered));
+      const lagging = parts.filter((p) => {
+        const h = handoffs[p];
+        return h !== undefined && h.covered < targetEpoch;
+      });
+      if (lagging.length > 0) {
+        const closed = await Promise.all(lagging.map((p) =>
+          partitionStub(this.env, meta.graph, p).handoff({
+            partition: p, from: meta.watermark, maxFacts, maxBytes, shard: meta.prefix, shards, layout: meta.layout, forceClose: true,
+          })));
+        lagging.forEach((p, idx) => {
+          const updated = closed[idx];
+          if (updated !== undefined) handoffs[p] = updated;
+        });
+      }
+    }
     const t1 = Date.now();
     const next = Math.min(...handoffs.map((h) => h.covered));
     const behind = handoffs.some((h) => h.covered < h.closed);
+    const open = handoffs.some((h) => h.open === true);
     this.behindStreak = behind ? this.behindStreak + 1 : 0;
-    // The partitions' calls, for the root to grow the graph by: one shard sends them.
-    this.partitionLoad = meta.prefix === 0
-      ? { calls: handoffs.reduce((n, h) => n + h.calls, 0), windowMs: handoffs[0]?.windowMs ?? 0, pending: handoffs.reduce((n, h) => n + h.pending, 0), partitions }
+    // The partitions' calls, for the root to grow the graph by: one shard sends them when non-zero.
+    const totalCalls = handoffs.reduce((n, h) => n + h.calls, 0);
+    const totalPending = handoffs.reduce((n, h) => n + h.pending, 0);
+    this.partitionLoad = meta.prefix === 0 && (totalCalls > 0 || totalPending > 0)
+      ? { calls: totalCalls, windowMs: handoffs[0]?.windowMs ?? 0, pending: totalPending, partitions }
       : null;
     // Partition 0 tells a shard of a layout it does not read yet, and held its watermark below it: read it from the next flush.
     const learned = handoffs.reduce<PartitionLayout>((l, h) => newer(l, h.layout), meta.layout);
-    if (next <= meta.watermark) {
+    const txs = handoffs.reduce((n, h) => n + h.txs, 0);
+    if (txs > 0 || open) this.lastActivity = t1;
+    if (txs === 0 || next <= meta.watermark) {
       if (learned !== meta.layout) this.storeMeta({ ...meta, layout: learned });
-      if (this.reportPending || this.partitionLoad !== null || this.hasUnconfirmedRetired()) await this.report();
+      const needsReport = this.reportPending
+        || this.hasUnconfirmedRetired()
+        || this.graphWatermark < meta.watermark
+        || (this.partitionLoad !== null && this.partitionLoad.calls > 0);
+      if (needsReport) await this.report();
       if (this.hasRetired()) await this.deleteRetired();
-      return behind;
+      return { behind, open };
     }
 
     const facts = handoffs.flatMap((h) => h.facts.map(fromWire)).filter((f) => epochOf(f.ts) <= next);
-    const txs = handoffs.reduce((n, h) => n + h.txs, 0);
-    if (txs > 0) this.lastActivity = t1;
     const byBucket = new Map<number, IndexedFact[]>();
     for (const f of facts) {
       const b = bucketOf(f.field, BUCKETS);
@@ -309,7 +355,7 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
       handoffMs: t1 - t0, r2Ms: t2 - t1, reportMs: t3 - t2, totalMs: Date.now() - t0, behind,
     });
     if (this.flushes.length > 600) this.flushes.shift();
-    return behind;
+    return { behind, open };
   }
 
   /**
@@ -333,8 +379,8 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     let ref: SegmentRef | null;
     const s = meta.seq + 1;
     try {
-      const all: IndexedFact[] = [];
-      for (const r of inputs) for (const f of await readEavFacts(this.env.INDEX, r)) all.push(f);
+      const chunks = await Promise.all(inputs.map((r) => readEavFacts(this.env.INDEX, r)));
+      const all = chunks.flat();
       // Only a run reaching back to the first segment may drop retractions: otherwise an older
       // segment may hold the fact they retract.
       const merged = (run.start === 0 ? resolveActive(all) : lastWrites(all)).sort(compareFacts);
@@ -402,6 +448,12 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
 
   private hasRetired(): boolean {
     return this.sql.exec<{ n: number }>("SELECT 1 AS n FROM segments WHERE retired_seq IS NOT NULL OR retired_at IS NOT NULL LIMIT 1").toArray().length > 0;
+  }
+
+  /** Earliest wall time at which a retired segment becomes eligible for R2 deletion, or null. */
+  private nextRetiredDeleteAt(): number | null {
+    const row = this.sql.exec<{ earliest: number | null }>("SELECT MIN(retired_at) AS earliest FROM segments WHERE retired_at IS NOT NULL").one();
+    return row.earliest === null ? null : row.earliest + RETIRE_AFTER_MS;
   }
 
   private async deleteRetired(): Promise<void> {
