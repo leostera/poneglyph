@@ -6,7 +6,8 @@ import { parseDatalogQuery } from "../../src/datalog/parser.js";
 import { evaluateDatalog } from "../../src/datalog/evaluator.js";
 import type { FactValue } from "../../src/domain/fact-value.js";
 import { clearQueryCache, GraphError, query, status, transact, type TransactReceipt } from "../../src/storage/operations.js";
-import { forgetManifest, readManifest } from "../../src/storage/manifest.js";
+import { backgroundSettled } from "../../src/storage/environment.js";
+import { forgetManifest, primeManifest, readManifest, type Manifest } from "../../src/storage/manifest.js";
 import { decodeToken } from "../../src/storage/keys.js";
 import { compareFacts, resolveActive, type IndexedFact } from "../../src/storage/facts.js";
 import { ActiveFacts } from "./support/active-facts.js";
@@ -313,7 +314,9 @@ describe("manifest and immutable watermark query caches", () => {
     const s2 = decodeToken(warm.readToken, 1);
     expect(s1.ok && s2.ok && s1.value.session !== s2.value.session).toBe(true);
 
-    // 3. Clearing the isolate cache falls through to colo caches.default and preserves all typed FactValues.
+    // 3. Clearing the isolate cache falls through to colo caches.default (filled after the cold
+    //    answer) and preserves all typed FactValues.
+    await backgroundSettled();
     clearQueryCache();
     const fromColo = await query(cachedEnv, graph, { query: q });
     expect(fromColo.rows).toEqual(cold.rows);
@@ -330,8 +333,10 @@ describe("manifest and immutable watermark query caches", () => {
     const ryw = await query(cachedEnv, graph, { query: q, readToken: second.readToken });
     expect(ryw.rows).toHaveLength(2);
 
-    // 5. Once watermark advances, the new watermark key invalidates automatically.
+    // 5. Once watermark advances, the new watermark key invalidates automatically. (A default
+    //    read may answer from a manifest up to 1.5 s old: this one reads the newest.)
     await waitForWatermark(graph, epochOf(second.key.ts));
+    await readManifest(cachedEnv, graph, true);
     const afterFlush = await query(cachedEnv, graph, { query: q, readToken: second.readToken });
     expect(afterFlush.rows).toHaveLength(2);
     expect(afterFlush.watermark).toBeGreaterThanOrEqual(epochOf(second.key.ts));
@@ -359,10 +364,11 @@ describe("manifest and immutable watermark query caches", () => {
     });
     const envWithCache = { ...testEnv, INDEX: countingBucket, CACHE_ORIGIN: "https://manifest-cache.example.test" };
 
-    // First fresh read fetches from R2 and populates caches.default.
+    // First fresh read fetches from R2 and populates caches.default after it answers.
     const m1 = await readManifest(envWithCache, graph, true);
     expect(m1?.watermark).toBeGreaterThanOrEqual(epochOf(first.key.ts));
     expect(r2Gets).toBe(1);
+    await backgroundSettled();
 
     // Drop the isolate-cached manifest to simulate a cold isolate: colo Cache API serves it with 0 R2 gets.
     forgetManifest(graph);
@@ -375,5 +381,130 @@ describe("manifest and immutable watermark query caches", () => {
     expect(m3?.watermark).toBe(m1?.watermark);
     expect(r2Gets).toBe(2);
   });
-});
 
+  describe("in an isolate", () => {
+    type Read = Readonly<{ held?: boolean; answer?: Manifest }>;
+
+    /**
+     * An index bucket that counts its reads of `key`, answering the n-th as `script[n]` says: held
+     * until `release()`, and with `answer` instead of what R2 holds.
+     */
+    function scriptedIndex(key: string, script: readonly Read[] = []) {
+      let reads = 0;
+      const held: (() => void)[] = [];
+      const watchers: { n: number; resolve: () => void }[] = [];
+      const bucket = new Proxy(testEnv.INDEX, {
+        get(target, prop, receiver) {
+          if (prop === "get") {
+            return async (...args: Parameters<R2Bucket["get"]>) => {
+              if (args[0] !== key) return target.get(...args);
+              const read = script[reads++] ?? {};
+              for (const watcher of watchers.filter((w) => reads >= w.n)) watcher.resolve();
+              if (read.held === true) await new Promise<void>((resolve) => held.push(resolve));
+              const answer = read.answer;
+              return answer === undefined ? target.get(...args) : { json: async () => answer };
+            };
+          }
+          const value: unknown = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      return {
+        env: { ...testEnv, INDEX: bucket, CACHE_ORIGIN: "" },
+        reads: () => reads,
+        /** Resolves once `n` reads have started. */
+        started: (n: number) => (reads >= n ? Promise.resolve() : new Promise<void>((resolve) => watchers.push({ n, resolve }))),
+        release: () => {
+          for (const resolve of held.splice(0)) resolve();
+        },
+      };
+    }
+
+    async function indexedGraph(): Promise<Readonly<{ graph: string; manifest: Manifest }>> {
+      const graph = await freshGraph(1);
+      const first = await write(graph, [
+        { source: "test:source", entity: "m:1", field: "f:m", value: { type: "text", value: "one" }, retraction: false },
+      ]);
+      await waitForWatermark(graph, epochOf(first.key.ts));
+      const manifest = await readManifest(testEnv, graph, true);
+      if (manifest === null) throw new Error("the graph has no manifest");
+      return { graph, manifest };
+    }
+
+    const older = (manifest: Manifest): Manifest => ({ ...manifest, watermark: manifest.watermark - 1 });
+    const key = (graph: string) => `graphs/${graph}/manifest.json`;
+
+    it("read a manifest once for every concurrent reader", async () => {
+      const { graph, manifest } = await indexedGraph();
+      const index = scriptedIndex(key(graph), [{ held: true }]);
+      forgetManifest(graph);
+      const readers = Array.from({ length: 9 }, () => readManifest(index.env, graph, false));
+      await index.started(1);
+      index.release();
+      for (const read of await Promise.all(readers)) expect(read?.watermark).toBe(manifest.watermark);
+      expect(index.reads()).toBe(1);
+    });
+
+    it("answer with a manifest under 1.5 s old while they read a newer one, and wait for one older", async () => {
+      const { graph, manifest } = await indexedGraph();
+      const index = scriptedIndex(key(graph), [{ held: true }]);
+
+      primeManifest(graph, older(manifest), 1_200);
+      expect((await readManifest(index.env, graph, false))?.watermark).toBe(manifest.watermark - 1);
+      await index.started(1);
+      index.release();
+      await backgroundSettled();
+      expect((await readManifest(index.env, graph, false))?.watermark).toBe(manifest.watermark);
+      expect(index.reads()).toBe(1);
+
+      primeManifest(graph, older(manifest), 1_600);
+      expect((await readManifest(index.env, graph, false))?.watermark).toBe(manifest.watermark);
+      expect(index.reads()).toBe(2);
+    });
+
+    it("read R2 when fresh, never sharing a read that started before them", async () => {
+      const { graph, manifest } = await indexedGraph();
+      const index = scriptedIndex(key(graph), [{ held: true }]);
+      forgetManifest(graph);
+      const shared = readManifest(index.env, graph, false);
+      await index.started(1);
+      expect((await readManifest(index.env, graph, true))?.watermark).toBe(manifest.watermark);
+      expect(index.reads()).toBe(2);
+      index.release();
+      expect((await shared)?.watermark).toBe(manifest.watermark);
+    });
+
+    it("keep the manifest of the latest read, whichever answers last", async () => {
+      const { graph, manifest } = await indexedGraph();
+      // The first read started before the graph's newest manifest and answers after a later read.
+      const index = scriptedIndex(key(graph), [{ held: true, answer: older(manifest) }]);
+      forgetManifest(graph);
+      const slow = readManifest(index.env, graph, false);
+      await index.started(1);
+      expect((await readManifest(index.env, graph, true))?.watermark).toBe(manifest.watermark);
+      index.release();
+      expect((await slow)?.watermark).toBe(manifest.watermark);
+      expect((await readManifest(index.env, graph, false))?.watermark).toBe(manifest.watermark);
+      expect(index.reads()).toBe(2);
+    });
+
+    it("take a colo cache entry as old as the read that filled it", async () => {
+      const { graph, manifest } = await indexedGraph();
+      const origin = `https://manifest-age-${graph}.example.test`;
+      const index = scriptedIndex(key(graph));
+      const env = { ...index.env, CACHE_ORIGIN: origin };
+      await caches.default.put(`${origin}/_manifests/${encodeURIComponent(graph)}`, new Response(JSON.stringify(older(manifest)), {
+        headers: { "content-type": "application/json", "cache-control": "public, max-age=1", "x-poneglyph-read-at": String(Date.now() - 1_200) },
+      }));
+      forgetManifest(graph);
+      // Nothing held: the colo's answers, already old enough for the next read to read a newer one.
+      expect((await readManifest(env, graph, false))?.watermark).toBe(manifest.watermark - 1);
+      expect(index.reads()).toBe(0);
+      expect((await readManifest(env, graph, false))?.watermark).toBe(manifest.watermark - 1);
+      await backgroundSettled();
+      // The colo held nothing newer than the isolate, so R2 answered.
+      expect(index.reads()).toBe(1);
+      expect((await readManifest(env, graph, false))?.watermark).toBe(manifest.watermark);
+    });
+  });
+});

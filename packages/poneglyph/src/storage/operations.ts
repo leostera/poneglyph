@@ -23,7 +23,7 @@ import {
   MAX_CLOCK_AHEAD_EPOCHS, MAX_QUERY_RESPONSE_BYTES, MAX_QUERY_RESULTS, MAX_READ_RESTARTS, MAX_TRANSACTION_BYTES,
   MAX_TRANSACTION_FACTS, QUERY_TIMEOUT_MS, SNAPSHOT_WAIT_MS,
 } from "./constants.js";
-import { cacheOrigin, MAX_PARTITIONS, partitionStub, rootStub, segmentStore, shardStub, type StorageEnv } from "./environment.js";
+import { cacheOrigin, inBackground, MAX_PARTITIONS, partitionStub, rootStub, segmentStore, shardStub, type StorageEnv } from "./environment.js";
 import { BUCKETS, canonicalValue, factsOf, type IndexedFact } from "./facts.js";
 import { afterRead, afterReplay, afterWrite, decodeToken, epochOf, hash32, wallEpoch, type Key } from "./keys.js";
 import { homeOf, isShardCount, newer, partitionCount, partitionLayout, type Layout, type PartitionLayout } from "./layout.js";
@@ -242,7 +242,11 @@ function nextReadToken(view: ReadView & { consistency: Consistency }): ReadToken
   return encodeReadToken(afterRead(view.token, view.watermark, view.consistency === "snapshot" ? [] : view.stillAbove));
 }
 
-type CachedQuery = Readonly<{ rows: readonly QueryRow[]; truncated: boolean }>;
+/**
+ * A cached answer's rows, and the length of their JSON: a hit checks the answer against the
+ * response budget without serializing them again.
+ */
+type CachedQuery = Readonly<{ rows: readonly QueryRow[]; truncated: boolean; rowsLength: number }>;
 
 /**
  * Per-isolate immutable query result cache, keyed by (graph, watermark, limit, query).
@@ -262,7 +266,19 @@ function coloQueryCache(): Cache | null {
   return typeof caches !== "undefined" && caches.default ? caches.default : null;
 }
 
-function parseCachedQuery(input: unknown): CachedQuery | null {
+async function queryCacheUrl(origin: string, graph: string, watermark: number, limit: number | undefined, normalizedQuery: string): Promise<string> {
+  const hash = await sha256(normalizedQuery);
+  return `${origin}/_queries/${encodeURIComponent(graph)}/${watermark}/${limit === undefined ? "all" : limit}/${hash}`;
+}
+
+/** The colo cache entry for a result: `{"rows":…,"truncated":…}`, which holds the rows' JSON as the answer carries it. */
+function cachedQueryText(rowsJson: string, truncated: boolean): string {
+  return `{"rows":${rowsJson},"truncated":${truncated ? "true" : "false"}}`;
+}
+
+/** A colo cache entry's result, and its rows' JSON, which an entry this instance wrote holds as the answer carries it. */
+function parseCachedQuery(text: string): Readonly<{ cached: CachedQuery; rowsJson: string }> | null {
+  const input: unknown = JSON.parse(text);
   if (!isRecord(input) || !Array.isArray(input["rows"]) || typeof input["truncated"] !== "boolean") return null;
   const rows: QueryRow[] = [];
   for (const item of input["rows"]) {
@@ -275,8 +291,13 @@ function parseCachedQuery(input: unknown): CachedQuery | null {
     }
     rows.push(row);
   }
-  return { rows, truncated: input["truncated"] };
+  const truncated = input["truncated"];
+  const prefix = '{"rows":', suffix = `,"truncated":${truncated ? "true" : "false"}}`;
+  const rowsJson = text.startsWith(prefix) && text.endsWith(suffix) ? text.slice(prefix.length, text.length - suffix.length) : JSON.stringify(rows);
+  return { cached: { rows, truncated, rowsLength: rowsJson.length }, rowsJson };
 }
+
+type CacheHit = Readonly<{ cached: CachedQuery; tier: "isolate" } | { cached: CachedQuery; tier: "colo"; rowsJson: string }>;
 
 async function readCachedQuery(
   env: StorageEnv,
@@ -285,28 +306,27 @@ async function readCachedQuery(
   watermark: number,
   limit: number | undefined,
   normalizedQuery: string,
-): Promise<Readonly<{ cached: CachedQuery; tier: "isolate" | "colo" }> | null> {
+): Promise<CacheHit | null> {
   const fromIsolate = queryCache.get(localKey);
   if (fromIsolate !== undefined) return { cached: fromIsolate, tier: "isolate" };
   const origin = cacheOrigin(env);
   const cache = coloQueryCache();
   if (origin === null || cache === null) return null;
   try {
-    const hash = await sha256(normalizedQuery);
-    const url = `${origin}/_queries/${encodeURIComponent(graph)}/${watermark}/${limit === undefined ? "all" : limit}/${hash}`;
-    const hit = await cache.match(url);
+    const hit = await cache.match(await queryCacheUrl(origin, graph, watermark, limit, normalizedQuery));
     if (hit === undefined) return null;
     const text = await hit.text();
-    const parsed = parseCachedQuery(JSON.parse(text));
+    const parsed = parseCachedQuery(text);
     if (parsed === null) return null;
-    queryCache.set(localKey, parsed, text.length);
-    return { cached: parsed, tier: "colo" };
+    queryCache.set(localKey, parsed.cached, text.length);
+    return { cached: parsed.cached, tier: "colo", rowsJson: parsed.rowsJson };
   } catch {
     return null;
   }
 }
 
-async function writeCachedQuery(
+/** Caches a result in the isolate now, and in the colo after the answer. */
+function writeCachedQuery(
   env: StorageEnv,
   localKey: string,
   graph: string,
@@ -314,34 +334,52 @@ async function writeCachedQuery(
   limit: number | undefined,
   normalizedQuery: string,
   result: CachedQuery,
-): Promise<void> {
-  const serialized = JSON.stringify(result);
+  rowsJson: string,
+): void {
+  const serialized = cachedQueryText(rowsJson, result.truncated);
   queryCache.set(localKey, result, serialized.length);
   const origin = cacheOrigin(env);
   const cache = coloQueryCache();
   if (origin === null || cache === null || serialized.length > MAX_QUERY_RESPONSE_BYTES) return;
-  try {
-    const hash = await sha256(normalizedQuery);
-    const url = `${origin}/_queries/${encodeURIComponent(graph)}/${watermark}/${limit === undefined ? "all" : limit}/${hash}`;
-    await cache.put(
-      url,
-      new Response(serialized, {
-        headers: {
-          "content-type": "application/json",
-          "cache-control": `public, max-age=${QUERY_COLO_CACHE_SECONDS}, immutable`,
-        },
-      }),
-    ).catch(() => undefined);
-  } catch {
-    // Best-effort colo cache fill.
-  }
+  inBackground(async () => cache.put(
+    await queryCacheUrl(origin, graph, watermark, limit, normalizedQuery),
+    new Response(serialized, {
+      headers: {
+        "content-type": "application/json",
+        "cache-control": `public, max-age=${QUERY_COLO_CACHE_SECONDS}, immutable`,
+      },
+    }),
+  ));
 }
+
+/**
+ * An answer's JSON, `JSON.stringify(answer)` exactly, from its rows' JSON: the rows are the bulk of
+ * an answer, and are serialized at most once.
+ */
+export function answerJson(rowsJson: string, answer: QueryAnswer): string {
+  return `{"rows":${rowsJson},"watermark":${JSON.stringify(answer.watermark)},"consistency":${JSON.stringify(answer.consistency)}`
+    + `,"readToken":${JSON.stringify(answer.readToken)},"metrics":${JSON.stringify(answer.metrics)}${answer.truncated === true ? ',"truncated":true' : ""}}`;
+}
+
+/** `answerJson(rowsJson, answer).length`, from the rows' JSON's length alone. */
+export function answerLength(rowsLength: number, answer: QueryAnswer): number {
+  return answerJson("", answer).length + rowsLength;
+}
+
+export type QueryRunOptions = Readonly<{ limit?: number }>;
+/** An answer, and its rows' JSON when serving it made it: the HTTP route sends it, and makes it otherwise. */
+export type ServedQuery = Readonly<{ answer: QueryAnswer; rowsJson: string | null }>;
 
 /**
  * Runs a query. With `limit`, the answer is the first `limit` rows and says whether there were
  * more (`truncated`), instead of failing past MAX_QUERY_RESULTS: the console and agents read so.
  */
-export async function query(env: StorageEnv, graphInput: string, body: QueryBody, options: Readonly<{ limit?: number }> = {}): Promise<QueryAnswer> {
+export async function query(env: StorageEnv, graphInput: string, body: QueryBody, options: QueryRunOptions = {}): Promise<QueryAnswer> {
+  return (await serveQuery(env, graphInput, body, options)).answer;
+}
+
+/** `query`, with its rows' JSON when it made it. */
+export async function serveQuery(env: StorageEnv, graphInput: string, body: QueryBody, options: QueryRunOptions = {}): Promise<ServedQuery> {
   const started = Date.now();
   const graph = parseGraph(graphInput);
   if (typeof body.query !== "string") throw new GraphError(400, "query must be a Datalog string");
@@ -378,8 +416,8 @@ export async function query(env: StorageEnv, graphInput: string, body: QueryBody
         metrics,
         ...(hit.cached.truncated ? { truncated: true } : {}),
       };
-      if (JSON.stringify(answer).length > MAX_QUERY_RESPONSE_BYTES) throw new GraphError(413, "query response byte budget exceeded");
-      return answer;
+      if (answerLength(hit.cached.rowsLength, answer) > MAX_QUERY_RESPONSE_BYTES) throw new GraphError(413, "query response byte budget exceeded");
+      return { answer, rowsJson: hit.tier === "colo" ? hit.rowsJson : null };
     }
   }
 
@@ -409,11 +447,10 @@ export async function query(env: StorageEnv, graphInput: string, body: QueryBody
     ...timings, evaluationMs: Date.now() - t2, totalMs: Date.now() - started, source: sourceMetrics, isolate: isolateId(), cache: segmentCacheStats(),
   };
   const answer: QueryAnswer = { rows, watermark: view.watermark, consistency: view.consistency, readToken: nextReadToken(view), metrics, ...(truncated ? { truncated } : {}) };
-  if (JSON.stringify(answer).length > MAX_QUERY_RESPONSE_BYTES) throw new GraphError(413, "query response byte budget exceeded");
-  if (cacheable) {
-    await writeCachedQuery(env, localCacheKey, graph, view.watermark, limit, normalizedQuery, { rows, truncated });
-  }
-  return answer;
+  const rowsJson = JSON.stringify(rows);
+  if (answerLength(rowsJson.length, answer) > MAX_QUERY_RESPONSE_BYTES) throw new GraphError(413, "query response byte budget exceeded");
+  if (cacheable) writeCachedQuery(env, localCacheKey, graph, view.watermark, limit, normalizedQuery, { rows, truncated, rowsLength: rowsJson.length }, rowsJson);
+  return { answer, rowsJson };
 }
 
 export type SchemaAnswer = Readonly<{ fields: readonly ObservedField[]; watermark: number; consistency: Consistency; readToken: ReadToken }>;

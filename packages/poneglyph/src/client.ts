@@ -1,6 +1,6 @@
 import { parseDatalogQuery } from "./datalog/parser.js";
 import { parseFactDrafts } from "./domain/fact.js";
-import { parseFactValue, toValue, type FactValueInput, type Value } from "./domain/fact-value.js";
+import { parseFactValue, toValue, type FactValue, type FactValueInput, type Value } from "./domain/fact-value.js";
 import { parseGraphId, type GraphId } from "./domain/graph-id.js";
 import { err, isRecord, ok, type Result } from "./domain/result.js";
 import { forRead, httpFailure, invalid, unavailable, type Operation, type ReadFailure, type WriteFailure } from "./domain/failure.js";
@@ -136,63 +136,14 @@ class DatabaseWithGraph extends Database implements DatabaseWithDefaultGraph {
   }
 }
 
-class HttpGraphClient implements GraphClient {
-  /** What this client has seen: sent with every call, and merged with every answer's token. */
+/**
+ * What a graph client has seen: the read token it sends with every call, merged with every answer's.
+ * A call that sends another token reads with that one, and leaves the client's own as it was.
+ */
+class ReadSession {
   private token: ReadTokenState = newReadToken();
 
-  constructor(
-    private readonly transport: HttpTransport,
-    readonly id: GraphId,
-  ) {}
-
-  async transact(facts: readonly FactInput[], options: TransactionOptions = {}): Promise<Result<TransactionReceipt, WriteFailure>> {
-    const drafts = parseFactDrafts(facts);
-    if (!drafts.ok) return err(invalid(drafts.error));
-    if (!isRecord(options)) return err(invalid({ path: "options", message: "expected an options object" }));
-    if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) return err(invalid({ path: "options.signal", message: "expected an AbortSignal" }));
-    const token = options.clientRequestToken === undefined ? undefined : parseClientRequestToken(options.clientRequestToken, "options.clientRequestToken");
-    if (token !== undefined && !token.ok) return err(invalid(token.error));
-    const readToken = this.readTokenFor(options);
-    if (!readToken.ok) return readToken;
-
-    const body = { facts: drafts.value, readToken: readToken.value, ...(token === undefined ? {} : { clientRequestToken: token.value }) };
-    const answer = await this.transport.post(graphPath(this.id, "transactions"), body, "write", options.signal);
-    if (!answer.ok) return answer;
-    const txId = parseTransactionId(answer.value["txId"], "receipt.txId");
-    const replayed = answer.value["replayed"];
-    if (!txId.ok || typeof replayed !== "boolean") return err(unavailable("write", "Poneglyph answered with an invalid transaction receipt"));
-    const carried = this.carry(answer.value["readToken"], options);
-    if (carried === null) return err(unavailable("write", "Poneglyph answered with an invalid read token"));
-    return ok({ txId: txId.value, replayed, readToken: carried });
-  }
-
-  async getSchema(options: QueryOptions = {}): Promise<Result<GraphSchemaObservation, ReadFailure>> {
-    const body = this.readBody(options);
-    if (!body.ok) return body;
-    const answer = await this.transport.post(graphPath(this.id, "schema"), body.value, "read", options.signal);
-    if (!answer.ok) return err(forRead(answer.error));
-    const schema = parseGraphSchemaObservation(answer.value);
-    if (!schema.ok) return err(unavailable("read", "Poneglyph answered with an invalid graph schema observation"));
-    if (this.carry(schema.value.readToken, options) === null) return err(unavailable("read", "Poneglyph answered with an invalid read token"));
-    return ok(schema.value);
-  }
-
-  async query(source: string, options: QueryOptions = {}): Promise<Result<QueryAnswer, ReadFailure>> {
-    if (typeof source !== "string") return err(invalid({ path: "query", message: "expected a Datalog query string" }));
-    const parsedQuery = parseDatalogQuery(source);
-    if (!parsedQuery.ok) return err(invalid(parsedQuery.error));
-    const body = this.readBody(options);
-    if (!body.ok) return body;
-
-    const answer = await this.transport.post(graphPath(this.id, "query"), { query: source, ...body.value }, "read", options.signal);
-    if (!answer.ok) return err(forRead(answer.error));
-    const result = parseQueryAnswer(answer.value);
-    if (!result.ok) return err(unavailable("read", `Poneglyph answered with an invalid query answer: ${result.error}`));
-    if (this.carry(result.value.readToken, options) === null) return err(unavailable("read", "Poneglyph answered with an invalid read token"));
-    return result;
-  }
-
-  private readBody(options: QueryOptions): Result<Readonly<{ readToken: string; consistency?: Consistency }>, ReadFailure> {
+  readBody(options: QueryOptions): Result<Readonly<{ readToken: string; consistency?: Consistency }>, ReadFailure> {
     if (!isRecord(options)) return err(invalid({ path: "options", message: "expected an options object" }));
     if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) return err(invalid({ path: "options.signal", message: "expected an AbortSignal" }));
     const consistency = parseConsistency(options.consistency, "options.consistency");
@@ -202,14 +153,14 @@ class HttpGraphClient implements GraphClient {
     return ok({ readToken: readToken.value, ...(options.consistency === undefined ? {} : { consistency: consistency.value }) });
   }
 
-  private readTokenFor(options: Readonly<{ readToken?: string }>): Result<string, ReadFailure> {
+  readTokenFor(options: Readonly<{ readToken?: string }>): Result<string, ReadFailure> {
     if (options.readToken === undefined) return ok(encodeReadToken(this.token));
     const given = parseReadToken(options.readToken, "options.readToken");
     return given.ok ? ok(options.readToken) : err(invalid(given.error));
   }
 
   /** The answer's token, merged into this client's own unless the call sent another; null if it is not one of this session's. */
-  private carry(input: unknown, options: Readonly<{ readToken?: string }>): ReadToken | null {
+  carry(input: unknown, options: Readonly<{ readToken?: string }>): ReadToken | null {
     const answer = parseReadToken(input, "readToken");
     if (!answer.ok) return null;
     if (options.readToken === undefined) {
@@ -218,6 +169,106 @@ class HttpGraphClient implements GraphClient {
     }
     return encodeReadToken(answer.value);
   }
+}
+
+/** A query's body as the query route reads it. */
+export type QueryRequest = Readonly<{ query: string; readToken: string; consistency?: Consistency }>;
+/** An answer as storage holds it: rows of fact values, and metrics as the graph served them. */
+export type StoredQueryAnswer = Readonly<{
+  rows: readonly Readonly<Record<string, FactValue>>[];
+  watermark: number;
+  consistency: Consistency;
+  readToken: string;
+  metrics: unknown;
+}>;
+/**
+ * Runs a query in the instance's own Worker, without encoding it and its answer as JSON: what the
+ * query route would answer, or the failure its status would mean.
+ */
+export type InProcessQuery = (graphId: GraphId, request: QueryRequest) => Promise<Result<StoredQueryAnswer, ReadFailure>>;
+
+class HttpGraphClient implements GraphClient {
+  private readonly session = new ReadSession();
+
+  constructor(
+    private readonly transport: HttpTransport,
+    readonly id: GraphId,
+    private readonly inProcess: InProcessQuery | null = null,
+  ) {}
+
+  async transact(facts: readonly FactInput[], options: TransactionOptions = {}): Promise<Result<TransactionReceipt, WriteFailure>> {
+    const drafts = parseFactDrafts(facts);
+    if (!drafts.ok) return err(invalid(drafts.error));
+    if (!isRecord(options)) return err(invalid({ path: "options", message: "expected an options object" }));
+    if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) return err(invalid({ path: "options.signal", message: "expected an AbortSignal" }));
+    const token = options.clientRequestToken === undefined ? undefined : parseClientRequestToken(options.clientRequestToken, "options.clientRequestToken");
+    if (token !== undefined && !token.ok) return err(invalid(token.error));
+    const readToken = this.session.readTokenFor(options);
+    if (!readToken.ok) return readToken;
+
+    const body = { facts: drafts.value, readToken: readToken.value, ...(token === undefined ? {} : { clientRequestToken: token.value }) };
+    const answer = await this.transport.post(graphPath(this.id, "transactions"), body, "write", options.signal);
+    if (!answer.ok) return answer;
+    const txId = parseTransactionId(answer.value["txId"], "receipt.txId");
+    const replayed = answer.value["replayed"];
+    if (!txId.ok || typeof replayed !== "boolean") return err(unavailable("write", "Poneglyph answered with an invalid transaction receipt"));
+    const carried = this.session.carry(answer.value["readToken"], options);
+    if (carried === null) return err(unavailable("write", "Poneglyph answered with an invalid read token"));
+    return ok({ txId: txId.value, replayed, readToken: carried });
+  }
+
+  async getSchema(options: QueryOptions = {}): Promise<Result<GraphSchemaObservation, ReadFailure>> {
+    const body = this.session.readBody(options);
+    if (!body.ok) return body;
+    const answer = await this.transport.post(graphPath(this.id, "schema"), body.value, "read", options.signal);
+    if (!answer.ok) return err(forRead(answer.error));
+    const schema = parseGraphSchemaObservation(answer.value);
+    if (!schema.ok) return err(unavailable("read", "Poneglyph answered with an invalid graph schema observation"));
+    if (this.session.carry(schema.value.readToken, options) === null) return err(unavailable("read", "Poneglyph answered with an invalid read token"));
+    return ok(schema.value);
+  }
+
+  async query(source: string, options: QueryOptions = {}): Promise<Result<QueryAnswer, ReadFailure>> {
+    if (typeof source !== "string") return err(invalid({ path: "query", message: "expected a Datalog query string" }));
+    const parsedQuery = parseDatalogQuery(source);
+    if (!parsedQuery.ok) return err(invalid(parsedQuery.error));
+    const body = this.session.readBody(options);
+    if (!body.ok) return body;
+
+    const request: QueryRequest = { query: source, ...body.value };
+    const result = this.inProcess === null ? await this.queryOverHttp(request, options.signal) : await this.queryInProcess(this.inProcess, request);
+    if (!result.ok) return result;
+    if (this.session.carry(result.value.readToken, options) === null) return err(unavailable("read", "Poneglyph answered with an invalid read token"));
+    return result;
+  }
+
+  private async queryOverHttp(request: QueryRequest, signal: AbortSignal | undefined): Promise<Result<QueryAnswer, ReadFailure>> {
+    const answer = await this.transport.post(graphPath(this.id, "query"), request, "read", signal);
+    if (!answer.ok) return err(forRead(answer.error));
+    const result = parseQueryAnswer(answer.value);
+    if (!result.ok) return err(unavailable("read", `Poneglyph answered with an invalid query answer: ${result.error}`));
+    return result;
+  }
+
+  /** Storage's answer, from this Worker: its rows are storage's own, so they are only turned into JavaScript values. */
+  private async queryInProcess(run: InProcessQuery, request: QueryRequest): Promise<Result<QueryAnswer, ReadFailure>> {
+    const answer = await run(this.id, request);
+    if (!answer.ok) return answer;
+    const metrics = parseQueryMetrics(answer.value.metrics);
+    if (!metrics.ok) return err(unavailable("read", `Poneglyph answered with an invalid query answer: its metrics (${metrics.error.path})`));
+    const readToken = parseReadToken(answer.value.readToken);
+    if (!readToken.ok) return err(unavailable("read", "Poneglyph answered with an invalid query answer: its read token"));
+    const { watermark, consistency } = answer.value;
+    return ok({ rows: answer.value.rows.map(valuesOf), watermark, consistency, readToken: encodeReadToken(readToken.value), metrics: metrics.value });
+  }
+}
+
+/**
+ * A graph client for the instance's own Worker: queries run in process (`inProcess`), and its other
+ * operations over the graph routes `fetch` answers, with one read token for all of them.
+ */
+export function createInProcessGraph(config: Readonly<{ graphId: GraphId; fetch: FetchFunction; inProcess: InProcessQuery }>): GraphClient {
+  return new HttpGraphClient(new HttpTransport({ url: "https://poneglyph.internal", fetch: config.fetch }), config.graphId, config.inProcess);
 }
 
 class HttpTransport {
@@ -315,6 +366,14 @@ function parseQueryAnswer(input: Record<string, unknown>): Result<QueryAnswer, s
     bindings.push(binding);
   }
   return ok({ rows: bindings, watermark, consistency: consistency.value, readToken: encodeReadToken(parsedToken.value), metrics: metrics.value });
+}
+
+/** A row of storage's own fact values, as JavaScript values. */
+function valuesOf(row: Readonly<Record<string, FactValue>>): QueryBinding {
+  const binding: [string, Value][] = [];
+  for (const [variable, value] of Object.entries(row)) binding.push([variable, toValue(value)]);
+  // fromEntries defines each variable as its own property, whatever its name.
+  return Object.fromEntries(binding);
 }
 
 /** A row's bindings as JavaScript values, as plain objects, so an answer crosses RPC as it is; null if it is not a row. */

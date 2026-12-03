@@ -2,6 +2,7 @@
 // and where a graph's objects live. Kept free of imports from DO implementation files
 // so storage modules form a strict acyclic dependency graph.
 
+import { waitUntil } from "cloudflare:workers";
 import type { FactDraft } from "../domain/fact.js";
 import type { TransactionId } from "../domain/identifiers.js";
 import type {
@@ -404,4 +405,45 @@ export function manifestKey(graph: string): string {
 export function cacheOrigin(env: StorageEnv): string | null {
   const origin = env.CACHE_ORIGIN ?? "";
   return origin === "" ? null : origin;
+}
+
+// Work a read starts and does not wait for: filling the colo cache, reading a newer manifest than
+// the one it served. The request's context keeps it running after the answer (`waitUntil`), and a
+// failure changes nothing: the next read does the same work again.
+
+const pending = new Set<Promise<void>>();
+
+/** Runs `work` after the answer, best effort. */
+export function inBackground(work: () => Promise<unknown>): void {
+  const task = bestEffort(work);
+  pending.add(task);
+  keepAlive(forget(task));
+}
+
+async function bestEffort(work: () => Promise<unknown>): Promise<void> {
+  try {
+    await work();
+  } catch {
+    // A cache fill or a refresh that failed: the next read does it again.
+  }
+}
+
+async function forget(task: Promise<void>): Promise<void> {
+  await task;
+  pending.delete(task);
+}
+
+function keepAlive(task: Promise<void>): void {
+  try {
+    waitUntil(task);
+  } catch {
+    // Outside a request there is no context to extend: the isolate runs the work while it lives.
+  }
+}
+
+/** Tests only: waits for the background work this isolate has started, and what that started. */
+export async function backgroundSettled(): Promise<void> {
+  if (pending.size === 0) return;
+  await Promise.all([...pending]);
+  await backgroundSettled();
 }

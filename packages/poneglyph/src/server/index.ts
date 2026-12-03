@@ -8,7 +8,7 @@
 
 import { RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import {
-  createDatabase, type FactInput, type GraphClient, type QueryAnswer, type QueryOptions, type TransactionOptions, type TransactionReceipt,
+  createInProcessGraph, type FactInput, type GraphClient, type QueryAnswer, type QueryOptions, type TransactionOptions, type TransactionReceipt,
 } from "../client.js";
 import { denied, invalid, unavailable, type Operation, type ReadFailure, type WriteFailure } from "../domain/failure.js";
 import { toValue, type FactValue, type Value } from "../domain/fact-value.js";
@@ -16,7 +16,7 @@ import { parseGraphId, type GraphId } from "../domain/graph-id.js";
 import { err, isRecord, ok, type Result } from "../domain/result.js";
 import type { GraphSchemaObservation } from "../domain/schema-observation.js";
 import type { StorageEnv } from "../storage/environment.js";
-import { handleGraphRequest, jsonResponse } from "../storage/http.js";
+import { handleGraphRequest, jsonResponse, queryInProcess } from "../storage/http.js";
 import { GraphError } from "../storage/operations.js";
 import { COMPATIBILITY_DATE, VERSION } from "../version.js";
 import { authenticate, consoleConfig, isCrossSiteWrite, isRefusal } from "./access.js";
@@ -47,9 +47,11 @@ export type ServiceEnv = StorageEnv & Readonly<{ GRAPH_GRANTS: unknown; LOADER: 
 
 function bindGraph(env: StorageEnv, graphId: GraphId): GraphClient {
   // The public client over the graph routes, in process: one parser and one code path, never a
-  // network fetch, and no second database implementation.
-  return createDatabase({ url: "https://poneglyph.internal", graphId,
+  // network fetch, and no second database implementation. Its queries skip the routes' JSON: an
+  // answer is most of what a read costs, and it would be serialized and parsed back for nothing.
+  return createInProcessGraph({ graphId,
     fetch: async (input, init) => (await handleGraphRequest(new Request(input, init), env)) ?? jsonResponse({ error: "not found", retryable: false }, 404),
+    inProcess: (id, request) => queryInProcess(env, id, request),
   });
 }
 

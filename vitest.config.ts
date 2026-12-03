@@ -21,6 +21,8 @@ export default defineConfig({
       },
       {
         plugins: [spock({ rootDir: root })],
+        // Storage modules start background work with waitUntil from the Workers runtime.
+        resolve: { alias: { "cloudflare:workers": resolve(root, "packages/poneglyph/tests/node/support/cloudflare-workers.ts") } },
         test: {
           name: "node",
           root,

@@ -18,6 +18,7 @@
 
 import { factValueToDatalogValues, type DatalogValue } from "../datalog/value.js";
 import type { FactValue } from "../domain/fact-value.js";
+import { inBackground } from "./environment.js";
 import { canonicalValue, compareFacts, fromWire, lastWrites, toWire, type IndexedFact } from "./facts.js";
 import { epochOf } from "./keys.js";
 
@@ -316,7 +317,8 @@ async function readRange(store: SegmentStore, name: string, offset: number, leng
   metrics.r2Gets++;
   metrics.bytesRead += length;
   if (cache && key) {
-    await cache.put(key, new Response(text, { headers: { "cache-control": "public, max-age=604800, immutable" } })).catch(() => undefined);
+    // After the answer: the query has the bytes, and a colo that misses them reads R2 again.
+    inBackground(() => cache.put(key, new Response(text, { headers: { "cache-control": "public, max-age=604800, immutable" } })));
   }
   return text;
 }

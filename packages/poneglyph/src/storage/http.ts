@@ -12,11 +12,12 @@
 //
 // Callers pass the readToken of their last answer to read their own writes.
 
-import type { ParseError } from "../domain/result.js";
-import { isRecord } from "../domain/result.js";
+import { forRead, httpFailure, type ReadFailure } from "../domain/failure.js";
+import type { Consistency } from "../domain/read-token.js";
+import { err, isRecord, ok, type ParseError, type Result } from "../domain/result.js";
 import { MAX_REQUEST_BYTES } from "./constants.js";
 import type { StorageEnv } from "./environment.js";
-import { createGraph, GraphError, query, schema, status, transact } from "./operations.js";
+import { answerJson, createGraph, GraphError, schema, serveQuery, status, transact, type QueryAnswer } from "./operations.js";
 
 const ROUTE = /^\/v1\/graphs\/([^/]+)(?:\/(transactions|query|schema|status))?$/;
 
@@ -44,7 +45,14 @@ export async function handleGraphRequest(request: Request, env: StorageEnv): Pro
   const input = body.value;
   if (action === "graph") return respond(() => createGraph(env, graph, input));
   if (action === "transactions") return respond(() => transact(env, graph, input), "write");
-  if (action === "query") return respond(() => query(env, graph, input));
+  if (action === "query") {
+    try {
+      const { answer, rowsJson } = await serveQuery(env, graph, input);
+      return jsonTextResponse(answerJson(rowsJson ?? JSON.stringify(answer.rows), answer));
+    } catch (error) {
+      return failureResponse(error, "read");
+    }
+  }
   return respond(() => schema(env, graph, input));
 }
 
@@ -53,8 +61,32 @@ export async function respond<T>(run: () => Promise<T>, operation: "read" | "wri
   try {
     return jsonResponse(await run());
   } catch (error) {
-    const failure = graphFailure(error, operation);
-    return jsonResponse({ error: failure.message, retryable: failure.retryable }, failure.status, failure.retryable ? { "retry-after": "1" } : undefined);
+    return failureResponse(error, operation);
+  }
+}
+
+function failureResponse(error: unknown, operation: "read" | "write"): Response {
+  const failure = graphFailure(error, operation);
+  return jsonResponse({ error: failure.message, retryable: failure.retryable }, failure.status, failure.retryable ? { "retry-after": "1" } : undefined);
+}
+
+/** A query as the in-process client sends it: the body the query route reads, without its encoding. */
+export type InProcessQueryBody = Readonly<{ query: string; readToken: string; consistency?: Consistency }>;
+
+/**
+ * The query route, for the instance's own Worker: the same refusals and answer, without encoding
+ * the request and the answer as JSON and parsing them back. A failure is what the route's status
+ * and message mean to the client (`httpFailure`), so both paths answer alike.
+ */
+export async function queryInProcess(env: StorageEnv, graph: string, body: InProcessQueryBody): Promise<Result<QueryAnswer, ReadFailure>> {
+  const bytes = new TextEncoder().encode(JSON.stringify(body)).byteLength;
+  if (bytes > MAX_REQUEST_BYTES) return err(forRead(httpFailure("read", 413, `request body exceeds the ${MAX_REQUEST_BYTES}-byte limit`, null)));
+  try {
+    const served = await serveQuery(env, graph, body);
+    return ok(served.answer);
+  } catch (error) {
+    const failure = graphFailure(error, "read");
+    return err(forRead(httpFailure("read", failure.status, failure.message, failure.retryable ? "1" : null)));
   }
 }
 
@@ -110,8 +142,13 @@ export async function readJsonBody(request: Request, maxBytes: number): Promise<
 }
 
 export function jsonResponse(body: unknown, status = 200, extraHeaders?: HeadersInit): Response {
+  return jsonTextResponse(JSON.stringify(body), status, extraHeaders);
+}
+
+/** A JSON response from text already serialized. */
+export function jsonTextResponse(text: string, status = 200, extraHeaders?: HeadersInit): Response {
   const headers = new Headers(extraHeaders);
   headers.set("content-type", "application/json; charset=utf-8");
   headers.set("cache-control", "no-store");
-  return new Response(JSON.stringify(body), { status, headers });
+  return new Response(text, { status, headers });
 }
