@@ -23,6 +23,9 @@ export type FieldIndex = ReadonlyMap<string, readonly FactTuple[]>;
 
 export interface FactSource {
   scan(lookup: FactLookup, signal?: AbortSignal): AsyncIterable<FactTuple>;
+  // The same tuples as `scan`, in the same order, all at once: what a source that reads them all
+  // before yielding the first offers, so a caller pays one promise per scan, not one per tuple.
+  scanAll?(lookup: FactLookup, signal?: AbortSignal): Promise<readonly FactTuple[]>;
   // A field's tuples by entity, read once, when that costs less than `lookups` scans by entity, or
   // when this source holds it already; else null, and the caller scans each entity. Each entity's
   // tuples are exactly those of a scan with it, in the same order.

@@ -44,7 +44,7 @@ export {
   QueryResultLimitExceeded, evaluateDatalog,
   type Binding, type EvaluationOptions,
 } from "./datalog/evaluator.js";
-export type { FactLookup, FactSource, FactTuple, FactValueSetLookup } from "./datalog/fact-source.js";
+export type { FactLookup, FactSource, FactTuple, FactValueSetLookup, FieldIndex } from "./datalog/fact-source.js";
 export { parseDatalogQuery } from "./datalog/parser.js";
 export {
   boundValue, compareDatalogValues, decimalValue, equalDatalogValues, factValueToDatalogValues,

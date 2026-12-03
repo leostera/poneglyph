@@ -13,7 +13,7 @@ import { BUCKETS, bucketOf, compareFacts, lastWrites, tupleKey, type IndexedFact
 import { epochOf, lastTsOf } from "./keys.js";
 import {
   aveEntriesOf, aveEntry, avePrefix, blocksFor, BOUND_CHARS, eavFact, eavPrefix, entriesUnder, readBlock, readHeader, segmentMayHold,
-  type AveEntry, type BlockRef, type ReadMetrics, type Section, type SegmentRef, type SegmentStore,
+  type AveEntry, type BlockRef, type ReadMetrics, type Section, type SegmentHeader, type SegmentRef, type SegmentStore,
 } from "./segment.js";
 
 /**
@@ -35,6 +35,11 @@ export class SegmentFactSource implements FactSource {
   private readonly maxTs: number;
   /** The fields this query has read whole, by entity, for joins. */
   private readonly indexes = new Map<string, Promise<FieldIndex>>();
+  /** Writes that scans in flight are sure to read, not counted in `tuplesRead` yet. */
+  private reading = 0;
+  /** The headers and blocks this query has asked for: scans in flight together share each read. */
+  private readonly headers = new Map<string, Promise<SegmentHeader>>();
+  private readonly blocks = new Map<string, Promise<readonly unknown[]>>();
 
   constructor(
     private readonly store: SegmentStore,
@@ -48,20 +53,24 @@ export class SegmentFactSource implements FactSource {
   }
 
   async *scan(lookup: FactLookup, signal?: AbortSignal): AsyncIterable<FactTuple> {
+    yield* await this.scanAll(lookup, signal);
+  }
+
+  async scanAll(lookup: FactLookup, signal?: AbortSignal): Promise<readonly FactTuple[]> {
     this.metrics.scans++;
     const field: string = lookup.field;
     if (lookup.entity !== undefined) {
-      if (lookup.entity.type !== "string") return;
+      if (lookup.entity.type !== "string") return [];
       const entity = lookup.entity.value;
-      yield* this.fromEav(await this.read("eav", field, eavPrefix(field, entity), signal, (f) => f.entity === entity, true), lookup);
-    } else if (lookup.value !== undefined) {
+      return [...this.fromEav(await this.read("eav", field, eavPrefix(field, entity), signal, (f) => f.entity === entity, true), lookup)];
+    }
+    if (lookup.value !== undefined) {
       const dv = lookup.value;
       const entries = (await this.read("ave", field, avePrefix(field, dv), signal, undefined, true)).map(aveEntry).filter((e) => e.fact.field === field && sameDatalogValue(e.dv, dv));
       const tail = this.tail.filter((f) => f.field === field).flatMap(aveEntriesOf).filter((e) => sameDatalogValue(e.dv, dv));
-      yield* this.fromAve([...entries.filter((e) => e.fact.ts <= this.maxTs), ...tail]);
-    } else {
-      yield* this.fromEav(await this.read("eav", field, eavPrefix(field), signal, () => true, false), lookup);
+      return [...this.fromAve([...entries.filter((e) => e.fact.ts <= this.maxTs), ...tail])];
     }
+    return [...this.fromEav(await this.read("eav", field, eavPrefix(field), signal, () => true, false), lookup)];
   }
 
   async fieldIndex(lookup: Readonly<{ field: Uri; lookups: number }>, signal?: AbortSignal): Promise<FieldIndex | null> {
@@ -78,7 +87,7 @@ export class SegmentFactSource implements FactSource {
   /** At most how many writes a whole scan of `field` reads: its blocks' entries, and the caller's writes. */
   private async entriesOf(field: string): Promise<number> {
     const prefix = eavPrefix(field);
-    const headers = await Promise.all(this.refsOf(field).map((ref) => readHeader(this.store, ref, this.metrics)));
+    const headers = await Promise.all(this.refsOf(field).map((ref) => this.header(ref)));
     const stored = headers.reduce((n, header) => n + blocksFor(header.eav, prefix).reduce((m, b) => m + b.entries, 0), 0);
     return stored + this.tail.filter((f) => f.field === field).length;
   }
@@ -112,7 +121,7 @@ export class SegmentFactSource implements FactSource {
   private async read(section: Section, field: string, prefix: string, signal: AbortSignal | undefined, keep: ((f: IndexedFact) => boolean) | undefined, point: boolean): Promise<unknown[]> {
     const refs = this.refsOf(field);
     const plans = await Promise.all(refs.map(async (ref): Promise<Readonly<{ ref: SegmentRef; wanted: readonly BlockRef[] }>> => {
-      const header = await readHeader(this.store, ref, this.metrics);
+      const header = await this.header(ref);
       if (point && !segmentMayHold(header, section, prefix)) {
         this.metrics.segmentsSkipped = (this.metrics.segmentsSkipped ?? 0) + 1;
         return { ref, wanted: [] };
@@ -121,15 +130,20 @@ export class SegmentFactSource implements FactSource {
     }));
     // Between a segment's first and last wanted block, every block holds only keys under the prefix
     // (when the prefix fits in a block bound). If those alone pass the budget, so would the read: it
-    // stops before reading a block, so a scan of a big field never holds more than the budget.
-    if (prefix.length <= BOUND_CHARS) {
-      const surely = plans.reduce((n, p) => n + p.wanted.slice(1, -1).reduce((m, b) => m + b.entries, 0), 0);
-      if (this.metrics.tuplesRead + surely > MAX_QUERY_TUPLES) throw new TupleBudgetExceeded();
+    // stops before reading a block, so a scan of a big field never holds more than the budget. Scans
+    // in flight together hold their share until they count what they read, so together they stop too.
+    const surely = prefix.length > BOUND_CHARS ? 0 : plans.reduce((n, p) => n + p.wanted.slice(1, -1).reduce((m, b) => m + b.entries, 0), 0);
+    if (this.metrics.tuplesRead + this.reading + surely > MAX_QUERY_TUPLES) throw new TupleBudgetExceeded();
+    this.reading += surely;
+    let blocks: (readonly unknown[])[][];
+    try {
+      blocks = await Promise.all(plans.map(async ({ ref, wanted }) => {
+        if (wanted.length > 0) this.metrics.segmentsTouched++;
+        return Promise.all(wanted.map(async (b) => entriesUnder(section, await this.block(ref, section, b), prefix)));
+      }));
+    } finally {
+      this.reading -= surely;
     }
-    const blocks = await Promise.all(plans.map(async ({ ref, wanted }) => {
-      if (wanted.length > 0) this.metrics.segmentsTouched++;
-      return Promise.all(wanted.map(async (b) => entriesUnder(section, await readBlock(this.store, ref, section, b, this.metrics), prefix)));
-    }));
     signal?.throwIfAborted();
     // Only entries under the prefix count, and only they are decoded: the rest of a block is read, not scanned.
     const entries = blocks.flat(2);
@@ -138,6 +152,26 @@ export class SegmentFactSource implements FactSource {
     if (section === "ave" || keep === undefined) return entries;
     const facts = entries.map(eavFact).filter((f) => f.field === field && f.ts <= this.maxTs && keep(f));
     return [...facts, ...this.tail.filter((f) => f.field === field && keep(f))];
+  }
+
+  private header(ref: SegmentRef): Promise<SegmentHeader> {
+    return this.shared(this.headers, ref.name, () => readHeader(this.store, ref, this.metrics));
+  }
+
+  private block(ref: SegmentRef, section: Section, b: BlockRef): Promise<readonly unknown[]> {
+    return this.shared(this.blocks, `${ref.name}#${section}#${b.offset}`, () => readBlock(this.store, ref, section, b, this.metrics));
+  }
+
+  /** One read per key for the whole query; asking again counts as a cache hit. */
+  private shared<V>(reads: Map<string, Promise<V>>, key: string, read: () => Promise<V>): Promise<V> {
+    const held = reads.get(key);
+    if (held !== undefined) {
+      this.metrics.cacheHits++;
+      return held;
+    }
+    const started = read();
+    reads.set(key, started);
+    return started;
   }
 
   /** The segments of the field's bucket that hold writes at or below the watermark. */

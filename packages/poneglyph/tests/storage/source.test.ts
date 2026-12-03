@@ -160,4 +160,29 @@ describe("SegmentFactSource", () => {
     await expect(drain()).rejects.toBeInstanceOf(TupleBudgetExceeded);
     expect(metrics.blocksRead).toBe(0);
   });
+
+  it("stops scans in flight together at the tuple budget, not each on its own", { timeout: 60_000 }, async () => {
+    // Every binding of f:first makes a whole scan of f:big (its entity is unbound), sixteen at a
+    // time: each alone fits the budget, two more than fill it.
+    const big: IndexedFact[] = Array.from({ length: 20_000 }, (_, i) => ({
+      ts: firstTsOf(1), partition: 0, offset: i, index: 0, source: "s:1", entity: `e:${i}`, field: "f:big", value: { type: "text", value: "x" }, retraction: false,
+    }));
+    const first: IndexedFact[] = Array.from({ length: 32 }, (_, i) => ({
+      ts: firstTsOf(1), partition: 0, offset: 20_000 + i, index: 0, source: "s:1", entity: `p:${i}`, field: "f:first", value: { type: "text", value: "y" }, retraction: false,
+    }));
+    const buckets: Record<string, SegmentRef[]> = {};
+    for (const [field, facts] of [["f:big", big], ["f:first", first]] as const) {
+      const bucket = String(bucketOf(field, BUCKETS));
+      buckets[bucket] = [...(buckets[bucket] ?? []), await put([...facts].sort(compareFacts), 1, `budget/${Date.now()}/${field}.seg`)];
+    }
+    const metrics = { ...emptyReadMetrics(), scans: 0, tuplesRead: 0, segmentsTouched: 0 };
+    const source = new SegmentFactSource({ r2: testEnv.INDEX, colo: null }, buckets, 1, [], metrics);
+    const parsed = parseDatalogQuery("'f:first'(S, N), 'f:big'(T, K)");
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    const drain = async () => {
+      for await (const _ of evaluateDatalog(parsed.value, source, { maxResults: 1_000_000 })) { /* fails before the cross product is done */ }
+    };
+    await expect(drain()).rejects.toBeInstanceOf(TupleBudgetExceeded);
+    expect(metrics.tuplesRead).toBeLessThanOrEqual(50_000);
+  });
 });
