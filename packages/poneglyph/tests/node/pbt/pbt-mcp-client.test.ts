@@ -51,7 +51,7 @@ describe("PBT Round 9: Agents SDK MCP fuzzing, normalizeCode & client wire codec
         if (method === "POST") headers.set("content-type", "application/json");
         const init: RequestInit = method === "GET" ? { method, headers } : { method, headers, body };
         const req = new Request("https://poneglyph.test/mcp", init);
-        const res = await handleMcp(req, {}, mockCtx, okRunner, "0.6.0");
+        const res = await handleMcp(req, {}, mockCtx, okRunner, "0.7.0");
         expect(res.status).toBeGreaterThanOrEqual(200);
         expect(res.status).toBeLessThan(500);
       }),

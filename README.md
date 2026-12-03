@@ -119,6 +119,6 @@ Add a `console` block to your instance's `cloudflare.config.ts` behind Cloudflar
 
 ## Status and license
 
-`@leostera/poneglyph@0.6.0` is available on npm and experimental: minor releases before `1.0` may include breaking changes.
+`@leostera/poneglyph@0.7.0` is available on npm and experimental: minor releases before `1.0` may include breaking changes.
 
 MIT — see [LICENSE](LICENSE).
