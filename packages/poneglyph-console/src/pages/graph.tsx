@@ -337,10 +337,9 @@ function Query({ graphId, url }: { graphId: string; url: URL }) {
     history.replaceState(null, "", graphPath(graphId, "query") + `?q=${encodeURIComponent(query)}`);
     const startedAt = Date.now();
     setRun({ query, running: true, startedAt });
-    api<QueryAnswer>(graphUrl(graphId, "query"), { method: "POST", body: JSON.stringify({ query, consistency, limit: 1_000 }) }).then(
-      (answer) => setRun({ query, answer, running: false, startedAt }),
-      (error: Error) => setRun({ query, error, running: false, startedAt }),
-    );
+    void api<QueryAnswer>(graphUrl(graphId, "query"), { method: "POST", body: JSON.stringify({ query, consistency, limit: 1_000 }) })
+      .then((answer) => setRun({ query, answer, running: false, startedAt }))
+      .catch((error: unknown) => setRun({ query, error: error instanceof Error ? error : new Error(String(error)), running: false, startedAt }));
   };
   // Run a query that arrives in the URL, once.
   const ranInitial = useRef(false);

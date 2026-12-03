@@ -286,7 +286,7 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     void this.scheduleCheck().catch(() => undefined);
     if (!this.state.coloAsked) {
       this.state.coloAsked = true;
-      void fetch("https://cloudflare.com/cdn-cgi/trace").then((r) => r.text()).then((t) => (this.state.colo = /^colo=(\w+)$/m.exec(t)?.[1] ?? null)).catch(() => undefined);
+      void fetch("https://cloudflare.com/cdn-cgi/trace", { signal: AbortSignal.timeout(3_000) }).then((r) => r.text()).then((t) => (this.state.colo = /^colo=(\w+)$/m.exec(t)?.[1] ?? null)).catch(() => undefined);
     }
     const now = Date.now();
     this.countCall(now);

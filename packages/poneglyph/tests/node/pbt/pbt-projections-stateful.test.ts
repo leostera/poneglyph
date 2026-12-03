@@ -13,6 +13,7 @@ import { describe, expect, test } from "vitest";
 import {
   projectionEntityKey, type ProjectionEntityDocument, type ProjectionState,
 } from "../../../src/domain/projection.js";
+import { toJsonValue } from "../../../src/cloudflare.js";
 import { parseProjectionsConfig } from "../../../src/projection-config.js";
 import type { FactInput } from "../../../src/index.js";
 
@@ -131,7 +132,7 @@ describe("PBT Round 5B: stateful ProjectionDO R2 export convergence", () => {
                 INDEX: { type: "r2" },
                 PROJECTION_R2_0: { type: "r2" },
                 GRAPH_GRANTS: { type: "json", value: { writer: { "*": ["read", "write"] } } },
-                PROJECTIONS_CONFIG: { type: "json", value: JSON.parse(JSON.stringify(parsed.configs)) },
+                PROJECTIONS_CONFIG: { type: "json", value: toJsonValue(parsed.configs) },
                 INITIAL_PARTITIONS: { type: "text", value: "1" },
                 TOKEN_WINDOW_MS: { type: "text", value: "10000" },
                 INDEX_CHECK_MS: { type: "text", value: "600000" },

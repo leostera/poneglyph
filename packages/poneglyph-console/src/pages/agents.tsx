@@ -39,6 +39,7 @@ async function execute(code: string): Promise<Outcome> {
       credentials: "same-origin",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "execute", arguments: { code } } }),
+      signal: AbortSignal.timeout(35_000),
     });
   } catch {
     throw new ApiError(0, "The instance did not answer. If your Cloudflare Access session has expired, reload the page to sign in again.");

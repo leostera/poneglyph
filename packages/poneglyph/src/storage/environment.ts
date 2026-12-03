@@ -5,6 +5,10 @@
 import type { FactDraft } from "../domain/fact.js";
 import type { TransactionId } from "../domain/identifiers.js";
 import type {
+  ObservabilityDimension, ObservabilityFilters, ObservabilityRange, QueryStatsResponse,
+  TelemetryBatch, TrafficResponse,
+} from "../telemetry/model.js";
+import type {
   ProjectionBackfillSince, ProjectionDeadLetter, ProjectionDetail, ProjectionState,
 } from "../domain/projection.js";
 import type { StoredTx, WireFact } from "./facts.js";
@@ -241,6 +245,26 @@ export interface ProjectionRpc extends Rpc.DurableObjectBranded {
   alarm(): Promise<void>;
 }
 
+// TelemetryDO RPC contract
+
+export interface TelemetryRpc extends Rpc.DurableObjectBranded {
+  ingest(batch: TelemetryBatch): Promise<void>;
+  queryTraffic(input: Readonly<{
+    range: ObservabilityRange;
+    by: ObservabilityDimension | null;
+    filters: ObservabilityFilters;
+    allowedGraphs: readonly string[] | "*";
+    now?: number;
+  }>): Promise<TrafficResponse>;
+  queryQueries(input: Readonly<{
+    range: ObservabilityRange;
+    filters: ObservabilityFilters;
+    allowedGraphs: readonly string[] | "*";
+    now?: number;
+  }>): Promise<QueryStatsResponse>;
+  alarm(): Promise<void>;
+}
+
 // Worker bindings and settings
 
 /** The bindings storage reads. A Worker hosting graphs binds these names; the text settings are optional. */
@@ -252,6 +276,8 @@ export interface StorageEnv {
   PROJECTIONS?: DurableObjectNamespace<ProjectionRpc>;
   /** Serialized ResolvedProjectionConfig[] bound by poneglyph({ projections }). */
   PROJECTIONS_CONFIG?: unknown;
+  /** Instance-wide traffic and query-shape telemetry rollups. Optional for older test harnesses. */
+  TELEMETRY?: DurableObjectNamespace<TelemetryRpc>;
   /** Segments, manifests and the archived log. */
   INDEX: R2Bucket;
   /** Partitions a new graph starts with; it adds more as its writes grow (RFD0011). Default 16. */
@@ -340,6 +366,11 @@ export function rootStub(env: StorageEnv, graph: string) {
 export function projectionStub(env: StorageEnv, graph: string, projection: string) {
   if (env.PROJECTIONS === undefined) throw new Error("PROJECTIONS Durable Object namespace is not bound");
   return env.PROJECTIONS.get(env.PROJECTIONS.idFromName(`${graph}/projection/${projection}`), options(env));
+}
+
+export function telemetryStub(env: StorageEnv) {
+  if (env.TELEMETRY === undefined) return null;
+  return env.TELEMETRY.get(env.TELEMETRY.idFromName("instance"), options(env));
 }
 
 export function segmentStore(env: StorageEnv): SegmentStore {

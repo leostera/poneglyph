@@ -22,6 +22,7 @@ export default defineConfig({
       SHARDS: bindings.durableObject({ worker: name, exportName: "IndexShardDO" }),
       ROOTS: bindings.durableObject({ worker: name, exportName: "GraphRootDO" }),
       PROJECTIONS: bindings.durableObject({ worker: name, exportName: "ProjectionDO" }),
+      TELEMETRY: bindings.durableObject({ worker: name, exportName: "TelemetryDO" }),
       INDEX: bindings.r2({ name: `${name}-index` }),
       GRAPH_GRANTS: bindings.json({}),
       LOADER: bindings.workerLoader(),
@@ -31,6 +32,7 @@ export default defineConfig({
       IndexShardDO: exports.durableObject({ storage: "sqlite" }),
       GraphRootDO: exports.durableObject({ storage: "sqlite" }),
       ProjectionDO: exports.durableObject({ storage: "sqlite" }),
+      TelemetryDO: exports.durableObject({ storage: "sqlite" }),
     },
   },
 });

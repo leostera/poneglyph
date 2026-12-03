@@ -5,15 +5,19 @@ import { useGraphs, useInstance, type GraphSummary } from "../api.ts";
 import { compact, duration, since, whole } from "../format.ts";
 import { AsideSection, Changelog, Figure, Figures, Page, PageHeader, SearchRow, TableCard, WithAside } from "../layout.tsx";
 import { graphPath, navigate } from "../router.ts";
-import { Code, DOCS, LoadingRows, NameLink, None, Problem, SortHead, sortBy, type Sort } from "../ui.tsx";
+import { Code, DOCS, LoadingRows, NameLink, None, Problem, RELEASE, RFD, SortHead, sortBy, type Sort } from "../ui.tsx";
 
 type Key = "id" | "facts" | "segments" | "lag" | "updated";
 const keyOf = (g: GraphSummary, k: Key): string | number =>
   k === "id" ? g.id : k === "facts" ? g.facts : k === "segments" ? g.segments : k === "lag" ? g.lagMs ?? -1 : g.updatedAt;
 
 const RELEASES = [
-  { title: "Poneglyph 0.2: graphs grow on their own, and a console and an MCP endpoint, served by your instance", date: "Dec 1, 2026", href: "https://github.com/leostera/poneglyph/blob/main/docs/rfds/RFD0012-console-and-agents.md", badge: "New" },
-  { title: "Poneglyph 0.1: self-hosted instances. poneglyph create, then bind it from your Workers", date: "Nov 30, 2026", href: "https://github.com/leostera/poneglyph/blob/main/docs/rfds/RFD0009-self-hosted-instances.md" },
+  { title: "Poneglyph 0.6: Cloudflare Agents SDK /mcp server, live instance observability, and dual-solver Spock formal proofs", date: "Dec 2, 2026", href: RELEASE("v0.6.0"), badge: "New" },
+  { title: "Poneglyph 0.5: Projections console, detail view, time-range backfill, and default R2 entity paths", date: "Dec 2, 2026", href: RELEASE("v0.5.0") },
+  { title: "Poneglyph 0.4: Watermark-driven projections and built-in R2 exporter", date: "Dec 2, 2026", href: RFD("RFD0016-projections") },
+  { title: "Poneglyph 0.3: Typed fact values and Result API across RPC and client", date: "Dec 1, 2026", href: RFD("RFD0015-results") },
+  { title: "Poneglyph 0.2: Auto-growing graphs, self-hosted console, and /mcp for agents", date: "Dec 1, 2026", href: RFD("RFD0012-console-and-agents") },
+  { title: "Poneglyph 0.1: Self-hosted instances — poneglyph create, then bind from your Workers", date: "Dec 1, 2026", href: RFD("RFD0009-self-hosted-instances") },
 ] as const;
 
 export function GraphsPage() {

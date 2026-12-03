@@ -63,13 +63,13 @@ beforeAll(async () => {
   runtime = new Miniflare({ host: "127.0.0.1", port: 0, resourcePersistencePath: resolve(directory, "state"), telemetry: { enabled: false }, log: new Log(LogLevel.WARN), workers: [
     {
       config: { name: "service", manifest: module(await readFile(resolve(directory, "service.mjs"), "utf8")), compatibilityDate: "2026-10-13", compatibilityFlags: ["nodejs_compat"], env: {
-        PARTITIONS: durable("PartitionDO"), SHARDS: durable("IndexShardDO"), ROOTS: durable("GraphRootDO"), INDEX: { type: "r2" },
+        PARTITIONS: durable("PartitionDO"), SHARDS: durable("IndexShardDO"), ROOTS: durable("GraphRootDO"), TELEMETRY: durable("TelemetryDO"), INDEX: { type: "r2" },
         INITIAL_PARTITIONS: { type: "text", value: "2" }, INDEX_CHECK_MS: { type: "text", value: "600000" },
         GRAPH_GRANTS: { type: "json", value: { agent: { tasks: ["read", "write"] }, writer: { "*": ["read", "write"] }, console: { "*": ["read"] } } },
         LOADER: { type: "worker-loader" },
         CONSOLE: { type: "json", value: { hostname: HOSTNAME, teamDomain: TEAM, aud: AUD, clientId: "console", name: "my-db", bucket: "my-db-index" } },
       }, exports: {
-        PartitionDO: { type: "durable-object", storage: "sqlite" }, IndexShardDO: { type: "durable-object", storage: "sqlite" }, GraphRootDO: { type: "durable-object", storage: "sqlite" },
+        PartitionDO: { type: "durable-object", storage: "sqlite" }, IndexShardDO: { type: "durable-object", storage: "sqlite" }, GraphRootDO: { type: "durable-object", storage: "sqlite" }, TelemetryDO: { type: "durable-object", storage: "sqlite" },
       } },
       dev: { outboundService: { type: "fetcher", handler: (request) => {
         if (request.url === `https://${TEAM}/cdn-cgi/access/certs`) {
@@ -366,5 +366,39 @@ describe("the console's hostname, behind Access", () => {
     } finally {
       await bucket.delete(["graphs/working/manifest.json", "graphs/stopped/manifest.json"]);
     }
+  });
+
+  test("records live RPC, console, and MCP traffic and fingerprinted query shapes in /api/observability", async () => {
+    // Run a parameterized console query so its literal is fingerprinted into `?`.
+    const qRes = await onConsole("/api/graphs/tasks/query", {
+      method: "POST",
+      body: JSON.stringify({ query: 'app:title(T, "Ship 0.2")' }),
+    });
+    expect(qRes.status).toBe(200);
+
+    const traffic = await jsonBody<{
+      from: number;
+      to: number;
+      total: { requests: number; facts: number; p50: number | null; p99: number | null };
+      groups: { key: string; requests: number; facts: number }[];
+      dimensions: { graph: string[]; client: string[]; operation: string[]; outcome: string[] };
+    }>(await onConsole("/api/observability/traffic?range=15m&by=operation"));
+    expect(traffic.total.requests).toBeGreaterThan(0);
+    expect(traffic.total.facts).toBeGreaterThanOrEqual(6);
+    expect(traffic.total.p50).not.toBeNull();
+    expect(traffic.total.p99).not.toBeNull();
+    expect(traffic.dimensions.operation).toContain("transact");
+    expect(traffic.dimensions.operation).toContain("query");
+    expect(traffic.dimensions.client).toContain("writer");
+    expect(traffic.dimensions.client).toContain("console");
+
+    const queries = await jsonBody<{
+      queries: { graph: string; datalog: string; example: string; clients: string[]; calls: number }[];
+    }>(await onConsole("/api/observability/queries?range=15m&graph=tasks"));
+    const shaped = queries.queries.find((q) => q.datalog === "app:title(T, ?)");
+    expect(shaped).toBeDefined();
+    expect(shaped?.clients).toContain("console");
+    expect(shaped?.calls).toBeGreaterThanOrEqual(1);
+    expect(shaped?.example).toContain("Ship 0.2");
   });
 });

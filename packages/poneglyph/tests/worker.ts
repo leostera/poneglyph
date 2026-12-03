@@ -9,6 +9,7 @@ export { PartitionDO } from "../src/storage/partition.js";
 export { IndexShardDO } from "../src/storage/shard.js";
 export { GraphRootDO } from "../src/storage/root.js";
 export { ProjectionDO } from "../src/storage/projection.js";
+export { TelemetryDO } from "../src/server/telemetry-do.js";
 
 export default {
   async fetch(request: Request, env: StorageEnv): Promise<Response> {

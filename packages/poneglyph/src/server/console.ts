@@ -15,17 +15,21 @@
 //   GET  /api/graphs/:id/projections/:name/dead-letters   dead-lettered batches for a projection
 //   POST /api/graphs/:id/projections/:name/start|stop|backfill|replay|dead-letters/discard
 
+import {
+  parseObservabilityDimension, parseObservabilityRange, type ObservabilityFilters,
+} from "../telemetry/model.js";
 import { GraphError } from "../storage/operations.js";
 import { VERSION } from "../version.js";
 import type { ConsoleConfig, Viewer } from "./access.js";
 import {
   backfillProjection, describeEntity, describeTerm, discardProjectionDeadLetters, graphDetail, graphSchema, grantsOf,
-  listAllProjections, listGraphs, listProjections, makeGraph, projectionDeadLetters, projectionDetail, replayProjection,
-  runQuery, startProjection, stopProjection, type AdminEnv,
+  listAllProjections, listGraphs, listProjections, makeGraph, projectionDeadLetters, projectionDetail, queryShapeStats,
+  replayProjection, runQuery, startProjection, stopProjection, trafficStats, type AdminEnv,
 } from "./admin.js";
 import { GraphAuthorizationError } from "./authorization.js";
 import { CONSOLE_ASSETS } from "./console-assets.js";
 import { API_TYPES, EXAMPLE, EXECUTE } from "./mcp.js";
+import { outcomeOfError, recordCall } from "./telemetry.js";
 
 const ROUTE = /^\/api\/graphs\/([^/]+)(?:\/(schema|query|entities|projections)(?:\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?)?)?$/;
 const MAX_BODY_BYTES = 64_000;
@@ -83,8 +87,28 @@ function parseOptionalIdList(raw: unknown): readonly string[] | undefined {
   return ids;
 }
 
-export async function handleConsoleApi(request: Request, env: AdminEnv, config: ConsoleConfig, viewer: Viewer): Promise<Response> {
-  const path = new URL(request.url).pathname;
+function parseObservabilityFilters(params: URLSearchParams): ObservabilityFilters {
+  const graph = params.get("graph") || undefined;
+  const client = params.get("client") || undefined;
+  const operation = params.get("operation") || undefined;
+  const outcome = params.get("outcome") || undefined;
+  return {
+    ...(graph === undefined ? {} : { graph }),
+    ...(client === undefined ? {} : { client }),
+    ...(operation === undefined ? {} : { operation }),
+    ...(outcome === undefined ? {} : { outcome }),
+  };
+}
+
+export async function handleConsoleApi(
+  request: Request,
+  env: AdminEnv,
+  config: ConsoleConfig,
+  viewer: Viewer,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const path = url.pathname;
   const method = request.method;
   const client = config.clientId;
   if (path === "/api/instance") {
@@ -106,6 +130,27 @@ export async function handleConsoleApi(request: Request, env: AdminEnv, config: 
     if (method !== "GET") return problem(405, "GET only");
     return respond(() => listAllProjections(env, client));
   }
+  if (path === "/api/observability/traffic") {
+    if (method !== "GET") return problem(405, "GET only");
+    const range = parseObservabilityRange(url.searchParams.get("range"));
+    const by = parseObservabilityDimension(url.searchParams.get("by"));
+    const filters = parseObservabilityFilters(url.searchParams);
+    return respond(async () => {
+      const result = await trafficStats(env, client, range, by, filters);
+      if (result === null) throw new GraphError(404, "observability is not enabled on this instance");
+      return result;
+    });
+  }
+  if (path === "/api/observability/queries") {
+    if (method !== "GET") return problem(405, "GET only");
+    const range = parseObservabilityRange(url.searchParams.get("range"));
+    const filters = parseObservabilityFilters(url.searchParams);
+    return respond(async () => {
+      const result = await queryShapeStats(env, client, range, filters);
+      if (result === null) throw new GraphError(404, "observability is not enabled on this instance");
+      return result;
+    });
+  }
   const match = ROUTE.exec(path);
   const rawGraph = match?.[1];
   if (match === null || rawGraph === undefined) return problem(404, "no such API route");
@@ -121,15 +166,51 @@ export async function handleConsoleApi(request: Request, env: AdminEnv, config: 
       }
       throw new GraphError(405, "GET or PUT");
     }
-    if (action === "schema" && method === "GET") return match[3] === undefined ? graphSchema(env, client, graph) : describeTerm(env, client, graph, decode(match[3]));
-    if (action === "query" && method === "POST" && match[3] === undefined) {
-      const { query, consistency, limit } = await body(request);
-      if (typeof query !== "string") throw new GraphError(400, "query must be a Datalog string");
-      if (consistency !== undefined && consistency !== "own-writes" && consistency !== "snapshot") throw new GraphError(400, "consistency is own-writes or snapshot");
-      if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 10_000)) throw new GraphError(400, "limit is a whole number from 1 to 10,000");
-      return runQuery(env, client, graph, query, { ...(consistency === undefined ? {} : { consistency }), ...(limit === undefined ? {} : { limit }) });
+    if (action === "schema" && method === "GET") {
+      const started = performance.now();
+      try {
+        const answer = match[3] === undefined ? await graphSchema(env, client, graph) : await describeTerm(env, client, graph, decode(match[3]));
+        recordCall(env, ctx, { graph, client, operation: "getSchema", outcome: "ok", durationMs: performance.now() - started });
+        return answer;
+      } catch (error) {
+        recordCall(env, ctx, { graph, client, operation: "getSchema", outcome: outcomeOfError(error), durationMs: performance.now() - started });
+        throw error;
+      }
     }
-    if (action === "entities" && method === "GET" && match[3] !== undefined && match[4] === undefined) return describeEntity(env, client, graph, decode(match[3]));
+    if (action === "query" && method === "POST" && match[3] === undefined) {
+      const started = performance.now();
+      let source = "";
+      try {
+        const { query, consistency, limit } = await body(request);
+        if (typeof query !== "string") throw new GraphError(400, "query must be a Datalog string");
+        source = query;
+        if (consistency !== undefined && consistency !== "own-writes" && consistency !== "snapshot") throw new GraphError(400, "consistency is own-writes or snapshot");
+        if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 10_000)) throw new GraphError(400, "limit is a whole number from 1 to 10,000");
+        const answer = await runQuery(env, client, graph, query, { ...(consistency === undefined ? {} : { consistency }), ...(limit === undefined ? {} : { limit }) });
+        recordCall(env, ctx, {
+          graph, client, operation: "query", outcome: "ok", durationMs: performance.now() - started,
+          query: { source, rows: answer.rows.length, tuples: answer.metrics.tuplesRead },
+        });
+        return answer;
+      } catch (error) {
+        recordCall(env, ctx, {
+          graph, client, operation: "query", outcome: outcomeOfError(error), durationMs: performance.now() - started,
+          ...(source === "" ? {} : { query: { source, rows: 0, tuples: 0 } }),
+        });
+        throw error;
+      }
+    }
+    if (action === "entities" && method === "GET" && match[3] !== undefined && match[4] === undefined) {
+      const started = performance.now();
+      try {
+        const answer = await describeEntity(env, client, graph, decode(match[3]));
+        recordCall(env, ctx, { graph, client, operation: "entity", outcome: "ok", durationMs: performance.now() - started });
+        return answer;
+      } catch (error) {
+        recordCall(env, ctx, { graph, client, operation: "entity", outcome: outcomeOfError(error), durationMs: performance.now() - started });
+        throw error;
+      }
+    }
     if (action === "projections") {
       if (match[3] === undefined) {
         if (method === "GET") return listProjections(env, client, graph);

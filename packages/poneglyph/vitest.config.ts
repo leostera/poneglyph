@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 import { spockServiceBinding } from "vitest-spock/cloudflare";
+import { toJsonValue } from "./src/cloudflare.js";
 import { parseProjectionsConfig } from "./src/projection-config.js";
 
 const testProjections = parseProjectionsConfig({
@@ -61,13 +62,14 @@ export default defineConfig({
           // Tests fire the index check themselves (runDurableObjectAlarm), so none fires after a test has ended.
           INDEX_CHECK_MS: "600000",
           CACHE_ORIGIN: "https://poneglyph.test",
-          PROJECTIONS_CONFIG: JSON.parse(JSON.stringify(testProjections)),
+          PROJECTIONS_CONFIG: toJsonValue(testProjections),
         },
         durableObjects: {
           PARTITIONS: { className: "PartitionDO", useSQLite: true },
           SHARDS: { className: "IndexShardDO", useSQLite: true },
           ROOTS: { className: "GraphRootDO", useSQLite: true },
           PROJECTIONS: { className: "ProjectionDO", useSQLite: true },
+          TELEMETRY: { className: "TelemetryDO", useSQLite: true },
         },
         r2Buckets: ["INDEX", "PROJECTION_R2_0"],
         serviceBindings: {

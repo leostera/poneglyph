@@ -18,7 +18,7 @@ import { createInterface } from "node:readline";
 import { build } from "esbuild";
 import { Log, LogLevel, Miniflare } from "miniflare";
 import { createServer, type Plugin } from "vite";
-import { accessKeys, personClaims } from "../../poneglyph/tests/node/support/access-keys.ts";
+import { accessKeys, personClaims } from "./dev-keys.ts";
 import { ONE_PIECE_SCHEMA } from "./onepiece-schema.ts";
 import { queryStats, RANGES, traffic, type Dimension, type Filters, type Range } from "./sample-traffic.ts";
 

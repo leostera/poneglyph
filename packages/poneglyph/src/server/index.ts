@@ -24,11 +24,13 @@ import { describeEntity, graphDetail, listGraphs, observedSchema, runQuery } fro
 import { authorizeGraph, GraphAuthorizationError, parseIdentity, staticAuthorizer, type ClientIdentity, type GraphPermission } from "./authorization.js";
 import { handleConsoleApi, serveConsole } from "./console.js";
 import { handleMcp, normalizeCode, sandboxModule, type RunResult } from "./mcp.js";
+import { outcomeOfError, outcomeOfFailure, recordCall } from "./telemetry.js";
 
 export { PartitionDO } from "../storage/partition.js";
 export { IndexShardDO } from "../storage/shard.js";
 export { GraphRootDO } from "../storage/root.js";
 export { ProjectionDO } from "../storage/projection.js";
+export { TelemetryDO } from "./telemetry-do.js";
 export type { GraphGrants, GraphPermission } from "./authorization.js";
 
 /**
@@ -116,8 +118,9 @@ function writeOptions(input: unknown): Result<GraphWriteOptions, ReadFailure> {
   return ok(result);
 }
 
-/** What a handle may do: the graph's client, and whether the app may write to it. */
-type Access = Result<Readonly<{ client: GraphClient; write: boolean }>, ReadFailure>;
+/** What a handle may do: the graph's client, whether the app may write to it, and its caller identity. */
+type Access = Result<Readonly<{ client: GraphClient; write: boolean; clientId: string }>, ReadFailure>;
+type TelemetryContext = Readonly<{ env: StorageEnv; ctx: Pick<ExecutionContext, "waitUntil">; clientId: string }>;
 
 /**
  * A graph, for an app (RFD0015). Its operations answer results, and never throw for what they are
@@ -127,11 +130,13 @@ type Access = Result<Readonly<{ client: GraphClient; write: boolean }>, ReadFail
 export class Graph extends RpcTarget implements GraphClient {
   readonly #id: string;
   readonly #access: Access;
+  readonly #telemetry: TelemetryContext | undefined;
 
-  constructor(id: string, access: Access) {
+  constructor(id: string, access: Access, telemetry?: TelemetryContext) {
     super();
     this.#id = id;
     this.#access = access;
+    this.#telemetry = telemetry;
   }
 
   get id(): string {
@@ -139,28 +144,75 @@ export class Graph extends RpcTarget implements GraphClient {
   }
 
   async query(source: string, options?: GraphReadOptions): Promise<Result<QueryAnswer, ReadFailure>> {
+    const started = performance.now();
     const access = this.#access;
-    if (!access.ok) return access;
+    const record = (result: Result<QueryAnswer, ReadFailure>): Result<QueryAnswer, ReadFailure> => {
+      if (this.#telemetry !== undefined && this.#id !== "") {
+        const client = access.ok ? access.value.clientId : this.#telemetry.clientId;
+        recordCall(this.#telemetry.env, this.#telemetry.ctx, {
+          graph: this.#id,
+          client,
+          operation: "query",
+          outcome: result.ok ? "ok" : outcomeOfFailure(result.error),
+          durationMs: performance.now() - started,
+          ...(typeof source === "string"
+            ? { query: { source, rows: result.ok ? result.value.rows.length : 0, tuples: result.ok ? result.value.metrics.source.tuplesRead : 0 } }
+            : {}),
+        });
+      }
+      return result;
+    };
+    if (!access.ok) return record(access);
     const read = readOptions(options);
-    if (!read.ok) return read;
-    return guarded("read", () => access.value.client.query(source, read.value));
+    if (!read.ok) return record(read);
+    return record(await guarded("read", () => access.value.client.query(source, read.value)));
   }
 
   async getSchema(options?: GraphReadOptions): Promise<Result<GraphSchemaObservation, ReadFailure>> {
+    const started = performance.now();
     const access = this.#access;
-    if (!access.ok) return access;
+    const record = (result: Result<GraphSchemaObservation, ReadFailure>): Result<GraphSchemaObservation, ReadFailure> => {
+      if (this.#telemetry !== undefined && this.#id !== "") {
+        const client = access.ok ? access.value.clientId : this.#telemetry.clientId;
+        recordCall(this.#telemetry.env, this.#telemetry.ctx, {
+          graph: this.#id,
+          client,
+          operation: "getSchema",
+          outcome: result.ok ? "ok" : outcomeOfFailure(result.error),
+          durationMs: performance.now() - started,
+        });
+      }
+      return result;
+    };
+    if (!access.ok) return record(access);
     const read = readOptions(options);
-    if (!read.ok) return read;
-    return guarded("read", () => access.value.client.getSchema(read.value));
+    if (!read.ok) return record(read);
+    return record(await guarded("read", () => access.value.client.getSchema(read.value)));
   }
 
   async transact(facts: readonly FactInput[], options?: GraphWriteOptions): Promise<Result<TransactionReceipt, WriteFailure>> {
+    const started = performance.now();
     const access = this.#access;
-    if (!access.ok) return access;
-    if (!access.value.write) return err(denied(`this app's grant for graph ${this.#id} is read only`));
+    const factCount = Array.isArray(facts) ? facts.length : 0;
+    const record = (result: Result<TransactionReceipt, WriteFailure>): Result<TransactionReceipt, WriteFailure> => {
+      if (this.#telemetry !== undefined && this.#id !== "") {
+        const client = access.ok ? access.value.clientId : this.#telemetry.clientId;
+        recordCall(this.#telemetry.env, this.#telemetry.ctx, {
+          graph: this.#id,
+          client,
+          operation: "transact",
+          outcome: result.ok ? "ok" : outcomeOfFailure(result.error),
+          durationMs: performance.now() - started,
+          ...(result.ok && !result.value.replayed ? { facts: factCount } : {}),
+        });
+      }
+      return result;
+    };
+    if (!access.ok) return record(access);
+    if (!access.value.write) return record(err(denied(`this app's grant for graph ${this.#id} is read only`)));
     const write = writeOptions(options);
-    if (!write.ok) return write;
-    return guarded("write", () => access.value.client.transact(facts, write.value));
+    if (!write.ok) return record(write);
+    return record(await guarded("write", () => access.value.client.transact(facts, write.value)));
   }
 }
 
@@ -175,14 +227,24 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
     if (typeof query !== "string") return err(invalid({ path: "query", message: "expected a Datalog query string" }));
     const parsed = parseReadOptionFields(options);
     if (!parsed.ok) return parsed;
-    return new Graph(typeof graphId === "string" ? graphId : "", await this.#access(graphId)).query(query, parsed.value);
+    const telemetry: TelemetryContext = { env: this.env, ctx: this.ctx, clientId: this.#clientId() };
+    return new Graph(typeof graphId === "string" ? graphId : "", await this.#access(graphId), telemetry).query(query, parsed.value);
   }
 
   /** A handle for the graph, whatever it is given: its operations answer why they cannot run. */
   async getGraph(input: { graphId: string }): Promise<Graph> {
     const fields = parseOptions(input, ["graphId"], "graph handles");
     const graphId = fields.ok ? fields.value["graphId"] : undefined;
-    return new Graph(typeof graphId === "string" ? graphId : "", fields.ok ? await this.#access(graphId) : fields);
+    const telemetry: TelemetryContext = { env: this.env, ctx: this.ctx, clientId: this.#clientId() };
+    return new Graph(typeof graphId === "string" ? graphId : "", fields.ok ? await this.#access(graphId) : fields, telemetry);
+  }
+
+  #clientId(): string {
+    try {
+      return parseIdentity(this.ctx.props).clientId;
+    } catch {
+      return "unknown";
+    }
   }
 
   /** What this app may do with the graph, by its binding's client id and the instance's grants. Acquiring it creates no data. */
@@ -202,7 +264,7 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
       if (error instanceof GraphAuthorizationError) return err(denied(`this app has no grant to read graph ${graphId.value}`));
       throw error;
     }
-    return ok({ client: bindGraph(this.env, graphId.value), write: permissions.includes("write") });
+    return ok({ client: bindGraph(this.env, graphId.value), write: permissions.includes("write"), clientId: identity.clientId });
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -223,17 +285,28 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
     if (isRefusal(viewer)) return plain(viewer.reason, viewer.status);
     if (isCrossSiteWrite(request)) return plain("Cross-site writes are refused", 403);
     if (url.pathname === "/mcp") return handleMcp(request, this.env, this.ctx, (code) => this.#run(config.clientId, code), VERSION);
-    if (url.pathname.startsWith("/api/")) return handleConsoleApi(request, this.env, config, viewer);
+    if (url.pathname.startsWith("/api/")) return handleConsoleApi(request, this.env, config, viewer, this.ctx);
     return serveConsole(request);
   }
 
   /** Runs an agent's code in a Dynamic Worker with no network, whose only binding is the read-only API as `clientId`. */
   async #run(clientId: string, code: string): Promise<RunResult> {
+    const started = performance.now();
+    const finish = (res: RunResult): RunResult => {
+      recordCall(this.env, this.ctx, {
+        graph: "_instance",
+        client: clientId,
+        operation: "execute",
+        outcome: res.ok ? "ok" : "failed",
+        durationMs: performance.now() - started,
+      });
+      return res;
+    };
     const source = sandboxModule(normalizeCode(code));
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source)));
     const id = `${clientId}:${[...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
     const codemodeApi = getCodemodeApiFactory(this.ctx.exports);
-    if (codemodeApi === null) return { ok: false, error: "the code did not run: CodemodeApi export is unavailable", logs: [] };
+    if (codemodeApi === null) return finish({ ok: false, error: "the code did not run: CodemodeApi export is unavailable", logs: [] });
     try {
       const worker = this.env.LOADER.get(id, () => ({
         compatibilityDate: COMPATIBILITY_DATE, mainModule: "run.js", modules: { "run.js": source },
@@ -241,18 +314,18 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
         globalOutbound: null,
       }));
       const entry = worker.getEntrypoint();
-      if (!isSandboxEntrypoint(entry)) return { ok: false, error: "the code did not run: sandbox entrypoint missing run()", logs: [] };
+      if (!isSandboxEntrypoint(entry)) return finish({ ok: false, error: "the code did not run: sandbox entrypoint missing run()", logs: [] });
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<RunResult>((resolve) => {
         timer = setTimeout(() => resolve({ ok: false, error: `the code ran for more than ${RUN_TIMEOUT_MS / 1000} s`, logs: [] }), RUN_TIMEOUT_MS);
       });
       try {
-        return await Promise.race([entry.run(), timeout]);
+        return finish(await Promise.race([entry.run(), timeout]));
       } finally {
         clearTimeout(timer);
       }
     } catch (error) {
-      return { ok: false, error: `the code did not run: ${error instanceof Error ? error.message : String(error)}`, logs: [] };
+      return finish({ ok: false, error: `the code did not run: ${error instanceof Error ? error.message : String(error)}`, logs: [] });
     }
   }
 }
@@ -292,24 +365,63 @@ export class CodemodeApi extends WorkerEntrypoint<ServiceEnv> {
     const consistency = opt["consistency"];
     const limit = opt["limit"];
     return forAgents(async () => {
-      if (typeof graphId !== "string" || typeof datalog !== "string") throw new GraphError(400, "query(datalog) takes a Datalog string");
-      if (consistency !== undefined && consistency !== "own-writes" && consistency !== "snapshot") throw new GraphError(400, "consistency is own-writes or snapshot");
-      if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 10_000)) throw new GraphError(400, "limit is a whole number from 1 to 10,000");
-      const answer = await runQuery(this.env, this.#client(), graphId, datalog, { ...(consistency === undefined ? {} : { consistency }), ...(limit === undefined ? {} : { limit }) });
-      return { ...answer, rows: answer.rows.map(values) };
+      const started = performance.now();
+      const client = this.#client();
+      const graph = typeof graphId === "string" ? graphId : "";
+      const source = typeof datalog === "string" ? datalog : "";
+      try {
+        if (typeof graphId !== "string" || typeof datalog !== "string") throw new GraphError(400, "query(datalog) takes a Datalog string");
+        if (consistency !== undefined && consistency !== "own-writes" && consistency !== "snapshot") throw new GraphError(400, "consistency is own-writes or snapshot");
+        if (limit !== undefined && (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 10_000)) throw new GraphError(400, "limit is a whole number from 1 to 10,000");
+        const answer = await runQuery(this.env, client, graphId, datalog, { ...(consistency === undefined ? {} : { consistency }), ...(limit === undefined ? {} : { limit }) });
+        recordCall(this.env, this.ctx, {
+          graph: graphId, client, operation: "query", outcome: "ok", durationMs: performance.now() - started,
+          query: { source: datalog, rows: answer.rows.length, tuples: answer.metrics.tuplesRead },
+        });
+        return { ...answer, rows: answer.rows.map(values) };
+      } catch (error) {
+        if (graph !== "") {
+          recordCall(this.env, this.ctx, {
+            graph, client, operation: "query", outcome: outcomeOfError(error), durationMs: performance.now() - started,
+            ...(source === "" ? {} : { query: { source, rows: 0, tuples: 0 } }),
+          });
+        }
+        throw error;
+      }
     });
   }
   schema(graphId: unknown) {
-    return forAgents(() => observedSchema(this.env, this.#client(), String(graphId)));
+    return forAgents(async () => {
+      const started = performance.now();
+      const client = this.#client();
+      const graph = String(graphId);
+      try {
+        const answer = await observedSchema(this.env, client, graph);
+        recordCall(this.env, this.ctx, { graph, client, operation: "getSchema", outcome: "ok", durationMs: performance.now() - started });
+        return answer;
+      } catch (error) {
+        recordCall(this.env, this.ctx, { graph, client, operation: "getSchema", outcome: outcomeOfError(error), durationMs: performance.now() - started });
+        throw error;
+      }
+    });
   }
   status(graphId: unknown) {
     return forAgents(() => graphDetail(this.env, this.#client(), String(graphId)));
   }
   entity(graphId: unknown, entity: unknown) {
     return forAgents(async () => {
-      if (typeof entity !== "string") throw new GraphError(400, "entity(id) takes an entity id");
-      const described = await describeEntity(this.env, this.#client(), String(graphId), entity);
-      return { ...described, facts: described.facts.map((fact) => ({ field: fact.field, value: toValue(fact.value) })) };
+      const started = performance.now();
+      const client = this.#client();
+      const graph = String(graphId);
+      try {
+        if (typeof entity !== "string") throw new GraphError(400, "entity(id) takes an entity id");
+        const described = await describeEntity(this.env, client, graph, entity);
+        recordCall(this.env, this.ctx, { graph, client, operation: "entity", outcome: "ok", durationMs: performance.now() - started });
+        return { ...described, facts: described.facts.map((fact) => ({ field: fact.field, value: toValue(fact.value) })) };
+      } catch (error) {
+        recordCall(this.env, this.ctx, { graph, client, operation: "entity", outcome: outcomeOfError(error), durationMs: performance.now() - started });
+        throw error;
+      }
     });
   }
 }

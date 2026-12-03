@@ -2,6 +2,16 @@
   "version": 1,
   "violations": [
     {
+      "rule": "typescript/catch-log-and-continue",
+      "bindings": {},
+      "count": 2
+    },
+    {
+      "rule": "typescript/no-await-in-loop",
+      "bindings": {},
+      "count": 48
+    },
+    {
       "rule": "typescript/no-console",
       "bindings": {
         "Call": "packages/poneglyph/src/storage/root.ts#GraphRootDO.considerGrowth~e79",
@@ -44,19 +54,8 @@
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
         "Text": "https://github.com/leostera/poneglyph"
-      }
-    },
-    {
-      "rule": "typescript/no-hardcoded-urls",
-      "bindings": {
-        "Text": "https://github.com/leostera/poneglyph/blob/main/docs/rfds/RFD0009-self-hosted-instances.md"
-      }
-    },
-    {
-      "rule": "typescript/no-hardcoded-urls",
-      "bindings": {
-        "Text": "https://github.com/leostera/poneglyph/blob/main/docs/rfds/RFD0012-console-and-agents.md"
-      }
+      },
+      "count": 2
     },
     {
       "rule": "typescript/no-hardcoded-urls",
@@ -80,12 +79,6 @@
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
         "Text": "https://github.com/leostera/poneglyph/tree/main/packages/poneglyph"
-      }
-    },
-    {
-      "rule": "typescript/no-hardcoded-urls",
-      "bindings": {
-        "Text": "https://github.com/leostera/poneglyph/tree/main/packages/poneglyph#readme"
       }
     },
     {

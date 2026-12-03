@@ -114,6 +114,7 @@ export type InstanceWorker<E extends Entrypoint = Entrypoint> = {
     SHARDS: DurableObjectNamespaceBinding;
     ROOTS: DurableObjectNamespaceBinding;
     PROJECTIONS: DurableObjectNamespaceBinding;
+    TELEMETRY: DurableObjectNamespaceBinding;
     INDEX: R2BucketBinding;
     GRAPH_GRANTS: { type: "json"; value: Record<string, Record<string, string[]>> };
     LOADER: { type: "worker-loader" };
@@ -121,7 +122,7 @@ export type InstanceWorker<E extends Entrypoint = Entrypoint> = {
     CONSOLE?: { type: "json"; value: { hostname: string; teamDomain: string; aud: string; clientId: string; name: string; bucket: string } };
     PROJECTIONS_CONFIG?: { type: "json"; value: JsonValue };
   } & Record<string, InstanceBinding>;
-  exports: { PartitionDO: SqliteClass; IndexShardDO: SqliteClass; GraphRootDO: SqliteClass; ProjectionDO: SqliteClass };
+  exports: { PartitionDO: SqliteClass; IndexShardDO: SqliteClass; GraphRootDO: SqliteClass; ProjectionDO: SqliteClass; TelemetryDO: SqliteClass };
 };
 
 const WORKER_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -168,12 +169,13 @@ export function poneglyph<E extends Entrypoint>(options: PoneglyphOptions<E>): I
       IndexShardDO: { type: "durable-object", storage: "sqlite" },
       GraphRootDO: { type: "durable-object", storage: "sqlite" },
       ProjectionDO: { type: "durable-object", storage: "sqlite" },
+      TelemetryDO: { type: "durable-object", storage: "sqlite" },
     },
   };
 }
 
 
-function toJsonValue(value: unknown): JsonValue {
+export function toJsonValue(value: unknown): JsonValue {
   if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
   if (Array.isArray(value)) return value.map(toJsonValue);
   if (typeof value === "object") {
@@ -199,6 +201,7 @@ function buildInstanceEnv(input: Readonly<{
     SHARDS: { type: "durable-object", worker: input.name, exportName: "IndexShardDO" },
     ROOTS: { type: "durable-object", worker: input.name, exportName: "GraphRootDO" },
     PROJECTIONS: { type: "durable-object", worker: input.name, exportName: "ProjectionDO" },
+    TELEMETRY: { type: "durable-object", worker: input.name, exportName: "TelemetryDO" },
     INDEX: { type: "r2", name: input.bucket },
     GRAPH_GRANTS: { type: "json", value: plainGrants(input.grants) },
     // Runs the code agents send to /mcp, each in a sandbox of its own (Dynamic Workers).

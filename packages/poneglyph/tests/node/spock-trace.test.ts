@@ -10,6 +10,7 @@ import { Log, LogLevel, Miniflare } from "miniflare";
 import { describe, expect, test } from "vitest";
 import { createTrace, type TraceLine } from "vitest-spock";
 import { findSpockBinary } from "vitest-spock/node";
+import { toJsonValue } from "../../src/cloudflare.js";
 import { parseProjectionsConfig } from "../../src/projection-config.js";
 import {
   type ProjectionDeadLetter,
@@ -123,7 +124,7 @@ traceDescribe("spock trace runtime conformance", () => {
                 PROJECTIONS: { type: "durable-object", worker: "service", exportName: "ProjectionDO" },
                 INDEX: { type: "r2" },
                 GRAPH_GRANTS: { type: "json", value: { writer: { "*": ["read", "write"] } } },
-                PROJECTIONS_CONFIG: { type: "json", value: JSON.parse(JSON.stringify(parsed.configs)) },
+                PROJECTIONS_CONFIG: { type: "json", value: toJsonValue(parsed.configs) },
                 PROJECTION_WORKER_0: { type: "worker", worker: "sink", exportName: "TestProjectionSink" },
                 INITIAL_PARTITIONS: { type: "text", value: "1" },
                 TOKEN_WINDOW_MS: { type: "text", value: "10000" },

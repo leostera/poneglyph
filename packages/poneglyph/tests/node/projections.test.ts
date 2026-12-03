@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { build } from "esbuild";
 import { Log, LogLevel, Miniflare } from "miniflare";
 import { describe, expect, test } from "vitest";
-import { poneglyph } from "../../src/cloudflare.js";
+import { poneglyph, toJsonValue } from "../../src/cloudflare.js";
 import {
   projectionEntityKey, type ProjectionDeadLetter, type ProjectionDelivery, type ProjectionState,
 } from "../../src/domain/projection.js";
@@ -46,7 +46,7 @@ describe("poneglyph({ projections }) config validation & bindings", () => {
     // Shared worker + entrypoint is deduplicated onto the same binding.
     expect(worker.env["PROJECTION_WORKER_1"]).toBeUndefined();
     expect(worker.env["PROJECTION_R2_0"]).toEqual({ type: "r2", name: "my-export-bucket" });
-    const cfgValue: readonly { select: { whereEntityVar: string | null; whereFields: readonly string[] } }[] = JSON.parse(JSON.stringify(worker.env.PROJECTIONS_CONFIG?.value ?? []));
+    const cfgValue: readonly { select: { whereEntityVar: string | null; whereFields: readonly string[] } }[] = Object.assign({ v: structuredClone(worker.env.PROJECTIONS_CONFIG?.value ?? []) }).v;
     expect(cfgValue.length).toBe(3);
     expect(cfgValue[2]?.select.whereEntityVar).toBe("E");
     expect(cfgValue[2]?.select.whereFields).toEqual(["app:status"]);
@@ -185,7 +185,7 @@ test("cross-Worker RPC projection sink delivers batches, retries failures, dead-
               PROJECTIONS: { type: "durable-object", worker: "service", exportName: "ProjectionDO" },
               INDEX: { type: "r2" },
               GRAPH_GRANTS: { type: "json", value: { writer: { "*": ["read", "write"] } } },
-              PROJECTIONS_CONFIG: { type: "json", value: JSON.parse(JSON.stringify(parsed.configs)) },
+              PROJECTIONS_CONFIG: { type: "json", value: toJsonValue(parsed.configs) },
               PROJECTION_WORKER_0: { type: "worker", worker: "sink", exportName: "TestProjectionSink" },
               INITIAL_PARTITIONS: { type: "text", value: "1" },
               TOKEN_WINDOW_MS: { type: "text", value: "10000" },

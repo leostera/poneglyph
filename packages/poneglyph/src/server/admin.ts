@@ -11,9 +11,13 @@ import {
 } from "../domain/projection.js";
 import { ANNOTATIONS, below, DEFINITIONS, KINDS, labelFields, SCHEMA, schemaTerms, typeFields, VALUE_TAGS, valueType, type SchemaStatement, type SchemaTerm } from "../domain/vocabulary.js";
 import { latencyOf, type Latency } from "../domain/histogram.js";
+import type {
+  ObservabilityDimension, ObservabilityFilters, ObservabilityRange, QueryStatsResponse, TrafficResponse,
+} from "../telemetry/model.js";
 import { epochEndMs } from "../storage/keys.js";
 import type { FlushStat } from "../storage/shard.js";
-import { projectionStub, type StorageEnv } from "../storage/environment.js";
+import { projectionStub, telemetryStub, type StorageEnv } from "../storage/environment.js";
+import { flushTelemetry } from "./telemetry.js";
 import { readManifest } from "../storage/manifest.js";
 import { createGraph, GraphError, query, schema, status, type CreatedGraph } from "../storage/operations.js";
 import { ALL_GRAPHS, authorizeGraph, GraphAuthorizationError, parseGrants, staticAuthorizer, type GraphPermission } from "./authorization.js";
@@ -179,7 +183,7 @@ export async function runQuery(env: AdminEnv, clientId: string, graphId: string,
   const m = answer.metrics;
   return {
     rows: answer.rows, truncated: answer.truncated === true, watermark: answer.watermark,
-    metrics: { totalMs: m.totalMs, manifestMs: m.manifestMs, tailMs: m.tailMs, evaluationMs: m.evaluationMs, waitedMs: m.waitedMs, restarts: m.restarts, segmentsTouched: m.source.segmentsTouched },
+    metrics: { totalMs: m.totalMs, manifestMs: m.manifestMs, tailMs: m.tailMs, evaluationMs: m.evaluationMs, waitedMs: m.waitedMs, restarts: m.restarts, segmentsTouched: m.source.segmentsTouched, tuplesRead: m.source.tuplesRead },
   };
 }
 
@@ -565,4 +569,44 @@ export async function discardProjectionDeadLetters(
   return projectionStub(env, graphId, name).discardDeadLetters({
     graph: graphId, projection: name, ...(deliveryIds === undefined ? {} : { deliveryIds }),
   });
+}
+
+function readableGraphsFor(env: AdminEnv, clientId: string): readonly string[] | "*" {
+  const clientGrants = parseGrants(env.GRAPH_GRANTS).get(clientId);
+  if (clientGrants === undefined) return [];
+  const wildcard = clientGrants.get(ALL_GRAPHS);
+  if (wildcard !== undefined && wildcard.includes("read")) return "*";
+  const allowed: string[] = [];
+  for (const [graph, perms] of clientGrants) {
+    if (graph !== ALL_GRAPHS && perms.includes("read")) allowed.push(graph);
+  }
+  if (allowed.length > 0) allowed.push("_instance");
+  return allowed;
+}
+
+/** Traffic rollups for the graphs this client may read, or null when telemetry is not bound. */
+export async function trafficStats(
+  env: AdminEnv,
+  clientId: string,
+  range: ObservabilityRange,
+  by: ObservabilityDimension | null,
+  filters: ObservabilityFilters,
+): Promise<TrafficResponse | null> {
+  const stub = telemetryStub(env);
+  if (stub === null) return null;
+  await flushTelemetry(env);
+  return stub.queryTraffic({ range, by, filters, allowedGraphs: readableGraphsFor(env, clientId) });
+}
+
+/** Query-shape rollups for the graphs this client may read, or null when telemetry is not bound. */
+export async function queryShapeStats(
+  env: AdminEnv,
+  clientId: string,
+  range: ObservabilityRange,
+  filters: ObservabilityFilters,
+): Promise<QueryStatsResponse | null> {
+  const stub = telemetryStub(env);
+  if (stub === null) return null;
+  await flushTelemetry(env);
+  return stub.queryQueries({ range, filters, allowedGraphs: readableGraphsFor(env, clientId) });
 }

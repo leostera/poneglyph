@@ -5,8 +5,10 @@ import type { ReactNode, Ref } from "react";
 import type { Value as FactValue } from "./api.ts";
 import { graphPath } from "./router.ts";
 
-export const DOCS = "https://github.com/leostera/poneglyph/tree/main/packages/poneglyph#readme";
-export const RFD = (n: string): string => `https://github.com/leostera/poneglyph/blob/main/docs/rfds/${n}.md`;
+const REPO = "https://github.com/leostera/poneglyph";
+export const DOCS = `${REPO}/tree/main/packages/poneglyph#readme`;
+export const RFD = (n: string): string => `${REPO}/blob/main/docs/rfds/${n}.md`;
+export const RELEASE = (tag: string): string => `${REPO}/releases/tag/${tag}`;
 
 /** Highlighting for the code the console shows. Shiki loads in the background; code reads as plain text until then. */
 export function Highlighting({ children }: { children: ReactNode }) {
