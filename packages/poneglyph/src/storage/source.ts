@@ -5,7 +5,8 @@
 // EAV block of the field. Blocks and the entries inside them are found by binary search. Every write of a tuple sorts under the same prefix, so a scan sees all
 // of them and keeps each tuple whose last write in key order asserts it.
 
-import type { FactLookup, FactSource, FactTuple } from "../datalog/fact-source.js";
+import type { FactLookup, FactSource, FactTuple, FieldIndex } from "../datalog/fact-source.js";
+import type { Uri } from "../domain/identifiers.js";
 import { boundValue, factValueToDatalogValues, matchedItem, referenceValue, sameDatalogValue } from "../datalog/value.js";
 import { MAX_QUERY_TUPLES } from "./constants.js";
 import { BUCKETS, bucketOf, compareFacts, lastWrites, tupleKey, type IndexedFact } from "./facts.js";
@@ -14,6 +15,12 @@ import {
   aveEntriesOf, aveEntry, avePrefix, blocksFor, BOUND_CHARS, eavFact, eavPrefix, entriesUnder, readBlock, readHeader, segmentMayHold,
   type AveEntry, type BlockRef, type ReadMetrics, type Section, type SegmentRef, type SegmentStore,
 } from "./segment.js";
+
+/**
+ * What a scan by entity costs, in entries of a whole-field scan: a field is read whole for a join
+ * when that reads fewer entries than this many per lookup it saves (measured on the onepiece index).
+ */
+const LOOKUP_ENTRIES = 3;
 
 export class TupleBudgetExceeded extends Error {
   constructor() {
@@ -26,6 +33,8 @@ export type SourceMetrics = ReadMetrics & { scans: number; tuplesRead: number; s
 
 export class SegmentFactSource implements FactSource {
   private readonly maxTs: number;
+  /** The fields this query has read whole, by entity, for joins. */
+  private readonly indexes = new Map<string, Promise<FieldIndex>>();
 
   constructor(
     private readonly store: SegmentStore,
@@ -55,6 +64,37 @@ export class SegmentFactSource implements FactSource {
     }
   }
 
+  async fieldIndex(lookup: Readonly<{ field: Uri; lookups: number }>, signal?: AbortSignal): Promise<FieldIndex | null> {
+    const field: string = lookup.field;
+    const held = this.indexes.get(field);
+    if (held !== undefined) return held;
+    const entries = await this.entriesOf(field);
+    if (entries > lookup.lookups * LOOKUP_ENTRIES || this.metrics.tuplesRead + entries > MAX_QUERY_TUPLES) return null;
+    const index = this.readIndex(field, signal);
+    this.indexes.set(field, index);
+    return index;
+  }
+
+  /** At most how many writes a whole scan of `field` reads: its blocks' entries, and the caller's writes. */
+  private async entriesOf(field: string): Promise<number> {
+    const prefix = eavPrefix(field);
+    const headers = await Promise.all(this.refsOf(field).map((ref) => readHeader(this.store, ref, this.metrics)));
+    const stored = headers.reduce((n, header) => n + blocksFor(header.eav, prefix).reduce((m, b) => m + b.entries, 0), 0);
+    return stored + this.tail.filter((f) => f.field === field).length;
+  }
+
+  private async readIndex(field: string, signal: AbortSignal | undefined): Promise<FieldIndex> {
+    this.metrics.scans++;
+    const writes = await this.read("eav", field, eavPrefix(field), signal, () => true, false);
+    const index = new Map<string, FactTuple[]>();
+    for (const tuple of this.fromEav(writes, {})) {
+      const tuples = index.get(tuple.entity.value);
+      if (tuples === undefined) index.set(tuple.entity.value, [tuple]);
+      else tuples.push(tuple);
+    }
+    return index;
+  }
+
   /** A field's active facts at the watermark, with the caller's own writes: what the schema reads when tag counts leave a tag open. */
   async activeFacts(field: string, signal?: AbortSignal): Promise<IndexedFact[]> {
     this.metrics.scans++;
@@ -70,7 +110,7 @@ export class SegmentFactSource implements FactSource {
   private async read(section: "eav", field: string, prefix: string, signal: AbortSignal | undefined, keep: (f: IndexedFact) => boolean, point: boolean): Promise<IndexedFact[]>;
   private async read(section: "ave", field: string, prefix: string, signal: AbortSignal | undefined, keep: undefined, point: boolean): Promise<unknown[]>;
   private async read(section: Section, field: string, prefix: string, signal: AbortSignal | undefined, keep: ((f: IndexedFact) => boolean) | undefined, point: boolean): Promise<unknown[]> {
-    const refs = (this.segments[String(bucketOf(field, BUCKETS))] ?? []).filter((r) => r.minEpoch <= epochOf(this.maxTs));
+    const refs = this.refsOf(field);
     const plans = await Promise.all(refs.map(async (ref): Promise<Readonly<{ ref: SegmentRef; wanted: readonly BlockRef[] }>> => {
       const header = await readHeader(this.store, ref, this.metrics);
       if (point && !segmentMayHold(header, section, prefix)) {
@@ -100,7 +140,12 @@ export class SegmentFactSource implements FactSource {
     return [...facts, ...this.tail.filter((f) => f.field === field && keep(f))];
   }
 
-  private *fromEav(writes: readonly IndexedFact[], lookup: FactLookup): Iterable<FactTuple> {
+  /** The segments of the field's bucket that hold writes at or below the watermark. */
+  private refsOf(field: string): readonly SegmentRef[] {
+    return (this.segments[String(bucketOf(field, BUCKETS))] ?? []).filter((r) => r.minEpoch <= epochOf(this.maxTs));
+  }
+
+  private *fromEav(writes: readonly IndexedFact[], lookup: Readonly<{ value?: FactLookup["value"] }>): Iterable<FactTuple> {
     for (const f of lastWrites(writes)) {
       if (f.retraction) continue;
       const entity = referenceValue(f.entity);

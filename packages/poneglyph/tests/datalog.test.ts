@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { parseFactDraft } from "../src/domain/fact.js";
 import type { FactDraft } from "../src/domain/fact.js";
-import type { FactSource } from "../src/datalog/fact-source.js";
+import type { FactSource, FactTuple, FieldIndex } from "../src/datalog/fact-source.js";
+import type { Uri } from "../src/domain/identifiers.js";
 import { parseDatalogQuery } from "../src/datalog/parser.js";
 import type { DatalogValue } from "../src/datalog/value.js";
 import { evaluateDatalog, QueryResultLimitExceeded, type Binding } from "../src/datalog/evaluator.js";
@@ -320,5 +321,31 @@ describe("bounded positive Datalog subset", () => {
     const rows = evaluateDatalog(query, source, { maxResults: 1 });
 
     await expect(collect(rows)).rejects.toBeInstanceOf(QueryResultLimitExceeded);
+  });
+
+  it("joins over a field index across batches, in the order lookups per entity give", async () => {
+    // More entities than one batch of bindings holds, each with a name and two kinds, some without.
+    const facts = Array.from({ length: 5_000 }, (_, i) => [
+      fact(`app:e:${i}`, "app:name", { type: "text", value: `entity ${i}` }),
+      ...(i % 7 === 0 ? [] : [fact(`app:e:${i}`, "app:kind", { type: "text", value: `kind ${i % 3}` }), fact(`app:e:${i}`, "app:kind", { type: "text", value: "any" })]),
+    ]).flat();
+    const lookups: string[] = [];
+    class Indexed extends InMemoryFactSource {
+      async fieldIndex(lookup: Readonly<{ field: Uri; lookups: number }>): Promise<FieldIndex | null> {
+        lookups.push(`${lookup.field} ${lookup.lookups}`);
+        const index = new Map<string, FactTuple[]>();
+        for await (const tuple of this.scan({ field: lookup.field })) index.set(tuple.entity.value, [...(index.get(tuple.entity.value) ?? []), tuple]);
+        return index;
+      }
+    }
+    const query = unwrap(parseDatalogQuery(`app:name(S, N), app:kind(S, K), K = "any"`));
+    const rows = (bindings: Binding[]) => bindings.map((b) => [stringValue(b, "S"), stringValue(b, "N"), stringValue(b, "K")].join(" | "));
+    const indexed = rows(await collect(evaluateDatalog(query, new Indexed(facts), { maxResults: 100_000 })));
+    const perEntity = rows(await collect(evaluateDatalog(query, new InMemoryFactSource(facts), { maxResults: 100_000 })));
+
+    expect(indexed).toEqual(perEntity);
+    expect(indexed).toHaveLength(5_000 - Math.ceil(5_000 / 7));
+    // Batches of 256, then 4,096 bindings: the kinds' index served each, asked with the lookups so far.
+    expect(lookups).toEqual(["app:kind 256", "app:kind 4352", "app:kind 5000"]);
   });
 });

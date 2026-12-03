@@ -1,5 +1,5 @@
 import type { BuiltinName, DatalogQuery, FactClause, Term } from "./ast.js";
-import type { FactSource, FactTuple } from "./fact-source.js";
+import type { FactSource, FactTuple, FieldIndex } from "./fact-source.js";
 import { compareDatalogValues, equalDatalogValues, sameDatalogValue, type BoundValue, type DatalogValue } from "./value.js";
 
 /** A variable's value: the fact value of the first atom that bound it, with what it matches by. */
@@ -13,6 +13,13 @@ export type EvaluationOptions = Readonly<{
 const DEFAULT_MAX_RESULTS = 10_000;
 const MAX_CONCURRENT_FINAL_SCANS = 4;
 const MAX_FINAL_JOIN_BINDINGS = 16;
+/**
+ * Bindings handed from one atom to the next at a time: a first batch small enough that a caller who
+ * wants a few rows waits for few lookups, then batches big enough that a join sees how many lookups
+ * it would make.
+ */
+const FIRST_BATCH_BINDINGS = 256;
+const BATCH_BINDINGS = 4_096;
 
 export class QueryResultLimitExceeded extends Error {
   constructor(readonly maxResults: number) {
@@ -67,7 +74,7 @@ async function* evaluateQueryFacts(
     else yield* evaluateFinalJoinConcurrently(clauses, facts, signal);
     return;
   }
-  yield* evaluateFacts(clauses, facts, signal, 0, new Map<string, BoundValue>());
+  yield* evaluateClauses(clauses, facts, signal);
 }
 
 function canScanFinalJoinConcurrently(clauses: readonly FactClause[]): boolean {
@@ -95,7 +102,7 @@ async function* evaluateFinalJoinConcurrently(
 ): AsyncGenerator<Binding> {
   const final = clauses[2];
   if (!final) return;
-  const prefix = evaluateFacts(clauses.slice(0, -1), facts, signal, 0, new Map<string, BoundValue>())[Symbol.asyncIterator]();
+  const prefix = evaluateClauses(clauses.slice(0, -1), facts, signal)[Symbol.asyncIterator]();
   let prefixDone = false;
 
   try {
@@ -145,7 +152,7 @@ async function* evaluateFinalJoinBatched(
   const scanValues = facts.scanValues;
   if (!final || final.value.kind !== "variable" || !scanValues) return;
   const bindingsByValue = new Map<string, {value: DatalogValue; bindings: Binding[]}>();
-  const prefix = evaluateFacts(clauses.slice(0, -1), facts, signal, 0, new Map<string, BoundValue>())[Symbol.asyncIterator]();
+  const prefix = evaluateClauses(clauses.slice(0, -1), facts, signal)[Symbol.asyncIterator]();
   let prefixDone = false;
   let bufferedBindings = 0;
 
@@ -210,30 +217,98 @@ async function collectFinalMatches(
   return matches;
 }
 
-async function* evaluateFacts(
-  clauses: readonly FactClause[],
-  facts: FactSource,
-  signal: AbortSignal | undefined,
-  clauseIndex: number,
-  binding: Map<string, BoundValue>,
+/**
+ * The atoms joined left to right, over batches of bindings, in the order a nested loop would give
+ * them: each binding's matches in scan order, before the next binding's. An atom whose entity the
+ * bindings fix reads its field's index when the source has one worth reading, else scans per binding.
+ */
+async function* evaluateClauses(
+  clauses: readonly FactClause[], facts: FactSource, signal: AbortSignal | undefined,
+): AsyncGenerator<Binding> {
+  let bindings: AsyncIterable<Binding> = start();
+  for (const clause of clauses) bindings = joinClause(clause, batched(bindings), facts, signal);
+  yield* bindings;
+}
+
+async function* start(): AsyncGenerator<Binding> {
+  yield new Map<string, BoundValue>();
+}
+
+async function* batched(bindings: AsyncIterable<Binding>): AsyncGenerator<readonly Binding[]> {
+  let batch: Binding[] = [];
+  let size = FIRST_BATCH_BINDINGS;
+  for await (const binding of bindings) {
+    batch.push(binding);
+    if (batch.length === size) {
+      yield batch;
+      batch = [];
+      size = BATCH_BINDINGS;
+    }
+  }
+  if (batch.length > 0) yield batch;
+}
+
+async function* joinClause(
+  clause: FactClause, batches: AsyncIterable<readonly Binding[]>, facts: FactSource, signal: AbortSignal | undefined,
+): AsyncGenerator<Binding> {
+  // The lookups by entity this atom has needed so far, this batch's included: the source reads the
+  // field whole once they cost more than that would.
+  let lookups = 0;
+  for await (const batch of batches) {
+    const entities = boundEntities(clause, batch);
+    lookups += entities === null ? 0 : new Set(entities).size;
+    yield* joinBatch(clause, batch, entities, lookups, facts, signal);
+  }
+}
+
+async function* joinBatch(
+  clause: FactClause, batch: readonly Binding[], entities: readonly (string | null)[] | null, lookups: number,
+  facts: FactSource, signal: AbortSignal | undefined,
 ): AsyncGenerator<Binding> {
   throwIfAborted(signal);
-  if (clauseIndex === clauses.length) {
-    yield new Map(binding);
-    return;
+  const index = entities === null || facts.fieldIndex === undefined ? null : await facts.fieldIndex({field: clause.predicate, lookups}, signal);
+  if (entities !== null && index !== null) yield* probe(clause, batch, entities, index);
+  else yield* scanEach(clause, batch, facts, signal);
+}
+
+/** Each binding's entity for this atom, as a lookup would use it (null: not text, so nothing matches); null if the atom's entity is not a variable these bindings fix. */
+function boundEntities(clause: FactClause, batch: readonly Binding[]): (string | null)[] | null {
+  if (clause.entity.kind !== "variable") return null;
+  const name = clause.entity.name;
+  const entities: (string | null)[] = [];
+  for (const binding of batch) {
+    const value = binding.get(name);
+    if (value === undefined) return null;
+    entities.push(value.type === "string" ? value.value : null);
   }
+  return entities;
+}
 
-  const clause = clauses[clauseIndex];
-  if (clause === undefined) return;
-  const lookup = lookupFor(clause, binding);
+function* probe(clause: FactClause, batch: readonly Binding[], entities: readonly (string | null)[], index: FieldIndex): Generator<Binding> {
+  for (const [i, binding] of batch.entries()) {
+    const entity = entities[i];
+    const tuples = entity === null || entity === undefined ? undefined : index.get(entity);
+    if (tuples === undefined) continue;
+    for (const tuple of tuples) {
+      const next = new Map(binding);
+      if (unify(clause.entity, tuple.entity, next) && unify(clause.value, tuple.value, next)) yield next;
+    }
+  }
+}
 
-  for await (const tuple of facts.scan(lookup, signal)) {
+async function* scanEach(
+  clause: FactClause, batch: readonly Binding[], facts: FactSource, signal: AbortSignal | undefined,
+): AsyncGenerator<Binding> {
+  for (const binding of batch) yield* extendByScan(clause, binding, facts, signal);
+}
+
+async function* extendByScan(
+  clause: FactClause, binding: Binding, facts: FactSource, signal: AbortSignal | undefined,
+): AsyncGenerator<Binding> {
+  for await (const tuple of facts.scan(lookupFor(clause, binding), signal)) {
     throwIfAborted(signal);
-    const nextBinding = new Map(binding);
-    if (!unify(clause.entity, tuple.entity, nextBinding)) continue;
-    if (!unify(clause.value, tuple.value, nextBinding)) continue;
-
-    yield* evaluateFacts(clauses, facts, signal, clauseIndex + 1, nextBinding);
+    const next = new Map(binding);
+    if (unify(clause.entity, tuple.entity, next) && unify(clause.value, tuple.value, next)) yield next;
   }
 }
 
