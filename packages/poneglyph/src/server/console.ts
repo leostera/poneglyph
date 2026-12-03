@@ -27,7 +27,7 @@ import {
   replayProjection, runQuery, startProjection, stopProjection, trafficStats, type AdminEnv,
 } from "./admin.js";
 import { GraphAuthorizationError } from "./authorization.js";
-import { CONSOLE_ASSETS } from "./console-assets.js";
+import type { ConsoleAsset } from "./console-assets.js";
 import { API_TYPES, EXAMPLE, EXECUTE } from "./mcp.js";
 import { outcomeOfError, recordCall } from "./telemetry.js";
 
@@ -272,8 +272,8 @@ const SECURITY_HEADERS = {
   "referrer-policy": "same-origin",
 };
 
-function asset(name: string): Response | null {
-  const file = CONSOLE_ASSETS[name];
+function asset(assets: Readonly<Record<string, ConsoleAsset>>, name: string): Response | null {
+  const file = assets[name];
   if (file === undefined) return null;
   const bytes = file.base64 ? Uint8Array.from(atob(file.body), (c) => c.charCodeAt(0)) : file.body;
   // Built files carry their hash in their names, so they never change under one.
@@ -281,9 +281,13 @@ function asset(name: string): Response | null {
   return new Response(bytes, { headers: { "content-type": file.type, "cache-control": cache, ...SECURITY_HEADERS } });
 }
 
-/** The console's files, and its page for every other path: the app routes in the browser. */
-export function serveConsole(request: Request): Response {
+/**
+ * The console's files, and its page for every other path: the app routes in the browser. The files
+ * load on the first request for one: they are most of the package, and the console's API needs none.
+ */
+export async function serveConsole(request: Request): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET, HEAD" } });
   const path = new URL(request.url).pathname;
-  return asset(path) ?? asset("/index.html") ?? new Response("The console was not built into this package\n", { status: 500 });
+  const { CONSOLE_ASSETS } = await import("./console-assets.js");
+  return asset(CONSOLE_ASSETS, path) ?? asset(CONSOLE_ASSETS, "/index.html") ?? new Response("The console was not built into this package\n", { status: 500 });
 }

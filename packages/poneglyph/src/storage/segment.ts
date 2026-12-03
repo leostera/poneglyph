@@ -18,7 +18,6 @@
 
 import { factValueToDatalogValues, type DatalogValue } from "../datalog/value.js";
 import type { FactValue } from "../domain/fact-value.js";
-import { inBackground } from "./environment.js";
 import { canonicalValue, compareFacts, fromWire, lastWrites, toWire, type IndexedFact } from "./facts.js";
 import { epochOf } from "./keys.js";
 
@@ -154,8 +153,15 @@ export function entriesUnder(section: Section, entries: readonly unknown[], pref
     if (lead(entries[mid]) < prefix) lo = mid + 1;
     else hi = mid;
   }
+  // The run under the prefix starts at lo, and ends at the first entry after it that is not under
+  // it: a binary search too, so a scan of a whole field builds a few leads a block, not one an entry.
   let end = lo;
-  while (end < entries.length && lead(entries[end]).startsWith(prefix)) end++;
+  hi = entries.length;
+  while (end < hi) {
+    const mid = (end + hi) >>> 1;
+    if (lead(entries[mid]).startsWith(prefix)) end = mid + 1;
+    else hi = mid;
+  }
   return entries.slice(lo, end);
 }
 
@@ -290,8 +296,11 @@ export function encodeSegment(facts: readonly IndexedFact[], watermark: number):
 /** Where segments are read from: R2, behind the data center's cache when there is one. */
 export type SegmentStore = Readonly<{
   r2: R2Bucket;
-  /** A URL on the Worker's zone per byte range, for the Cache API. Segments never change, so entries never go stale. */
-  cacheKey: ((name: string, offset: number, length: number) => string) | null;
+  /**
+   * The data center's cache: a URL on the Worker's zone per byte range, for the Cache API, and how
+   * to fill it after the answer. Segments never change, so entries never go stale.
+   */
+  colo: Readonly<{ key: (name: string, offset: number, length: number) => string; fillLater: (fill: () => Promise<unknown>) => void }> | null;
 }>;
 
 /** `cacheHits`: this isolate's memory. `edgeHits`: the data center's cache. `r2Gets`: reads from R2. */
@@ -302,8 +311,8 @@ export function emptyReadMetrics(): ReadMetrics {
 }
 
 async function readRange(store: SegmentStore, name: string, offset: number, length: number, metrics: ReadMetrics): Promise<string> {
-  const cache = store.cacheKey !== null && typeof caches !== "undefined" ? caches.default : null;
-  const key = store.cacheKey?.(name, offset, length);
+  const cache = store.colo !== null && typeof caches !== "undefined" ? caches.default : null;
+  const key = store.colo?.key(name, offset, length);
   if (cache && key) {
     const hit = await cache.match(key);
     if (hit) {
@@ -318,7 +327,7 @@ async function readRange(store: SegmentStore, name: string, offset: number, leng
   metrics.bytesRead += length;
   if (cache && key) {
     // After the answer: the query has the bytes, and a colo that misses them reads R2 again.
-    inBackground(() => cache.put(key, new Response(text, { headers: { "cache-control": "public, max-age=604800, immutable" } })));
+    store.colo?.fillLater(() => cache.put(key, new Response(text, { headers: { "cache-control": "public, max-age=604800, immutable" } })));
   }
   return text;
 }

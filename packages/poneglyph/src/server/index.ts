@@ -22,9 +22,16 @@ import { COMPATIBILITY_DATE, VERSION } from "../version.js";
 import { authenticate, consoleConfig, isCrossSiteWrite, isRefusal } from "./access.js";
 import { describeEntity, graphDetail, listGraphs, observedSchema, runQuery } from "./admin.js";
 import { authorizeGraph, GraphAuthorizationError, parseIdentity, staticAuthorizer, type ClientIdentity, type GraphPermission } from "./authorization.js";
-import { handleConsoleApi, serveConsole } from "./console.js";
-import { handleMcp, normalizeCode, sandboxModule, type RunResult } from "./mcp.js";
+import type { RunResult } from "./mcp.js";
 import { outcomeOfError, outcomeOfFailure, recordCall } from "./telemetry.js";
+
+/**
+ * /mcp and the console load on first use: the MCP SDK and the console's files are most of the
+ * bundle, and apps' calls over RPC, most of what an instance serves, use neither, so an isolate
+ * started for one does not run them.
+ */
+const loadMcp = () => import("./mcp.js");
+const loadConsole = () => import("./console.js");
 
 export { PartitionDO } from "../storage/partition.js";
 export { IndexShardDO } from "../storage/shard.js";
@@ -279,16 +286,18 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
       } catch {
         return plain("Graph access denied", 403);
       }
-      return url.pathname === "/mcp" ? handleMcp(request, this.env, this.ctx, (code) => this.#run(clientId, code), VERSION) : plain("Not found", 404);
+      if (url.pathname !== "/mcp") return plain("Not found", 404);
+      return (await loadMcp()).handleMcp(request, this.env, this.ctx, (code) => this.#run(clientId, code), VERSION);
     }
     const config = consoleConfig(this.env.CONSOLE);
     if (config === null || url.hostname !== config.hostname) return plain("Not found", 404);
     const viewer = await authenticate(request, config);
     if (isRefusal(viewer)) return plain(viewer.reason, viewer.status);
     if (isCrossSiteWrite(request)) return plain("Cross-site writes are refused", 403);
-    if (url.pathname === "/mcp") return handleMcp(request, this.env, this.ctx, (code) => this.#run(config.clientId, code), VERSION);
-    if (url.pathname.startsWith("/api/")) return handleConsoleApi(request, this.env, config, viewer, this.ctx);
-    return serveConsole(request);
+    if (url.pathname === "/mcp") return (await loadMcp()).handleMcp(request, this.env, this.ctx, (code) => this.#run(config.clientId, code), VERSION);
+    const routes = await loadConsole();
+    if (url.pathname.startsWith("/api/")) return routes.handleConsoleApi(request, this.env, config, viewer, this.ctx);
+    return routes.serveConsole(request);
   }
 
   /** Runs an agent's code in a Dynamic Worker with no network, whose only binding is the read-only API as `clientId`. */
@@ -304,6 +313,7 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
       });
       return res;
     };
+    const { normalizeCode, sandboxModule } = await loadMcp();
     const source = sandboxModule(normalizeCode(code));
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source)));
     const id = `${clientId}:${[...digest.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;

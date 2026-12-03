@@ -368,12 +368,14 @@ function parseQueryAnswer(input: Record<string, unknown>): Result<QueryAnswer, s
   return ok({ rows: bindings, watermark, consistency: consistency.value, readToken: encodeReadToken(parsedToken.value), metrics: metrics.value });
 }
 
-/** A row of storage's own fact values, as JavaScript values. */
+/** A row of storage's own fact values, as JavaScript values. Its keys are variables, which start with a capital letter. */
 function valuesOf(row: Readonly<Record<string, FactValue>>): QueryBinding {
-  const binding: [string, Value][] = [];
-  for (const [variable, value] of Object.entries(row)) binding.push([variable, toValue(value)]);
-  // fromEntries defines each variable as its own property, whatever its name.
-  return Object.fromEntries(binding);
+  const binding: Record<string, Value> = {};
+  for (const variable in row) {
+    const value = row[variable];
+    if (value !== undefined) binding[variable] = toValue(value);
+  }
+  return binding;
 }
 
 /** A row's bindings as JavaScript values, as plain objects, so an answer crosses RPC as it is; null if it is not a row. */

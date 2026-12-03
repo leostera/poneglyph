@@ -52,7 +52,7 @@ function mockSegmentStore(objects: Map<string, Uint8Array>): SegmentStore {
       };
     },
   });
-  return { r2, cacheKey: null };
+  return { r2, colo: null };
 }
 
 function oracleEvalActive(queryText: string, active: readonly IndexedFact[]): string[] {

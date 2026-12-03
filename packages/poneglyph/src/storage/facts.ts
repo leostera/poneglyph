@@ -58,8 +58,9 @@ function canonical(value: FactValue): unknown {
   }
 }
 
+/** A tuple's identity, for telling its writes apart in memory: each part after its length, so no two tuples share one. */
 export function tupleKey(f: Pick<IndexedFact, "source" | "entity" | "field" | "value">): string {
-  return JSON.stringify([f.source, f.entity, f.field, canonicalValue(f.value)]);
+  return `${f.source.length}:${f.source}${f.entity.length}:${f.entity}${f.field.length}:${f.field}${canonicalValue(f.value)}`;
 }
 
 /** Each tuple's last write in key order, retractions included. */

@@ -18,7 +18,7 @@ import type { QueryMetrics } from "../domain/query-metrics.js";
 import { encodeReadToken, newReadToken, parseConsistency, type Consistency, type ReadToken, type ReadTokenState } from "../domain/read-token.js";
 import { MAX_SCHEMA_FIELDS, type ObservedField } from "../domain/schema-observation.js";
 import { parseDatalogQuery } from "../datalog/parser.js";
-import { evaluateDatalog, QueryResultLimitExceeded } from "../datalog/evaluator.js";
+import { evaluateDatalog, QueryResultLimitExceeded, type Binding } from "../datalog/evaluator.js";
 import {
   MAX_CLOCK_AHEAD_EPOCHS, MAX_QUERY_RESPONSE_BYTES, MAX_QUERY_RESULTS, MAX_READ_RESTARTS, MAX_TRANSACTION_BYTES,
   MAX_TRANSACTION_FACTS, QUERY_TIMEOUT_MS, SNAPSHOT_WAIT_MS,
@@ -378,6 +378,13 @@ export async function query(env: StorageEnv, graphInput: string, body: QueryBody
   return (await serveQuery(env, graphInput, body, options)).answer;
 }
 
+/** A binding as a row: each variable's fact value. Variables start with a capital letter, so none is a name objects inherit. */
+function rowOf(binding: Binding): QueryRow {
+  const row: Record<string, FactValue> = {};
+  for (const [variable, value] of binding) row[variable] = value.fact;
+  return row;
+}
+
 /** `query`, with its rows' JSON when it made it. */
 export async function serveQuery(env: StorageEnv, graphInput: string, body: QueryBody, options: QueryRunOptions = {}): Promise<ServedQuery> {
   const started = Date.now();
@@ -434,7 +441,7 @@ export async function serveQuery(env: StorageEnv, graphInput: string, body: Quer
         truncated = true;
         break;
       }
-      rows.push(Object.fromEntries([...binding].map(([variable, value]) => [variable, value.fact])));
+      rows.push(rowOf(binding));
     }
   } catch (error) {
     if (error instanceof QueryResultLimitExceeded || error instanceof TupleBudgetExceeded) throw new GraphError(413, error.message);

@@ -394,7 +394,7 @@ export function segmentStore(env: StorageEnv): SegmentStore {
   const origin = env.CACHE_ORIGIN ?? "";
   return {
     r2: env.INDEX,
-    cacheKey: origin === "" ? null : (name, offset, length) => `${origin}/_segments/${encodeURIComponent(name)}?o=${offset}&l=${length}`,
+    colo: origin === "" ? null : { key: (name, offset, length) => `${origin}/_segments/${encodeURIComponent(name)}?o=${offset}&l=${length}`, fillLater: inBackground },
   };
 }
 
