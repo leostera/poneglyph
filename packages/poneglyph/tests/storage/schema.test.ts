@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { FactValue } from "../../src/domain/fact-value.js";
 import { resolveActive, type IndexedFact } from "../../src/storage/facts.js";
 import { epochOf } from "../../src/storage/keys.js";
+import { readManifest } from "../../src/storage/manifest.js";
 import { schema, status, tagsOf, transact, type TransactReceipt } from "../../src/storage/operations.js";
 import { schemaOf } from "../../src/storage/segment.js";
 import { freshGraph as makeGraph, getTestEnv } from "./support/graphs.js";
@@ -19,6 +20,7 @@ async function waitForWatermark(graph: string, epoch: number, timeoutMs = 15_000
     if (Date.now() - started > timeoutMs) throw new Error(`the watermark did not reach ${epoch}`);
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  await readManifest(testEnv, graph, true);
 }
 
 async function write(graph: string, facts: unknown[], readToken?: string): Promise<TransactReceipt> {

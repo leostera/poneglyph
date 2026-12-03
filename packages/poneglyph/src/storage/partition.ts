@@ -36,6 +36,10 @@ import { MAX_CHUNK_BYTES, writeLogChunk, type LogRows } from "./log.js";
 const MAX_ROW_BYTES = 1_500_000; // under SQLite's 2 MB per value
 const TRIM_EVERY_MS = 10_000;
 const START_INDEXER_EVERY_MS = 5_000;
+const IMMEDIATE_INDEXER_EVERY_MS = 1_000;
+/** Unindexed fact/byte thresholds that trigger an immediate flush even under lazy flushMs (e.g. 60–300 s). */
+const EARLY_FLUSH_FACTS = 500;
+const EARLY_FLUSH_BYTES = 256 * 1024;
 /** How far back the calls a partition reports for its graph's growth reach. */
 const LOAD_WINDOW_MS = 5_000;
 /** Clocks of the root and the partitions differ a little, and Workers cache layouts for 10 s: an era that ended this much past the token window is still claimed from. */
@@ -93,6 +97,7 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
   private rows: RowMeta[] = [];
   private known: PartitionLayout | null = null;
   private lastIndexerStart = 0;
+  private lastImmediateStart = 0;
   private readonly state: {
     partition: number;
     graph: string | null;
@@ -101,6 +106,8 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     closed: number;
     floor: number;
     indexed: number;
+    unindexedFacts: number;
+    unindexedBytes: number;
     archived: number;
     boots: number;
     parsed: Map<number, readonly StoredTx[]>;
@@ -115,6 +122,8 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     closed: 0,
     floor: 0,
     indexed: 0,
+    unindexedFacts: 0,
+    unindexedBytes: 0,
     archived: 0,
     boots: 0,
     parsed: new Map(),
@@ -220,16 +229,39 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
   }
 
   /** Index shards keep themselves scheduled; partitions ask the root to start them and learn its published watermark. */
-  private ensureIndexer(graph: string): Promise<void> {
+  private ensureIndexer(graph: string, options: Readonly<{ force?: boolean; forceRoot?: boolean; immediate?: boolean }> = {}): Promise<void> {
     const now = Date.now();
-    if (now - this.lastIndexerStart < START_INDEXER_EVERY_MS) return Promise.resolve();
-    this.lastIndexerStart = now;
-    return rootStub(this.env, graph).ensureIndexing({ graph }).then((answer) => {
-      if (answer && typeof answer.watermark === "number") this.state.indexed = Math.max(this.state.indexed, answer.watermark);
+    const immediate = options.immediate === true;
+    if (immediate) {
+      if (now - this.lastImmediateStart < IMMEDIATE_INDEXER_EVERY_MS) return Promise.resolve();
+      this.lastImmediateStart = now;
+      this.lastIndexerStart = now;
+    } else if (!options.force && now - this.lastIndexerStart < START_INDEXER_EVERY_MS) {
+      return Promise.resolve();
+    } else {
+      this.lastIndexerStart = now;
+    }
+    return rootStub(this.env, graph).ensureIndexing({
+      graph,
+      ...(immediate ? { immediate: true } : {}),
+      ...(options.forceRoot ? { force: true } : {}),
+    }).then((answer) => {
+      if (answer && typeof answer.watermark === "number") this.noteIndexed(answer.watermark);
     }).catch((error: unknown) => {
       this.lastIndexerStart = 0;
+      if (immediate) this.lastImmediateStart = 0;
       console.error(JSON.stringify({ event: "partition.indexing_start_failed", partition: this.state.partition, error: String(error) }));
     });
+  }
+
+  private noteIndexed(watermark: number): void {
+    if (watermark <= this.state.indexed) return;
+    this.state.indexed = watermark;
+    const lastRow = this.rows[this.rows.length - 1];
+    if (lastRow === undefined || lastRow.epochMax <= this.state.indexed) {
+      this.state.unindexedFacts = 0;
+      this.state.unindexedBytes = 0;
+    }
   }
 
   private countCall(now: number): void {
@@ -265,7 +297,7 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     if (this.state.graph === null || lastRow === undefined) return;
     if (lastRow.epochMax > this.state.indexed) {
       this.lastIndexerStart = 0;
-      await this.ensureIndexer(this.state.graph);
+      await this.ensureIndexer(this.state.graph, { force: true, forceRoot: true });
     }
     try {
       await this.trim(Date.now());
@@ -284,7 +316,9 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     this.remember(input.partition);
     this.rememberGraph(input.graph);
     this.learn(input.layout);
-    void this.ensureIndexer(input.graph);
+    const lastRow = this.rows[this.rows.length - 1];
+    const wasIdle = lastRow === undefined || lastRow.epochMax <= this.state.indexed;
+    void this.ensureIndexer(input.graph, { force: wasIdle });
     void this.scheduleCheck().catch(() => undefined);
     if (!this.state.coloAsked) {
       this.state.coloAsked = true;
@@ -322,7 +356,8 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
       }, reject });
       if (this.work.flushing) return;
       const lingerMs = settings(this.env).commitLingerMs;
-      const shouldLinger = lingerMs > 0 && this.work.pending.length < 64 && this.callsIn(arrived) >= 250;
+      // Engage adaptive linger above 10 writes/s (50 calls in LOAD_WINDOW_MS = 5 s), leaving low-rate writes at 0 ms.
+      const shouldLinger = lingerMs > 0 && this.work.pending.length < 64 && this.callsIn(arrived) >= 50;
       if (shouldLinger) {
         if (this.work.lingerTimer === null) {
           this.work.lingerTimer = setTimeout(() => {
@@ -439,10 +474,19 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
         }
         this.state.lastTs = lastTs;
         this.state.nextOffset = nextOffset;
+        let addedFacts = 0;
+        let addedBytes = 0;
         for (const row of inserted) {
           this.rememberParsed(row.seq, row.batch);
           this.rows.push(row.meta);
+          addedBytes += row.meta.bytes;
+          for (const tx of row.batch) addedFacts += tx.facts.length;
           for (const entry of row.tokens) this.rememberToken(entry);
+        }
+        this.state.unindexedFacts += addedFacts;
+        this.state.unindexedBytes += addedBytes;
+        if (this.state.graph !== null && (this.state.unindexedFacts >= EARLY_FLUSH_FACTS || this.state.unindexedBytes >= EARLY_FLUSH_BYTES)) {
+          void this.ensureIndexer(this.state.graph, { immediate: true });
         }
         try {
           await this.ctx.storage.sync();
@@ -572,7 +616,7 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
   }
 
   async watermark(input: Readonly<{ watermark: number }>): Promise<void> {
-    this.state.indexed = Math.max(this.state.indexed, input.watermark);
+    this.noteIndexed(input.watermark);
     if (this.rows.length > 0) void this.scheduleCheck().catch(() => undefined);
     const now = Date.now();
     if (now - this.work.lastTrim >= TRIM_EVERY_MS) {

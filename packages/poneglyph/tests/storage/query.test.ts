@@ -5,7 +5,9 @@ import { describe, expect, it } from "vitest";
 import { parseDatalogQuery } from "../../src/datalog/parser.js";
 import { evaluateDatalog } from "../../src/datalog/evaluator.js";
 import type { FactValue } from "../../src/domain/fact-value.js";
-import { GraphError, query, status, transact, type TransactReceipt } from "../../src/storage/operations.js";
+import { clearQueryCache, GraphError, query, status, transact, type TransactReceipt } from "../../src/storage/operations.js";
+import { forgetManifest, readManifest } from "../../src/storage/manifest.js";
+import { decodeToken } from "../../src/storage/keys.js";
 import { compareFacts, resolveActive, type IndexedFact } from "../../src/storage/facts.js";
 import { ActiveFacts } from "./support/active-facts.js";
 import { epochOf } from "../../src/storage/keys.js";
@@ -278,6 +280,100 @@ describe("finding a prefix by binary search", () => {
         expect(found("ave", avePrefix(field, dv)).length, `${field} ${dv.type}:${dv.value}`).toBe(want);
       }
     }
+  });
+});
+
+describe("manifest and immutable watermark query caches", () => {
+  it("caches immutable watermark queries in isolate and colo cache without leaking readTokens or hiding RYW", async () => {
+    clearQueryCache();
+    const graph = await freshGraph(1);
+    const first = await write(graph, [
+      { source: "test:source", entity: "e:1", field: "f:txt", value: { type: "text", value: "alpha" }, retraction: false },
+      { source: "test:source", entity: "e:1", field: "f:num", value: { type: "number", value: "42" }, retraction: false },
+      { source: "test:source", entity: "e:1", field: "f:bytes", value: { type: "bytes", value: [1, 2, 3] }, retraction: false },
+    ]);
+    await waitForWatermark(graph, epochOf(first.key.ts));
+
+    const cachedEnv = { ...testEnv, CACHE_ORIGIN: "https://cache-test.example.test" };
+    const q = `'f:txt'(E, T), 'f:num'(E, N), 'f:bytes'(E, B)`;
+
+    // 1. Cold query evaluates segments and fills both isolate + colo cache.
+    const cold = await query(cachedEnv, graph, { query: q });
+    expect(cold.rows).toHaveLength(1);
+    expect(cold.metrics.source.scans).toBeGreaterThan(0);
+
+    // 2. Repeat query at the same watermark hits the isolate cache with 0 scans & 0 R2 gets,
+    //    and mints a distinct session readToken (never leaks caller 1's session to caller 2).
+    const warm = await query(cachedEnv, graph, { query: q });
+    expect(warm.rows).toEqual(cold.rows);
+    expect(warm.metrics.source.scans).toBe(0);
+    expect(warm.metrics.source.r2Gets).toBe(0);
+    expect(warm.metrics.source.cacheHits).toBe(1);
+    const s1 = decodeToken(cold.readToken, 1);
+    const s2 = decodeToken(warm.readToken, 1);
+    expect(s1.ok && s2.ok && s1.value.session !== s2.value.session).toBe(true);
+
+    // 3. Clearing the isolate cache falls through to colo caches.default and preserves all typed FactValues.
+    clearQueryCache();
+    const fromColo = await query(cachedEnv, graph, { query: q });
+    expect(fromColo.rows).toEqual(cold.rows);
+    expect(fromColo.metrics.source.scans).toBe(0);
+    expect(fromColo.metrics.source.r2Gets).toBe(0);
+    expect(fromColo.metrics.source.edgeHits).toBe(1);
+
+    // 4. RYW bypasses the cache when the caller holds an unindexed write above watermark.
+    const second = await write(graph, [
+      { source: "test:source", entity: "e:2", field: "f:txt", value: { type: "text", value: "beta" }, retraction: false },
+      { source: "test:source", entity: "e:2", field: "f:num", value: { type: "number", value: "99" }, retraction: false },
+      { source: "test:source", entity: "e:2", field: "f:bytes", value: { type: "bytes", value: [4, 5] }, retraction: false },
+    ], first.readToken);
+    const ryw = await query(cachedEnv, graph, { query: q, readToken: second.readToken });
+    expect(ryw.rows).toHaveLength(2);
+
+    // 5. Once watermark advances, the new watermark key invalidates automatically.
+    await waitForWatermark(graph, epochOf(second.key.ts));
+    const afterFlush = await query(cachedEnv, graph, { query: q, readToken: second.readToken });
+    expect(afterFlush.rows).toHaveLength(2);
+    expect(afterFlush.watermark).toBeGreaterThanOrEqual(epochOf(second.key.ts));
+  });
+
+  it("caches manifest.json in colo Cache API and bypasses it when fresh is true", async () => {
+    const graph = await freshGraph(1);
+    const first = await write(graph, [
+      { source: "test:source", entity: "m:1", field: "f:m", value: { type: "text", value: "one" }, retraction: false },
+    ]);
+    await waitForWatermark(graph, epochOf(first.key.ts));
+
+    let r2Gets = 0;
+    const countingBucket = new Proxy(testEnv.INDEX, {
+      get(target, prop, receiver) {
+        if (prop === "get") {
+          return (...args: Parameters<R2Bucket["get"]>) => {
+            r2Gets++;
+            return target.get(...args);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const envWithCache = { ...testEnv, INDEX: countingBucket, CACHE_ORIGIN: "https://manifest-cache.example.test" };
+
+    // First fresh read fetches from R2 and populates caches.default.
+    const m1 = await readManifest(envWithCache, graph, true);
+    expect(m1?.watermark).toBeGreaterThanOrEqual(epochOf(first.key.ts));
+    expect(r2Gets).toBe(1);
+
+    // Drop the isolate-cached manifest to simulate a cold isolate: colo Cache API serves it with 0 R2 gets.
+    forgetManifest(graph);
+    const m2 = await readManifest(envWithCache, graph, false);
+    expect(m2?.watermark).toBe(m1?.watermark);
+    expect(r2Gets).toBe(1);
+
+    // fresh=true always bypasses colo cache and hits R2 directly.
+    const m3 = await readManifest(envWithCache, graph, true);
+    expect(m3?.watermark).toBe(m1?.watermark);
+    expect(r2Gets).toBe(2);
   });
 });
 

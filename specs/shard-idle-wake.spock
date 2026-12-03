@@ -1,0 +1,225 @@
+// 1-tick idle stop and wake protocol across PartitionDO, GraphRootDO, and IndexShardDO
+// (packages/poneglyph/src/storage/partition.ts, root.ts, shard.ts).
+//
+// After a shard flushes a write and sees its report confirmed in the published manifest
+// (graph_wm == shard_wm) with no remaining unindexed rows, it stops its alarm immediately
+// instead of polling through an idle timeout. A new write arrives on the partition and asks
+// the root to ensureIndexing().
+//
+// Two protocol requirements keep 1-tick idle stop both fast and crash-safe:
+//   1. Fast wake (`UNTHROTTLE_AFTER_MANIFEST = true`): publishing a manifest clears the root's
+//      start throttle (root tracks `lastManifestAt > lastStartAt`), so a write arriving right
+//      after the shard sleeps immediately re-arms the shard without waiting for INDEX_CHECK_MS.
+//   2. Crash-safe fallback (`KEEP_PART_ALARM = true`): if the wake RPC fails or the shard is
+//      evicted, the partition keeps its durable INDEX_CHECK_MS alarm armed until indexed,
+//      guaranteeing every write is eventually published even under faults.
+
+const MAX_EPOCH: Int;
+const UNTHROTTLE_AFTER_MANIFEST: Bool;
+const KEEP_PART_ALARM: Bool;
+const FAULTS: Int;
+
+struct State {
+    // Highest epoch written on the partition (0..MAX_EPOCH).
+    part_epoch: Int,
+    // Partition's durable INDEX_CHECK_MS alarm.
+    part_alarm: Bool,
+    // Whether root's ensureIndexing() start throttle currently blocks waking the shard.
+    root_throttled: Bool,
+    // Highest watermark reported to root by the shard, and published to R2 by root.
+    root_reported: Int,
+    root_published: Int,
+    // Shard's flushed watermark, last confirmed graph watermark, and whether its alarm is armed.
+    shard_wm: Int,
+    shard_graph_wm: Int,
+    shard_alarm: Bool,
+    // Fault budget for dropped wake RPCs.
+    faults: Int,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            part_epoch: 0,
+            part_alarm: false,
+            root_throttled: false,
+            root_reported: 0,
+            root_published: 0,
+            shard_wm: 0,
+            shard_graph_wm: 0,
+            shard_alarm: false,
+            faults: 0,
+        }
+    }
+
+    // A write commits to the partition and calls root.ensureIndexing(), which succeeds.
+    action write_and_wake(self) -> State {
+        require self.part_epoch < MAX_EPOCH;
+        let next_epoch = self.part_epoch + 1;
+        let woke = !self.root_throttled;
+        Self {
+            ..self,
+            part_epoch: next_epoch,
+            part_alarm: KEEP_PART_ALARM,
+            root_throttled: if woke { true } else { self.root_throttled },
+            shard_alarm: if woke { true } else { self.shard_alarm },
+        }
+    }
+
+    // A write commits to the partition, but the best-effort ensureIndexing() RPC fails.
+    action write_wake_failed(self) -> State {
+        require self.part_epoch < MAX_EPOCH && self.faults < FAULTS;
+        Self {
+            ..self,
+            part_epoch: self.part_epoch + 1,
+            part_alarm: KEEP_PART_ALARM,
+            faults: self.faults + 1,
+        }
+    }
+
+    // Partition's durable INDEX_CHECK_MS alarm fires: wakes the shard if unindexed rows remain.
+    action part_alarm_tick(self) -> State {
+        require self.part_alarm;
+        if self.part_epoch > self.root_published {
+            Self {
+                ..self,
+                part_alarm: KEEP_PART_ALARM,
+                root_throttled: true,
+                shard_alarm: true,
+            }
+        } else {
+            Self { ..self, part_alarm: false }
+        }
+    }
+
+    // Shard alarm fires: if unindexed epochs exist, flushes & reports; else confirms graph_wm
+    // and sleeps immediately once synced (1-tick idle stop).
+    action shard_tick(self) -> State {
+        require self.shard_alarm;
+        if self.part_epoch > self.shard_wm {
+            let next_wm = self.part_epoch;
+            Self {
+                ..self,
+                shard_wm: next_wm,
+                root_reported: next_wm,
+                shard_graph_wm: self.root_published,
+                shard_alarm: true,
+            }
+        } else if self.shard_graph_wm < self.shard_wm {
+            let synced = self.root_published >= self.shard_wm;
+            Self {
+                ..self,
+                shard_graph_wm: self.root_published,
+                // Stop immediately once graph_wm has caught up to shard_wm.
+                shard_alarm: !synced,
+            }
+        } else {
+            Self { ..self, shard_alarm: false }
+        }
+    }
+
+    // Root manifest alarm publishes the reported watermark to R2.
+    action root_publish(self) -> State {
+        require self.root_reported > self.root_published;
+        Self {
+            ..self,
+            root_published: self.root_reported,
+            // Publishing a manifest clears root's start throttle so any later write wakes a sleeping shard.
+            root_throttled: if UNTHROTTLE_AFTER_MANIFEST { false } else { self.root_throttled },
+        }
+    }
+
+    // Terminal stutter once everything written is published and idle.
+    action idle(self) -> State {
+        require self.part_epoch == MAX_EPOCH
+            && self.root_published == MAX_EPOCH
+            && !self.shard_alarm
+            && !self.part_alarm;
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.write_and_wake(),
+            self.write_wake_failed(),
+            self.part_alarm_tick(),
+            self.shard_tick(),
+            self.root_publish(),
+            self.idle(),
+        }
+    }
+
+    // Inductive structural invariants: watermarks stay ordered and bounded.
+    fn monotonic_bounds(self) -> Bool {
+        0 <= self.faults
+            && 0 <= self.shard_graph_wm
+            && self.shard_graph_wm <= self.root_published
+            && self.root_published <= self.root_reported
+            && self.root_reported == self.shard_wm
+            && self.shard_wm <= self.part_epoch
+            && self.part_epoch <= MAX_EPOCH
+            && (self.shard_graph_wm == self.shard_wm || self.shard_alarm)
+    }
+
+    // Safety (fault-tolerant): whenever an unindexed write exists, either the shard is awake
+    // or the partition's durable check alarm will wake it.
+    fn never_stranded(self) -> Bool {
+        self.part_epoch <= self.root_published || self.shard_alarm || self.part_alarm
+    }
+
+    // Fast-wake invariant (when wake RPCs succeed): a write never leaves the shard asleep,
+    // and root is only throttled while an unpublished write is still in flight.
+    fn fast_wake_ready(self) -> Bool {
+        (!self.root_throttled || self.part_epoch > self.root_published)
+            && (self.part_epoch <= self.shard_wm || self.shard_alarm)
+    }
+
+    // Liveness: every committed write is eventually published in the manifest.
+    fn eventually_published() -> Temporal {
+        leads_to(|s: State| s.part_epoch > s.root_published, |s: State| s.root_published == s.part_epoch)
+    }
+}
+
+// Fast-wake safety without dropped wake RPCs: proves 1-tick idle stop never leaves a write waiting
+// for INDEX_CHECK_MS when root unthrottles on manifest publish.
+model fixed_fast_wake {
+    const MAX_EPOCH = 3;
+    const UNTHROTTLE_AFTER_MANIFEST = true;
+    const KEEP_PART_ALARM = true;
+    const FAULTS = 0;
+    init = State::init;
+    next = State::next;
+    invariants = [State::monotonic_bounds, State::never_stranded, State::fast_wake_ready];
+    properties = [State::eventually_published];
+    fairness = [weakly_fair(State::shard_tick), weakly_fair(State::root_publish), weakly_fair(State::part_alarm_tick)];
+}
+
+// Fault-tolerant safety + liveness with dropped wake RPCs: proves partition alarm catches up.
+model fixed_fault_tolerant {
+    const MAX_EPOCH = 3;
+    const UNTHROTTLE_AFTER_MANIFEST = true;
+    const KEEP_PART_ALARM = true;
+    const FAULTS = 2;
+    init = State::init;
+    next = State::next;
+    invariants = [State::monotonic_bounds, State::never_stranded];
+    properties = [State::eventually_published];
+    fairness = [weakly_fair(State::shard_tick), weakly_fair(State::root_publish), weakly_fair(State::part_alarm_tick)];
+}
+
+// Bug 1: root keeps its start throttle after publishing a manifest, so write 2 leaves the shard asleep!
+model throttled_after_manifest {
+    ..fixed_fast_wake;
+    const UNTHROTTLE_AFTER_MANIFEST = false;
+    invariants = [State::fast_wake_ready];
+    expect = invariant(State::fast_wake_ready);
+}
+
+// Bug 2: partition drops its durable check alarm; a failed wake RPC permanently strands the write.
+model drops_partition_alarm {
+    ..fixed_fault_tolerant;
+    const KEEP_PART_ALARM = false;
+    const FAULTS = 1;
+    invariants = [State::never_stranded];
+    expect = invariant(State::never_stranded);
+}

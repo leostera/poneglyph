@@ -7,7 +7,7 @@ import { decodeToken, epochOf } from "../../src/storage/keys.js";
 import type { PartitionDO } from "../../src/storage/partition.js";
 import type { GraphRootDO, ShardReport } from "../../src/storage/root.js";
 import { primeManifest } from "../../src/storage/manifest.js";
-import { rootStub, shardStub } from "../../src/storage/environment.js";
+import { rootStub, settings, shardStub } from "../../src/storage/environment.js";
 import type { IndexShardDO } from "../../src/storage/shard.js";
 import { refuseOnce, waitUntil, type Refusal } from "./support/refuse.js";
 import { partitionLayout } from "../../src/storage/layout.js";
@@ -397,17 +397,68 @@ describe("the index check", () => {
   it("starts the shards while the partition holds rows the index has not reached", async () => {
     const graph = await freshGraph(1);
     const stub = testEnv.PARTITIONS.get(testEnv.PARTITIONS.idFromName(`${graph}/partition/0`));
-    // As if the shards had just been started, and then stopped: the write below does not start them.
-    await runInDurableObject(stub, (p: PartitionDO) => {
-      writeInternal(p, "lastIndexerStart", Date.now());
-    });
+    const sStub = shardStub(testEnv, graph, 0);
     const receipt = await write(graph, [fact("app:task:1", "open")]);
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    // Ensure the shard is started, then drop its alarm to simulate a crashed/stopped shard:
+    // the partition's durable check alarm must recover it.
+    await rootStub(testEnv, graph).ensureIndexing({ graph, force: true });
+    await runInDurableObject(sStub, async (_s: IndexShardDO, state: DurableObjectState) => {
+      await state.storage.deleteAlarm();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
     expect((await status(testEnv, graph)).root.watermark).toBe(0);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     await waitForWatermark(graph, epochOf(receipt.key.ts));
     // Still set: the partition holds the row until the token window is over.
     expect(await runInDurableObject(stub, (_p: PartitionDO, state) => state.storage.getAlarm())).not.toBeNull();
+  });
+
+  it("stops the shard after 1 clean confirm tick and wakes it immediately on the next write", async () => {
+    const graph = await freshGraph(1);
+    const first = await write(graph, [fact("app:task:idle", "v1")]);
+    await waitForWatermark(graph, epochOf(first.key.ts));
+
+    const sStub = shardStub(testEnv, graph, 0);
+    // Run at most 3 confirm ticks until the shard confirms graphWatermark === watermark and sleeps immediately.
+    let alarmWhileIdle: number | null = null;
+    for (let i = 0; i < 4; i++) {
+      alarmWhileIdle = await runInDurableObject(sStub, (_s: IndexShardDO, state: DurableObjectState) => state.storage.getAlarm());
+      if (alarmWhileIdle === null) break;
+      await runDurableObjectAlarm(sStub);
+    }
+    expect(alarmWhileIdle).toBeNull();
+
+    // A second write arriving right after sleep must wake the shard immediately (root unthrottled on manifest publish).
+    const second = await write(graph, [fact("app:task:idle", "v2")], { readToken: first.readToken });
+    await waitForWatermark(graph, epochOf(second.key.ts), 5_000);
+    expect((await statusOf(graph, "app:task:idle")).values).toEqual(["v1", "v2"]);
+  });
+
+  it("nudges an immediate flush for snapshot reads and exposes updated batching/lazy-flush settings", async () => {
+    const defaults = settings(testEnv);
+    expect(defaults.growAboveCalls).toBe(1_000);
+    expect(defaults.commitLingerMs).toBe(25);
+    expect(settings({ ...testEnv, FLUSH_MS: "300000" }).flushMs).toBe(300_000);
+
+    // Even if the shard's next alarm is far in the future (as with a 5-minute lazy flushMs),
+    // a snapshot read nudges ensureIndexing({ immediate: true }) and completes quickly.
+    const graph = await freshGraph(1);
+    const first = await write(graph, [fact("app:task:snap", "v1")]);
+    await waitForWatermark(graph, epochOf(first.key.ts));
+
+    const sStub = shardStub(testEnv, graph, 0);
+    const second = await write(graph, [fact("app:task:snap", "v2")], { readToken: first.readToken });
+    // Push the shard alarm 2 minutes into the future to simulate lazy flushMs.
+    await runInDurableObject(sStub, async (_s: IndexShardDO, state: DurableObjectState) => {
+      await state.storage.setAlarm(Date.now() + 120_000);
+    });
+    const answer = await query(testEnv, graph, {
+      query: `'test:status'("app:task:snap", V)`,
+      readToken: second.readToken,
+      consistency: "snapshot",
+    });
+    expect(answer.watermark).toBeGreaterThanOrEqual(epochOf(second.key.ts));
+    expect(answer.rows.map((r) => textOf(r["V"])).sort((a, b) => ((a ?? "") < (b ?? "") ? -1 : (a ?? "") > (b ?? "") ? 1 : 0))).toEqual(["v1", "v2"]);
   });
 
   it("skips SQLite closed writes on idle handoffs and skips no-op root manifest republishes", async () => {

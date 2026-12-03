@@ -10,7 +10,8 @@
 // with the layout, and the Worker sends the write on to the token's home in it.
 
 import { parseFactDrafts, type FactDraft } from "../domain/fact.js";
-import type { FactValue } from "../domain/fact-value.js";
+import { parseFactValue, type FactValue } from "../domain/fact-value.js";
+import { isRecord } from "../domain/result.js";
 import { parseGraphId } from "../domain/graph-id.js";
 import { parseClientRequestToken, type TransactionId } from "../domain/identifiers.js";
 import type { QueryMetrics } from "../domain/query-metrics.js";
@@ -22,14 +23,14 @@ import {
   MAX_CLOCK_AHEAD_EPOCHS, MAX_QUERY_RESPONSE_BYTES, MAX_QUERY_RESULTS, MAX_READ_RESTARTS, MAX_TRANSACTION_BYTES,
   MAX_TRANSACTION_FACTS, QUERY_TIMEOUT_MS, SNAPSHOT_WAIT_MS,
 } from "./constants.js";
-import { MAX_PARTITIONS, partitionStub, rootStub, segmentStore, shardStub, type StorageEnv } from "./environment.js";
+import { cacheOrigin, MAX_PARTITIONS, partitionStub, rootStub, segmentStore, shardStub, type StorageEnv } from "./environment.js";
 import { BUCKETS, canonicalValue, factsOf, type IndexedFact } from "./facts.js";
 import { afterRead, afterReplay, afterWrite, decodeToken, epochOf, hash32, wallEpoch, type Key } from "./keys.js";
 import { homeOf, isShardCount, newer, partitionCount, partitionLayout, type Layout, type PartitionLayout } from "./layout.js";
 import { readManifest, type Manifest } from "./manifest.js";
 import type { AppendResult } from "./partition.js";
 import {
-  emptyReadMetrics, readEavFacts, readHeader, schemaOf, segmentCacheStats, type SegmentSchema, type TagCounts, type ValueTag,
+  ByteLru, emptyReadMetrics, readEavFacts, readHeader, schemaOf, segmentCacheStats, type SegmentSchema, type TagCounts, type ValueTag,
 } from "./segment.js";
 import { SegmentFactSource, TupleBudgetExceeded, type SourceMetrics } from "./source.js";
 
@@ -145,8 +146,14 @@ export async function transact(env: StorageEnv, graphInput: string, body: Transa
 async function manifestAt(env: StorageEnv, graph: string, epoch: number, timeout: string): Promise<Manifest | null> {
   const t0 = Date.now();
   let manifest = await readManifest(env, graph, false);
+  let nudged = false;
   while ((manifest?.watermark ?? 0) < epoch) {
     if (Date.now() - t0 > SNAPSHOT_WAIT_MS) throw new GraphError(503, timeout, true);
+    if (!nudged) {
+      nudged = true;
+      // Wake index shards immediately so snapshot reads do not wait out a lazy flushMs (e.g. 60–300 s).
+      void rootStub(env, graph).ensureIndexing({ graph, immediate: true }).catch(() => undefined);
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
     manifest = await readManifest(env, graph, true);
   }
@@ -235,6 +242,101 @@ function nextReadToken(view: ReadView & { consistency: Consistency }): ReadToken
   return encodeReadToken(afterRead(view.token, view.watermark, view.consistency === "snapshot" ? [] : view.stillAbove));
 }
 
+type CachedQuery = Readonly<{ rows: readonly QueryRow[]; truncated: boolean }>;
+
+/**
+ * Per-isolate immutable query result cache, keyed by (graph, watermark, limit, query).
+ * Only populated when `view.tail.length === 0` and `view.watermark > 0` — the graph at a
+ * published watermark is strictly immutable, and `readToken` is never cached across callers.
+ */
+const QUERY_CACHE_BYTES = 8 * 2 ** 20;
+const QUERY_COLO_CACHE_SECONDS = 86_400;
+let queryCache = new ByteLru<CachedQuery>(QUERY_CACHE_BYTES);
+
+/** Tests only: clear the per-isolate watermark query cache. */
+export function clearQueryCache(): void {
+  queryCache = new ByteLru<CachedQuery>(QUERY_CACHE_BYTES);
+}
+
+function coloQueryCache(): Cache | null {
+  return typeof caches !== "undefined" && caches.default ? caches.default : null;
+}
+
+function parseCachedQuery(input: unknown): CachedQuery | null {
+  if (!isRecord(input) || !Array.isArray(input["rows"]) || typeof input["truncated"] !== "boolean") return null;
+  const rows: QueryRow[] = [];
+  for (const item of input["rows"]) {
+    if (!isRecord(item)) return null;
+    const row: Record<string, FactValue> = {};
+    for (const [k, v] of Object.entries(item)) {
+      const parsed = parseFactValue(v);
+      if (!parsed.ok) return null;
+      row[k] = parsed.value;
+    }
+    rows.push(row);
+  }
+  return { rows, truncated: input["truncated"] };
+}
+
+async function readCachedQuery(
+  env: StorageEnv,
+  localKey: string,
+  graph: string,
+  watermark: number,
+  limit: number | undefined,
+  normalizedQuery: string,
+): Promise<Readonly<{ cached: CachedQuery; tier: "isolate" | "colo" }> | null> {
+  const fromIsolate = queryCache.get(localKey);
+  if (fromIsolate !== undefined) return { cached: fromIsolate, tier: "isolate" };
+  const origin = cacheOrigin(env);
+  const cache = coloQueryCache();
+  if (origin === null || cache === null) return null;
+  try {
+    const hash = await sha256(normalizedQuery);
+    const url = `${origin}/_queries/${encodeURIComponent(graph)}/${watermark}/${limit === undefined ? "all" : limit}/${hash}`;
+    const hit = await cache.match(url);
+    if (hit === undefined) return null;
+    const text = await hit.text();
+    const parsed = parseCachedQuery(JSON.parse(text));
+    if (parsed === null) return null;
+    queryCache.set(localKey, parsed, text.length);
+    return { cached: parsed, tier: "colo" };
+  } catch {
+    return null;
+  }
+}
+
+async function writeCachedQuery(
+  env: StorageEnv,
+  localKey: string,
+  graph: string,
+  watermark: number,
+  limit: number | undefined,
+  normalizedQuery: string,
+  result: CachedQuery,
+): Promise<void> {
+  const serialized = JSON.stringify(result);
+  queryCache.set(localKey, result, serialized.length);
+  const origin = cacheOrigin(env);
+  const cache = coloQueryCache();
+  if (origin === null || cache === null || serialized.length > MAX_QUERY_RESPONSE_BYTES) return;
+  try {
+    const hash = await sha256(normalizedQuery);
+    const url = `${origin}/_queries/${encodeURIComponent(graph)}/${watermark}/${limit === undefined ? "all" : limit}/${hash}`;
+    await cache.put(
+      url,
+      new Response(serialized, {
+        headers: {
+          "content-type": "application/json",
+          "cache-control": `public, max-age=${QUERY_COLO_CACHE_SECONDS}, immutable`,
+        },
+      }),
+    ).catch(() => undefined);
+  } catch {
+    // Best-effort colo cache fill.
+  }
+}
+
 /**
  * Runs a query. With `limit`, the answer is the first `limit` rows and says whether there were
  * more (`truncated`), instead of failing past MAX_QUERY_RESULTS: the console and agents read so.
@@ -248,15 +350,45 @@ export async function query(env: StorageEnv, graphInput: string, body: QueryBody
   const fields = new Set<string>(parsed.value.facts.map((clause) => clause.predicate));
   const timings: ReadTimings = { manifestMs: 0, tailMs: 0, tailTxs: 0, restarts: 0, waitedMs: 0 };
   const view = await readView(env, graph, body, timings);
+  const limit = options.limit === undefined ? undefined : Math.min(Math.max(1, Math.floor(options.limit)), MAX_QUERY_RESULTS);
+  const normalizedQuery = body.query.trim();
+  const cacheable = view.tail.length === 0 && view.manifest !== null && view.watermark > 0;
+  const localCacheKey = cacheable ? `${graph}\u0000${view.watermark}\u0000${limit === undefined ? "" : limit}\u0000${normalizedQuery}` : "";
 
   const t2 = Date.now();
+  if (cacheable) {
+    const hit = await readCachedQuery(env, localCacheKey, graph, view.watermark, limit, normalizedQuery);
+    if (hit !== null) {
+      const sourceMetrics: SourceMetrics = {
+        ...emptyReadMetrics(),
+        cacheHits: hit.tier === "isolate" ? 1 : 0,
+        edgeHits: hit.tier === "colo" ? 1 : 0,
+        scans: 0,
+        tuplesRead: 0,
+        segmentsTouched: 0,
+      };
+      const metrics: ServedQueryMetrics = {
+        ...timings, evaluationMs: Date.now() - t2, totalMs: Date.now() - started, source: sourceMetrics, isolate: isolateId(), cache: segmentCacheStats(),
+      };
+      const answer: QueryAnswer = {
+        rows: hit.cached.rows,
+        watermark: view.watermark,
+        consistency: view.consistency,
+        readToken: nextReadToken(view),
+        metrics,
+        ...(hit.cached.truncated ? { truncated: true } : {}),
+      };
+      if (JSON.stringify(answer).length > MAX_QUERY_RESPONSE_BYTES) throw new GraphError(413, "query response byte budget exceeded");
+      return answer;
+    }
+  }
+
   const sourceMetrics: SourceMetrics = { ...emptyReadMetrics(), scans: 0, tuplesRead: 0, segmentsTouched: 0 };
   const tail = view.tail.filter((f) => fields.has(f.field));
   const source = new SegmentFactSource(segmentStore(env), view.manifest?.buckets ?? {}, view.watermark, tail, sourceMetrics);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new DOMException("query time budget exceeded", "TimeoutError")), QUERY_TIMEOUT_MS);
   const rows: QueryRow[] = [];
-  const limit = options.limit === undefined ? undefined : Math.min(Math.max(1, Math.floor(options.limit)), MAX_QUERY_RESULTS);
   let truncated = false;
   try {
     for await (const binding of evaluateDatalog(parsed.value, source, { maxResults: MAX_QUERY_RESULTS, signal: controller.signal })) {
@@ -278,6 +410,9 @@ export async function query(env: StorageEnv, graphInput: string, body: QueryBody
   };
   const answer: QueryAnswer = { rows, watermark: view.watermark, consistency: view.consistency, readToken: nextReadToken(view), metrics, ...(truncated ? { truncated } : {}) };
   if (JSON.stringify(answer).length > MAX_QUERY_RESPONSE_BYTES) throw new GraphError(413, "query response byte budget exceeded");
+  if (cacheable) {
+    await writeCachedQuery(env, localCacheKey, graph, view.watermark, limit, normalizedQuery, { rows, truncated });
+  }
   return answer;
 }
 

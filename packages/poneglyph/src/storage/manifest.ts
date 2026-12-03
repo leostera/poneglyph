@@ -2,11 +2,13 @@
 // The graph's root writes it at most once a second, after the segments it names. Readers cache it
 // briefly, which is part of how stale a default read is.
 
-import { manifestKey, type StorageEnv } from "./environment.js";
+import { cacheOrigin, manifestKey, type StorageEnv } from "./environment.js";
 import { isRecord } from "../domain/result.js";
 import type { SegmentRef } from "./segment.js";
 
 const MANIFEST_TTL_MS = 500;
+/** Colo-wide Cache API TTL for manifest.json, collapsing multi-isolate reads to 1 R2 GET/s/colo. */
+const MANIFEST_COLO_CACHE_SECONDS = 1;
 
 export type Manifest = Readonly<{
   graph: string;
@@ -21,12 +23,46 @@ export type Manifest = Readonly<{
 
 const manifests = new Map<string, { manifest: Manifest | null; at: number }>();
 
+function coloCache(): Cache | null {
+  return typeof caches !== "undefined" && caches.default ? caches.default : null;
+}
+
+function manifestCacheUrl(env: StorageEnv, graph: string): string | null {
+  const origin = cacheOrigin(env);
+  return origin === null ? null : `${origin}/_manifests/${encodeURIComponent(graph)}`;
+}
+
 export async function readManifest(env: StorageEnv, graph: string, fresh: boolean): Promise<Manifest | null> {
   const cached = manifests.get(graph);
   if (!fresh && cached && Date.now() - cached.at < MANIFEST_TTL_MS) return cached.manifest;
+  const cache = coloCache();
+  const url = manifestCacheUrl(env, graph);
+  if (!fresh && cache !== null && url !== null) {
+    try {
+      const hit = await cache.match(url);
+      if (hit !== undefined) {
+        const manifest = parseManifest(await hit.json());
+        manifests.set(graph, { manifest, at: Date.now() });
+        return manifest;
+      }
+    } catch {
+      // Cache API is best-effort; fall through to R2.
+    }
+  }
   const object = await env.INDEX.get(manifestKey(graph));
   const manifest = object === null ? null : parseManifest(await object.json());
   manifests.set(graph, { manifest, at: Date.now() });
+  if (manifest !== null && cache !== null && url !== null) {
+    await cache.put(
+      url,
+      new Response(JSON.stringify(manifest), {
+        headers: {
+          "content-type": "application/json",
+          "cache-control": `public, max-age=${MANIFEST_COLO_CACHE_SECONDS}`,
+        },
+      }),
+    ).catch(() => undefined);
+  }
   return manifest;
 }
 
@@ -58,4 +94,9 @@ function isCount(n: unknown): n is number {
 /** Tests only: make this isolate hold `manifest` for `graph`, as a reader that read it a moment ago would. */
 export function primeManifest(graph: string, manifest: Manifest | null): void {
   manifests.set(graph, { manifest, at: Date.now() });
+}
+
+/** Tests only: drop the isolate-cached manifest for `graph`, as a cold isolate would. */
+export function forgetManifest(graph: string): void {
+  manifests.delete(graph);
 }

@@ -38,6 +38,7 @@ const GROW_ON_OVERLOADS = 3;
 /** A shard splits at most this often. */
 const SPLIT_EVERY_MS = 10_000;
 const START_SHARDS_EVERY_MS = 5_000;
+const IMMEDIATE_START_EVERY_MS = 500;
 
 export type { Load, ReportAnswer, RootStatus, ShardReport } from "./environment.js";
 
@@ -282,20 +283,34 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     if (this.scaling.overloads.length >= GROW_ON_OVERLOADS) this.considerGrowth(null);
   }
 
-  /** Starts the index shards, at most every few seconds, and answers the published watermark so restarted partitions can trim. */
-  async ensureIndexing(input: Readonly<{ graph: string }>): Promise<Readonly<{ watermark: number }>> {
+  /**
+   * Starts the index shards and answers the published watermark so restarted partitions can trim.
+   * Publishing a manifest clears the start throttle (specs/shard-idle-wake.spock), so a write
+   * arriving right after a shard stops on a clean confirm tick immediately wakes it.
+   */
+  async ensureIndexing(input: Readonly<{ graph: string; immediate?: boolean; force?: boolean }>): Promise<Readonly<{ watermark: number }>> {
     this.remember(input.graph);
     const now = Date.now();
-    if (this.current !== null && now - this.scaling.lastStartAt >= START_SHARDS_EVERY_MS) {
+    const immediate = input.immediate === true;
+    const publishedSinceStart = this.publish.lastManifestAt > this.scaling.lastStartAt;
+    const elapsed = now - this.scaling.lastStartAt;
+    const due = input.force === true
+      ? true
+      : immediate
+        ? elapsed >= IMMEDIATE_START_EVERY_MS || publishedSinceStart
+        : elapsed >= START_SHARDS_EVERY_MS || publishedSinceStart;
+    if (this.current !== null && due) {
       this.scaling.lastStartAt = now;
-      await this.startShards(this.current);
+      await this.startShards(this.current, immediate);
     }
     return { watermark: this.publish.published };
   }
 
-  private async startShards(layout: Layout): Promise<void> {
+  private async startShards(layout: Layout, immediate = false): Promise<void> {
     const graph = this.requireGraph();
-    await Promise.allSettled(layout.shards.map((leaf) => shardStub(this.env, graph, leaf.prefix).start({ graph, leaf, layout }).catch((error: unknown) => {
+    await Promise.allSettled(layout.shards.map((leaf) => shardStub(this.env, graph, leaf.prefix).start({
+      graph, leaf, layout, ...(immediate ? { immediate: true } : {}),
+    }).catch((error: unknown) => {
       this.scaling.lastStartAt = 0;
       console.error(JSON.stringify({ event: "root.shard_start_failed", shard: leaf.prefix, error: String(error) }));
     })));

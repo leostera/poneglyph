@@ -60,7 +60,7 @@ export type PoneglyphOptions<E extends Entrypoint = Entrypoint> = Readonly<{
    * Defaults to `https://<console.hostname>` when `console` is configured.
    */
   cacheOrigin?: string;
-  /** Interval between active index shard flushes in milliseconds (100–30000). Default 2000. */
+  /** Interval between active index shard flushes in milliseconds (100–300000). Default 2000. */
   flushMs?: number;
   /** Partitions a new graph starts with before auto-growth (1–512). Default 1. */
   initialPartitions?: number;

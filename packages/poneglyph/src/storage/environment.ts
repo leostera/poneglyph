@@ -124,7 +124,7 @@ export interface PartitionRpc extends Rpc.DurableObjectBranded {
 /** The calls the partitions took over their last few seconds, summed by the shard that owns bucket 0. */
 export type Load = Readonly<{ calls: number; windowMs: number; pending: number; partitions: number }>;
 
-export type ShardInput = Readonly<{ graph: string; leaf: Leaf; layout: Layout }>;
+export type ShardInput = Readonly<{ graph: string; leaf: Leaf; layout: Layout; immediate?: boolean }>;
 
 /** What a shard's new half takes over: its buckets' segments, and the watermark they are at. */
 export type AdoptInput = Readonly<{
@@ -221,7 +221,7 @@ export interface RootRpc extends Rpc.DurableObjectBranded {
   create(input: Readonly<{ graph: string; partitions?: number; shards?: number }>): Promise<Readonly<{ layout: Layout; created: boolean }>>;
   report(input: ShardReport): Promise<ReportAnswer>;
   overloaded(input: Readonly<{ graph: string }>): Promise<void>;
-  ensureIndexing(input: Readonly<{ graph: string }>): Promise<Readonly<{ watermark: number }>>;
+  ensureIndexing(input: Readonly<{ graph: string; immediate?: boolean; force?: boolean }>): Promise<Readonly<{ watermark: number }>>;
   resize(input: Readonly<{ graph: string; partitions: number }>): Promise<Layout>;
   split(input: Readonly<{ graph: string; prefix: number }>): Promise<Layout>;
   status(): Promise<RootStatus>;
@@ -288,7 +288,7 @@ export interface StorageEnv {
   INDEX: R2Bucket;
   /** Partitions a new graph starts with; it adds more as its writes grow (RFD0011). Default 1. */
   INITIAL_PARTITIONS?: string;
-  /** Calls a second per partition, on average over a few seconds, above which a graph adds partitions. Default 300. */
+  /** Calls a second per partition, on average over a few seconds, above which a graph adds partitions. Default 1000. */
   GROW_ABOVE_CALLS?: string;
   /** Where partitions, shards and roots are created; advisory, applied on creation only. Default: none. */
   LOCATION_HINT?: string;
@@ -296,9 +296,9 @@ export interface StorageEnv {
   TOKEN_WINDOW_MS?: string;
   /** How often a partition holding rows the index has not reached checks that the index shards run. Default 30 s. */
   INDEX_CHECK_MS?: string;
-  /** Interval between active index shard flushes in ms. Default 2000. */
+  /** Interval between active index shard flushes in ms (100–300000). Default 2000. */
   FLUSH_MS?: string;
-  /** Adaptive group-commit linger in ms applied only when a partition sustains heavy write load. Default 10. */
+  /** Adaptive group-commit linger in ms applied only when a partition sustains write load (>= 10 writes/s). Default 25. */
   COMMIT_LINGER_MS?: string;
   /** The Worker's own origin, for Cache API keys of segment ranges. Default: empty, read R2 only. */
   CACHE_ORIGIN?: string;
@@ -329,11 +329,11 @@ const HINTS: ReadonlyMap<string, DurableObjectLocationHint> = new Map([
 /** The most partitions a graph grows to: what one root notifies, and every index shard reads, each second. */
 export const MAX_PARTITIONS = 512;
 const INITIAL_PARTITIONS = 1;
-const GROW_ABOVE_CALLS = 300;
+const GROW_ABOVE_CALLS = 1_000;
 const DEFAULT_TOKEN_WINDOW_MS = 5 * 60_000;
 const DEFAULT_INDEX_CHECK_MS = 30_000;
 const DEFAULT_FLUSH_MS = 2_000;
-const DEFAULT_COMMIT_LINGER_MS = 10;
+const DEFAULT_COMMIT_LINGER_MS = 25;
 
 function integerSetting(input: string | undefined, fallback: number, name: string, min: number, max: number): number {
   if (input === undefined || input === "") return fallback;
@@ -356,7 +356,7 @@ export function settings(env: StorageEnv): Settings {
     indexCheckMs: integerSetting(env.INDEX_CHECK_MS, DEFAULT_INDEX_CHECK_MS, "INDEX_CHECK_MS", 1_000, 60 * 60_000),
     initialPartitions: integerSetting(env.INITIAL_PARTITIONS, INITIAL_PARTITIONS, "INITIAL_PARTITIONS", 1, MAX_PARTITIONS),
     growAboveCalls: integerSetting(env.GROW_ABOVE_CALLS, GROW_ABOVE_CALLS, "GROW_ABOVE_CALLS", 1, 100_000),
-    flushMs: integerSetting(env.FLUSH_MS, DEFAULT_FLUSH_MS, "FLUSH_MS", 100, 30_000),
+    flushMs: integerSetting(env.FLUSH_MS, DEFAULT_FLUSH_MS, "FLUSH_MS", 100, 300_000),
     commitLingerMs: integerSetting(env.COMMIT_LINGER_MS, DEFAULT_COMMIT_LINGER_MS, "COMMIT_LINGER_MS", 0, 50),
   };
 }
@@ -399,4 +399,9 @@ export function segmentStore(env: StorageEnv): SegmentStore {
 
 export function manifestKey(graph: string): string {
   return `graphs/${graph}/manifest.json`;
+}
+
+export function cacheOrigin(env: StorageEnv): string | null {
+  const origin = env.CACHE_ORIGIN ?? "";
+  return origin === "" ? null : origin;
 }
