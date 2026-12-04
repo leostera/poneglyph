@@ -12,7 +12,8 @@ const keyOf = (g: GraphSummary, k: Key): string | number =>
   k === "id" ? g.id : k === "facts" ? g.facts : k === "segments" ? g.segments : k === "lag" ? g.lagMs ?? -1 : g.updatedAt;
 
 const RELEASES = [
-  { title: "Poneglyph 0.7: Live observability, free cached reads, zero-burn idle graphs, and cheaper high-throughput writes", date: "Dec 3, 2026", href: RELEASE("v0.7.0"), badge: "New" },
+  { title: "Poneglyph 0.8: Faster queries and cold starts, DO reliability fixes, and 20/20 closed-loop Spock trace conformance", date: "Dec 4, 2026", href: RELEASE("v0.8.0"), badge: "New" },
+  { title: "Poneglyph 0.7: Live observability, free cached reads, zero-burn idle graphs, and cheaper high-throughput writes", date: "Dec 3, 2026", href: RELEASE("v0.7.0") },
   { title: "Poneglyph 0.6: Cloudflare Agents SDK /mcp server, live instance observability, and dual-solver Spock formal proofs", date: "Dec 2, 2026", href: RELEASE("v0.6.0") },
   { title: "Poneglyph 0.5: Projections console, detail view, time-range backfill, and default R2 entity paths", date: "Dec 2, 2026", href: RELEASE("v0.5.0") },
   { title: "Poneglyph 0.4: Watermark-driven projections and built-in R2 exporter", date: "Dec 2, 2026", href: RFD("RFD0016-projections") },
