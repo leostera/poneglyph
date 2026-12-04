@@ -16,7 +16,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { projectionMatchesGraph, readProjectionsConfig } from "../domain/projection.js";
 import {
-  manifestKey, MAX_PARTITIONS, partitionStub, projectionStub, settings, shardStub,
+  manifestKey, MAX_PARTITIONS, partitionStub, projectionStub, settings, shardStub, traceSpock,
   type Load, type ReportAnswer, type RootRpc, type RootStatus, type ShardReport, type StorageEnv,
 } from "./environment.js";
 import { BUCKETS } from "./facts.js";
@@ -257,6 +257,16 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
       if (this.publish.running !== null) this.publish.running.reported = true;
       else if (!this.publish.scheduled) await this.schedule(Math.max(Date.now(), this.publish.lastManifestAt + MANIFEST_GAP_MS));
     }
+    if (this.env.SPOCK_TRACE !== undefined) {
+      await traceSpock(this.env, input.graph, "root.report", {
+        shard: input.leaf.prefix,
+        depth: input.leaf.depth,
+        watermark: input.watermark,
+        seq,
+        published: this.publish.published,
+        scheduled: this.publish.scheduled,
+      });
+    }
     return { watermark: this.publish.published, layout: this.requireLayout(), publishedSeq: this.publish.manifestedSeq.get(input.leaf.prefix) ?? 0 };
   }
 
@@ -337,6 +347,13 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     if (!this.shards.has(leaf.prefix)) throw new RangeError(`index shard ${input.prefix} has not reported yet`);
     const split = this.store({ current: withSplit(current, leaf) });
     this.scaling.splitAt.set(leaf.prefix, Date.now());
+    if (this.env.SPOCK_TRACE !== undefined) {
+      await traceSpock(this.env, input.graph, "root.split", {
+        version: split.version,
+        shards: split.shards.length,
+        prefix: leaf.prefix,
+      });
+    }
     await this.startShards(split);
     return split;
   }
@@ -387,6 +404,15 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
       // A split never lands while a growth is pending, so the shards are the current layout's.
       const grown = this.store({ current: { ...this.requireLayout(), version: next.version, eras }, pending: null });
       this.scaling.lastGrewAt = Date.now();
+      if (this.env.SPOCK_TRACE !== undefined) {
+        await traceSpock(this.env, graph, "root.grow", {
+          version: grown.version,
+          partitions: partitionCount(grown),
+          shards: grown.shards.length,
+          since,
+          at,
+        });
+      }
       void this.startShards(grown);
       return grown;
     })().finally(() => (this.scaling.installing = null));
@@ -494,6 +520,14 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
         this.sql.exec("UPDATE root SET published = ? WHERE id = 1", watermark);
         this.publish.published = watermark;
       }
+      if (this.env.SPOCK_TRACE !== undefined && this.graph !== null) {
+        await traceSpock(this.env, this.graph, "root.manifest", {
+          watermark: this.publish.published,
+          layoutVersion: layout.version,
+          shards: layout.shards.length,
+          manifests: this.publish.manifests,
+        });
+      }
     } catch (error) {
       if (putDone) this.publish.r2Synced = false;
       this.fail("manifest", error);
@@ -531,8 +565,14 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
       try {
         await projectionStub(this.env, graph, config.name).wake({ graph, projection: config.name, watermark: w, partitions });
         this.publish.projectionNotified.set(config.name, Math.max(this.publish.projectionNotified.get(config.name) ?? 0, w));
+        if (this.env.SPOCK_TRACE !== undefined) {
+          await traceSpock(this.env, graph, "root.wake_projection", { projection: config.name, watermark: w, ok: true });
+        }
       } catch (error) {
         anyFailed = true;
+        if (this.env.SPOCK_TRACE !== undefined) {
+          await traceSpock(this.env, graph, "root.wake_projection", { projection: config.name, watermark: w, ok: false });
+        }
         this.fail(`projection:${config.name}`, error);
       }
     }));

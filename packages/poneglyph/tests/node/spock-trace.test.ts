@@ -2,7 +2,7 @@
 // records observed transitions with `createTrace`, and checks each run step-for-step against its
 // `.spock` specification in `specs/` via `await expect(trace).toConformTo(...)`.
 
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { build } from "esbuild";
@@ -581,4 +581,25 @@ traceDescribe("spock trace runtime conformance", () => {
       await rm(directory, { recursive: true, force: true });
     }
   }, 45_000);
+
+  test("every .spock spec in specs/ has a closed-loop toConformTo runtime test", async () => {
+    const repoRoot = resolve(import.meta.dirname, "../../../..");
+    const specsDir = resolve(repoRoot, "specs");
+    const spockTestsDir = resolve(repoRoot, "packages/poneglyph/tests/spock");
+    const specFiles = (await readdir(specsDir))
+      .filter((name) => name.endsWith(".spock"))
+      .sort((a, b) => a.localeCompare(b));
+    const testFiles = (await readdir(spockTestsDir))
+      .filter((name) => name.endsWith(".test.ts"))
+      .map((name) => resolve(spockTestsDir, name));
+    const sources = await Promise.all([
+      ...testFiles.map((file) => readFile(file, "utf8")),
+      readFile(resolve(repoRoot, "packages/poneglyph/tests/node/spock-trace.test.ts"), "utf8"),
+      readFile(resolve(repoRoot, "packages/poneglyph/tests/storage/spock-conformance.test.ts"), "utf8"),
+    ]);
+    const combined = sources.join("\n");
+    const uncovered = specFiles.filter((spec) => !combined.includes(`.toConformTo("specs/${spec}"`));
+    expect(specFiles.length).toBeGreaterThanOrEqual(20);
+    expect(uncovered, `specs missing closed-loop vitest-spock conformance tests: ${uncovered.join(", ")}`).toEqual([]);
+  });
 });

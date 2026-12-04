@@ -303,6 +303,12 @@ export interface StorageEnv {
   COMMIT_LINGER_MS?: string;
   /** The Worker's own origin, for Cache API keys of segment ranges. Default: empty, read R2 only. */
   CACHE_ORIGIN?: string;
+  /** Test-only `vitest-spock/cloudflare` trace bridge; unbound in production (zero overhead). */
+  SPOCK_TRACE?: SpockTraceBinding;
+}
+
+export interface SpockTraceBinding {
+  fetch(input: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<unknown>;
 }
 
 export type Settings = Readonly<{
@@ -446,4 +452,28 @@ export async function backgroundSettled(): Promise<void> {
   if (pending.size === 0) return;
   await Promise.all([...pending]);
   await backgroundSettled();
+}
+
+/**
+ * Emit a live runtime protocol event to `env.SPOCK_TRACE` during conformance tests.
+ * Call sites guard on `env.SPOCK_TRACE !== undefined`, so production pays zero allocation or I/O.
+ */
+export async function traceSpock(
+  env: StorageEnv,
+  graph: string,
+  action: string,
+  state: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  const binding = env.SPOCK_TRACE;
+  const origin = cacheOrigin(env);
+  if (binding === undefined || origin === null) return;
+  try {
+    await binding.fetch(`${origin}/emit`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ session: `runtime:${graph}`, line: { action, state } }),
+    });
+  } catch {
+    // Trace collection is test-only and must never alter runtime execution.
+  }
 }

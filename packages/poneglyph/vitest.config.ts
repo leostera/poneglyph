@@ -46,6 +46,39 @@ const testProjections = parseProjectionsConfig({
     graph: "proj-console",
     sink: { kind: "r2", bucket: "proj-export", prefix: "console/" },
   },
+  "spock-alarm": {
+    graph: "spock-proj-alarm",
+    sink: { kind: "r2", bucket: "proj-export", prefix: "spock-alarm/" },
+  },
+  "spock-backfill": {
+    graph: "spock-proj-backfill",
+    select: { entityKind: "onepiece:class:crew" },
+    sink: { kind: "r2", bucket: "proj-export", prefix: "spock-bf/" },
+    batch: { maxEntities: 1 },
+    autoStart: false,
+  },
+  "spock-delivery": {
+    graph: "spock-proj-delivery",
+    sink: { kind: "r2", bucket: "proj-export", prefix: "spock-del/" },
+  },
+  "spock-dlq": {
+    graph: "spock-proj-dlq",
+    sink: { kind: "r2", bucket: "proj-export", prefix: "spock-dlq/" },
+    batch: { maxEntities: 1 },
+    retry: { maxAttempts: 2, initialBackoffMs: 100, maxBackoffMs: 200 },
+    deadLetter: true,
+  },
+  "spock-nodlq": {
+    graph: "spock-proj-nodlq",
+    sink: { kind: "r2", bucket: "proj-export", prefix: "spock-nodlq/" },
+    batch: { maxEntities: 1 },
+    retry: { maxAttempts: 2, initialBackoffMs: 100, maxBackoffMs: 200 },
+    deadLetter: false,
+  },
+  "spock-time": {
+    graph: "spock-proj-time",
+    sink: { kind: "r2", bucket: "proj-export", prefix: "spock-time/" },
+  },
 }).configs;
 
 // The storage Worker in workerd, with real Durable Objects, alarms and an R2 bucket (miniflare).

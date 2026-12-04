@@ -14,7 +14,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
-  partitionStub, rootStub, settings, shardStub,
+  partitionStub, rootStub, settings, shardStub, traceSpock,
   type AdoptInput, type FlushStat, type Load, type ShardInput, type ShardRpc, type ShardStatus, type StorageEnv,
 } from "./environment.js";
 import { BUCKETS, bucketOf, compareFacts, fromWire, lastWrites, resolveActive, type IndexedFact } from "./facts.js";
@@ -193,6 +193,14 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     this.reportPending = true;
     await this.report();
     await this.ctx.storage.setAlarm(Date.now() + Math.min(WAKE_FLUSH_MS, settings(this.env).flushMs));
+    if (this.env.SPOCK_TRACE !== undefined) {
+      await traceSpock(this.env, input.graph, "shard.adopt", {
+        shard: input.leaf.prefix,
+        depth: input.leaf.depth,
+        watermark: input.watermark,
+        buckets: Object.keys(input.buckets).length,
+      });
+    }
   }
 
   /** Hands the buckets of each new half to its object, until this shard is a leaf of the root's layout. */
@@ -221,6 +229,13 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     }
     this.splitDue = null;
     this.reportPending = true;
+    if (this.env.SPOCK_TRACE !== undefined) {
+      await traceSpock(this.env, meta.graph, "shard.split", {
+        shard: meta.prefix,
+        depth: meta.depth,
+        buckets: this.buckets.size,
+      });
+    }
     await this.report();
   }
 
@@ -255,6 +270,15 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
       if (nextRetire !== null) {
         await this.ctx.storage.setAlarm(Math.max(now + 50, nextRetire));
       }
+      if (this.env.SPOCK_TRACE !== undefined && this.meta !== null) {
+        await traceSpock(this.env, this.meta.graph, "shard.alarm", {
+          shard: this.meta.prefix,
+          watermark: this.meta.watermark,
+          graphWatermark: this.graphWatermark,
+          txs,
+          alarmSet: nextRetire !== null,
+        });
+      }
       return;
     }
     const flushMs = settings(this.env).flushMs;
@@ -267,6 +291,15 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
           ? Math.min(baseNext, now + CONFIRM_SYNC_CAP_MS)
           : baseNext;
     await this.ctx.storage.setAlarm(nextAt);
+    if (this.env.SPOCK_TRACE !== undefined && this.meta !== null) {
+      await traceSpock(this.env, this.meta.graph, "shard.alarm", {
+        shard: this.meta.prefix,
+        watermark: this.meta.watermark,
+        graphWatermark: this.graphWatermark,
+        txs,
+        alarmSet: true,
+      });
+    }
   }
 
   /** Returns whether a partition held back more than one flush takes, holds rows in an open epoch, and how many txs flushed. */
@@ -362,6 +395,17 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     this.buckets = buckets;
     for (const a of added) this.positions.set(a.ref.name, a.position);
     for (const name of retired) this.positions.delete(name);
+    if (this.env.SPOCK_TRACE !== undefined) {
+      await traceSpock(this.env, flushed.graph, "shard.flush", {
+        shard: flushed.prefix,
+        depth: flushed.depth,
+        watermark: flushed.watermark,
+        seq: flushed.seq,
+        txs,
+        segments: added.length,
+        retired: retired.length,
+      });
+    }
     const t2 = Date.now();
     await this.report();
     const t3 = Date.now();
@@ -427,6 +471,18 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     });
     // Report now: the replaced segments are deleted RETIRE_AFTER_MS after this, so the manifest must stop naming them first.
     this.reportPending = true;
+    if (this.env.SPOCK_TRACE !== undefined) {
+      await traceSpock(this.env, compacted.graph, "shard.compact", {
+        shard: compacted.prefix,
+        bucket,
+        seq: compacted.seq,
+        full: run.start === 0,
+        mergedCount: inputs.length,
+        retiredCount: retired.length,
+        remainingInBucket: (this.buckets.get(bucket) ?? []).length,
+        graphWatermark: this.graphWatermark,
+      });
+    }
     await this.report();
   }
 
@@ -479,6 +535,13 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     if (due.length === 0) return;
     await this.env.INDEX.delete(due);
     for (const name of due) this.sql.exec("DELETE FROM segments WHERE name = ?", name);
+    if (this.env.SPOCK_TRACE !== undefined && this.meta !== null) {
+      await traceSpock(this.env, this.meta.graph, "shard.retire_delete", {
+        shard: this.meta.prefix,
+        deletedCount: due.length,
+        hasRetired: this.hasRetired(),
+      });
+    }
   }
 
   async status(brief = false): Promise<ShardStatus> {

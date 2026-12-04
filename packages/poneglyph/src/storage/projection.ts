@@ -30,7 +30,7 @@ import {
 import { compareCodeUnits } from "../domain/string-order.js";
 import { SCHEMA } from "../domain/vocabulary.js";
 import {
-  partitionStub, segmentStore,
+  partitionStub, segmentStore, traceSpock,
   type BackfillInput, type IdentityInput, type ProjectionRpc, type ReplayDeadLettersInput, type StorageEnv, type WakeInput,
 } from "./environment.js";
 import { canonicalValue, type IndexedFact, type StoredTx } from "./facts.js";
@@ -384,6 +384,9 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     });
     this.meta = next;
     await this.ensureAlarmSoon(now);
+    if (this.env.SPOCK_TRACE !== undefined) {
+      await traceSpock(this.env, input.graph, "projection.control", { projection: input.projection, op: "start", status: next.status, generation: this.generation });
+    }
     return this.status(input);
   }
 
@@ -400,6 +403,9 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       this.meta = next;
     }
     await this.ctx.storage.deleteAlarm();
+    if (this.env.SPOCK_TRACE !== undefined) {
+      await traceSpock(this.env, input.graph, "projection.control", { projection: input.projection, op: "stop", status: this.requireMeta().status, generation: this.generation });
+    }
     return this.status(input);
   }
 
@@ -482,6 +488,16 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     }
     this.meta = next;
     await this.ensureAlarmSoon(now);
+    if (this.env.SPOCK_TRACE !== undefined) {
+      await traceSpock(this.env, input.graph, "projection.backfill", {
+        projection: input.projection,
+        mode: "current",
+        status: next.backfillStatus,
+        watermark: next.backfillWatermark,
+        cursorWatermark: next.cursorWatermark,
+        anchored: stillAnchor,
+      });
+    }
     return this.status(input);
   }
 
@@ -549,6 +565,16 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     for (const c of newCursors) this.cursors.set(c.partition, c);
     this.meta = next;
     await this.ensureAlarmSoon(now);
+    if (this.env.SPOCK_TRACE !== undefined) {
+      await traceSpock(this.env, input.graph, "projection.backfill", {
+        projection: input.projection,
+        mode: sinceMs === 0 ? "replay" : "since",
+        sinceMs,
+        status: next.backfillStatus,
+        generation: this.generation,
+        cursors: newCursors.map((c) => ({ p: c.partition, seq: c.lastSeq, ts: c.lastTs, chunk: c.lastChunkKey })),
+      });
+    }
     return this.status(input);
   }
 
@@ -780,10 +806,31 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     const finalMeta = this.requireMeta();
     if (finalMeta.status !== "running") return;
     const nextPending = this.sql.exec<{ at: number | null }>("SELECT MIN(next_attempt_at) AS at FROM pending_batches").one().at;
+    let alarmSet = false;
     if (run.woken || moreWork || finalMeta.backfillStatus === "running" || finalMeta.knownWatermark > finalMeta.cursorWatermark) {
       await this.ctx.storage.setAlarm(Date.now() + IDLE_ALARM_GAP_MS);
+      alarmSet = true;
     } else if (nextPending !== null) {
       await this.ctx.storage.setAlarm(Math.max(Date.now() + 50, nextPending));
+      alarmSet = true;
+    }
+    if (this.env.SPOCK_TRACE !== undefined) {
+      const pending = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pending_batches").one().n;
+      const deadLetters = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM dead_letters").one().n;
+      await traceSpock(this.env, finalMeta.graph, "projection.alarm", {
+        projection: finalMeta.name,
+        status: finalMeta.status,
+        cursorWatermark: finalMeta.cursorWatermark,
+        knownWatermark: finalMeta.knownWatermark,
+        backfillStatus: finalMeta.backfillStatus,
+        deliveredBatches: finalMeta.deliveredBatches,
+        deliveredEntities: finalMeta.deliveredEntities,
+        failedDeliveries: finalMeta.failedDeliveries,
+        pending,
+        deadLetters,
+        alarmSet,
+        generation: this.generation,
+      });
     }
   }
 
@@ -913,6 +960,17 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       });
       for (const [p, c] of updatedCursors) this.cursors.set(p, c);
       this.meta = nextMeta;
+      if (this.env.SPOCK_TRACE !== undefined) {
+        await traceSpock(this.env, nextMeta.graph, "projection.scan", {
+          projection: nextMeta.name,
+          cursorWatermark: nextMeta.cursorWatermark,
+          knownWatermark: nextMeta.knownWatermark,
+          batches: batches.length,
+          entities: entities.length,
+          generation: this.generation,
+          status: nextMeta.status,
+        });
+      }
     }
 
     return moreWork;

@@ -23,7 +23,7 @@ import type { FactDraft } from "../domain/fact.js";
 import type { FactValue } from "../domain/fact-value.js";
 import { newTransactionId, type TransactionId } from "../domain/identifiers.js";
 import {
-  partitionStub, rootStub, settings,
+  partitionStub, rootStub, settings, traceSpock,
   type AppendInput, type AppendResult, type Claim, type Handoff, type HandoffInput,
   type PartitionRpc, type PartitionStats, type StorageEnv, type Tail, type TokenRecord,
 } from "./environment.js";
@@ -306,6 +306,14 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
       console.error(JSON.stringify({ event: "partition.trim_failed", partition: this.state.partition, error: String(error) }));
     }
     if (this.rows.length > 0) await this.scheduleCheck();
+    if (this.env.SPOCK_TRACE !== undefined) {
+      await traceSpock(this.env, this.state.graph, "partition.alarm", {
+        partition: this.state.partition,
+        hasRows: this.rows.length > 0,
+        indexed: this.state.indexed,
+        alarmSet: this.work.checkScheduled,
+      });
+    }
   }
 
   private setState(name: string, value: number): void {
@@ -408,7 +416,15 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     this.learn(input.layout);
     const inFlight = this.work.inFlightTokens.get(input.tokenHash);
     if (inFlight) await inFlight.catch(() => undefined);
-    return { record: this.work.tokens.get(input.tokenHash) ?? this.work.claimed.get(input.tokenHash)?.record ?? null };
+    const record = this.work.tokens.get(input.tokenHash) ?? this.work.claimed.get(input.tokenHash)?.record ?? null;
+    if (this.env.SPOCK_TRACE !== undefined) {
+      await traceSpock(this.env, input.graph, "partition.claim", {
+        partition: this.state.partition,
+        found: record !== null,
+        fenced: record === null,
+      });
+    }
+    return { record };
   }
 
   /**
@@ -430,6 +446,13 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     }
     const since = this.state.closed + 1;
     this.learn({ version: input.layout.version, eras: input.layout.eras.map((e) => (e === era ? { ...e, since } : e)) });
+    if (this.env.SPOCK_TRACE !== undefined) {
+      await traceSpock(this.env, input.graph, "partition.install", {
+        version: input.layout.version,
+        since,
+        at: era.at,
+      });
+    }
     return { since, at: era.at };
   }
 
@@ -505,6 +528,17 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     } finally {
       this.work.flushing = false;
     }
+    if (this.env.SPOCK_TRACE !== undefined && this.state.graph !== null) {
+      const last = this.rows[this.rows.length - 1];
+      await traceSpock(this.env, this.state.graph, "partition.commit", {
+        partition: this.state.partition,
+        rows: this.rows.length,
+        commits: this.counters.commits,
+        txs: this.counters.txs,
+        lastEpoch: last?.epochMax ?? 0,
+        lastSeq: last?.seq ?? 0,
+      });
+    }
   }
 
   private insertRow(group: StoredEntry[], now: number): { seq: number; batch: readonly StoredTx[]; meta: RowMeta; tokens: TokenEntry[] } {
@@ -570,6 +604,17 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
       }
     }
     const open = lastRow !== undefined && lastRow.epochMax > covered;
+    if (this.env.SPOCK_TRACE !== undefined && this.state.graph !== null) {
+      await traceSpock(this.env, this.state.graph, "partition.handoff", {
+        partition: this.state.partition,
+        from: input.from,
+        closed,
+        covered,
+        txs,
+        layoutVersion: layout?.version ?? input.layout.version,
+        open,
+      });
+    }
     return { closed, covered, txs, facts, layout, calls: this.callsIn(now), windowMs: LOAD_WINDOW_MS, pending: this.work.pending.length, ...(open ? { open: true } : {}) };
   }
 
@@ -710,6 +755,14 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
         this.state.parsed.delete(row.seq);
         this.state.parsedFacts -= factCount(held);
       }
+    }
+    if (this.env.SPOCK_TRACE !== undefined && this.state.graph !== null) {
+      await traceSpock(this.env, this.state.graph, "partition.trim", {
+        partition: this.state.partition,
+        archived: this.state.archived,
+        floor: this.state.floor,
+        remainingRows: this.rows.length,
+      });
     }
   }
 
