@@ -514,9 +514,10 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
           await this.ctx.storage.sync();
         } catch (error) {
           for (const w of batch) w.reject(error);
+          for (const w of this.work.pending.splice(0)) w.reject(error);
           // In-memory state already includes this batch; abort the DO so uncommitted state cannot survive.
           this.ctx.abort("storage.sync failed");
-          throw error;
+          return;
         }
         this.counters.commits++;
         this.counters.txs += entries.length;
