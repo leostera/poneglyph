@@ -212,7 +212,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
       if (!Number.isSafeInteger(partitions) || partitions < 1 || partitions > MAX_PARTITIONS) throw new RangeError(`a graph has 1 to ${MAX_PARTITIONS} partitions`);
       current = this.store({ current: initialLayout(partitions, input.shards ?? 1, Date.now()) });
     }
-    if (this.scaling.pending !== null && this.scaling.installing === null) void this.publishGrowth().catch((error: unknown) => this.fail("grow", error));
+    if (this.scaling.pending !== null && this.scaling.installing === null) this.ctx.waitUntil(this.publishGrowth().catch((error: unknown) => this.fail("grow", error)));
     return current;
   }
 
@@ -371,7 +371,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     if (target === null) return;
     this.scaling.lastGrewAt = now;
     console.info(JSON.stringify({ event: "root.grow", graph: this.graph, from: n, to: target, callsPerSecond: rate, overloads: this.scaling.overloads.length }));
-    void this.grow(target).catch((error: unknown) => this.fail("grow", error));
+    this.ctx.waitUntil(this.grow(target).catch((error: unknown) => this.fail("grow", error)));
   }
 
   private considerSplit(leaf: Leaf): void {
@@ -413,7 +413,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
           at,
         });
       }
-      void this.startShards(grown);
+      this.ctx.waitUntil(this.startShards(grown).catch(() => undefined));
       return grown;
     })().finally(() => (this.scaling.installing = null));
     return this.scaling.installing;
@@ -503,7 +503,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     this.publish.scheduled = false;
     const layout = this.current;
     if (layout === null || this.graph === null) return;
-    if (this.scaling.pending !== null && this.scaling.installing === null) void this.publishGrowth().catch((error: unknown) => this.fail("grow", error));
+    if (this.scaling.pending !== null && this.scaling.installing === null) this.ctx.waitUntil(this.publishGrowth().catch((error: unknown) => this.fail("grow", error)));
     const started = Date.now();
     this.counters.alarms++;
     const run = { reported: false };
@@ -590,14 +590,14 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     this.publish.notifying = true;
     this.publish.lastNotifyAt = Date.now();
     const t0 = Date.now();
-    void (async () => {
+    this.ctx.waitUntil((async () => {
       for (let from = 0; from < n; from += NOTIFY_BATCH) {
         await Promise.allSettled(Array.from({ length: Math.min(NOTIFY_BATCH, n - from) }, (_, i) => partitionStub(this.env, graph, from + i).watermark({ watermark: w })));
       }
       this.publish.notified = Math.max(this.publish.notified, w);
       this.counters.notifyRounds++;
       this.counters.lastNotifyMs = Date.now() - t0;
-    })().finally(() => (this.publish.notifying = false));
+    })().finally(() => (this.publish.notifying = false)));
   }
 
   async status(): Promise<RootStatus> {

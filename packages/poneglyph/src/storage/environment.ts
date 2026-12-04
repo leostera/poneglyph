@@ -299,7 +299,7 @@ export interface StorageEnv {
   INDEX_CHECK_MS?: string;
   /** Interval between active index shard flushes in ms (100–300000). Default 2000. */
   FLUSH_MS?: string;
-  /** Adaptive group-commit linger in ms applied only when a partition sustains write load (>= 10 writes/s). Default 25. */
+  /** Adaptive group-commit linger in ms applied only when a partition sustains write load (>= 10 writes/s). Default 10. */
   COMMIT_LINGER_MS?: string;
   /** The Worker's own origin, for Cache API keys of segment ranges. Default: empty, read R2 only. */
   CACHE_ORIGIN?: string;
@@ -340,7 +340,7 @@ const GROW_ABOVE_CALLS = 1_000;
 const DEFAULT_TOKEN_WINDOW_MS = 5 * 60_000;
 const DEFAULT_INDEX_CHECK_MS = 30_000;
 const DEFAULT_FLUSH_MS = 2_000;
-const DEFAULT_COMMIT_LINGER_MS = 25;
+const DEFAULT_COMMIT_LINGER_MS = 10;
 
 function integerSetting(input: string | undefined, fallback: number, name: string, min: number, max: number): number {
   if (input === undefined || input === "") return fallback;

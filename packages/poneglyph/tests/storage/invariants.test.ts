@@ -292,4 +292,58 @@ describe("storage invariants", () => {
       expect((await p.stats()).rows, "evicted partition never learned root's watermark and left expired row untrimmed").toBe(0);
     });
   });
+
+  it("performs zero SQLite mutations when PartitionDO cold-boots for read-only calls", async () => {
+    const graph = await freshGraph(1, 1);
+    await transact(testEnv, graph, { facts: [fact("app:task:1", "open")] });
+    const stub = partitionStub(testEnv, graph, 0);
+    await evictDurableObject(stub);
+    await runInDurableObject(stub, async (p: PartitionDO) => {
+      const sql = sqlOf(p);
+      const writes: string[] = [];
+      const origExec = sql.exec.bind(sql);
+      const spyExec: SqlStorage["exec"] = (q, ...args) => {
+        if (/^\s*(INSERT|UPDATE|DELETE)\b/i.test(q)) writes.push(q);
+        return origExec(q, ...args);
+      };
+      writeInternal(sql, "exec", spyExec);
+      try {
+        // Reload from SQLite and issue read-only calls; neither load() nor reads may write SQLite.
+        callInternal(p, "load");
+        await p.stats();
+        await p.sessionTail({ session: "nobody", watermark: 0 });
+      } finally {
+        writeInternal(sql, "exec", origExec);
+      }
+      expect(writes).toEqual([]);
+    });
+  });
+
+  it("aborts PartitionDO when ctx.storage.sync rejects after adopting a flushed batch into memory", async () => {
+    const graph = await freshGraph(1, 1);
+    const layout = partitionLayout(await rootStub(testEnv, graph).layout({ graph }));
+    const stub = partitionStub(testEnv, graph, 0);
+    const parsed = parseFactDrafts([fact("app:sync:1", "v")]);
+    expect(parsed.ok).toBe(true);
+    const facts = parsed.ok ? parsed.value : [];
+
+    await runInDurableObject(stub, async (p: PartitionDO, state) => {
+      const origSync = state.storage.sync.bind(state.storage);
+      const origAbort = state.abort.bind(state);
+      let aborted: string | undefined;
+      writeInternal(state.storage, "sync", () => Promise.reject(new Error("quorum lost")));
+      writeInternal(state, "abort", (reason?: string) => {
+        aborted = reason ?? "";
+      });
+      try {
+        await expect(
+          p.append({ graph, partition: 0, layout, facts, tokenHash: null, payloadHash: "", session: "s", after: 0, bytes: 128 }),
+        ).rejects.toThrow("quorum lost");
+        expect(aborted).toBe("storage.sync failed");
+      } finally {
+        state.storage.sync = origSync;
+        state.abort = origAbort;
+      }
+    });
+  });
 });

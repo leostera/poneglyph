@@ -181,7 +181,6 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
       if (row.name === "boots") this.state.boots = row.value;
       if (row.name === "archived") this.state.archived = row.value;
     }
-    this.setState("boots", this.state.boots + 1);
     this.state.boots++;
     // Rebuild the token map from the rows' small `tokens` column; `batch` is not read.
     for (const row of this.sql.exec<{ seq: number; epoch_max: number; ts_max: number; offset_max: number; created_at: number; tokens: string; bytes: number }>(
@@ -326,8 +325,8 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
     this.learn(input.layout);
     const lastRow = this.rows[this.rows.length - 1];
     const wasIdle = lastRow === undefined || lastRow.epochMax <= this.state.indexed;
-    void this.ensureIndexer(input.graph, { force: wasIdle });
-    void this.scheduleCheck().catch(() => undefined);
+    this.ctx.waitUntil(this.ensureIndexer(input.graph, { force: wasIdle }));
+    this.ctx.waitUntil(this.scheduleCheck().catch(() => undefined));
     if (!this.state.coloAsked) {
       this.state.coloAsked = true;
       void fetch("https://cloudflare.com/cdn-cgi/trace", { signal: AbortSignal.timeout(3_000) }).then((r) => r.text()).then((t) => (this.state.colo = /^colo=(\w+)$/m.exec(t)?.[1] ?? null)).catch(() => undefined);
@@ -509,13 +508,15 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
         this.state.unindexedFacts += addedFacts;
         this.state.unindexedBytes += addedBytes;
         if (this.state.graph !== null && (this.state.unindexedFacts >= EARLY_FLUSH_FACTS || this.state.unindexedBytes >= EARLY_FLUSH_BYTES)) {
-          void this.ensureIndexer(this.state.graph, { immediate: true });
+          this.ctx.waitUntil(this.ensureIndexer(this.state.graph, { immediate: true }));
         }
         try {
           await this.ctx.storage.sync();
         } catch (error) {
           for (const w of batch) w.reject(error);
-          continue;
+          // In-memory state already includes this batch; abort the DO so uncommitted state cannot survive.
+          this.ctx.abort("storage.sync failed");
+          throw error;
         }
         this.counters.commits++;
         this.counters.txs += entries.length;
@@ -662,12 +663,12 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
 
   async watermark(input: Readonly<{ watermark: number }>): Promise<void> {
     this.noteIndexed(input.watermark);
-    if (this.rows.length > 0) void this.scheduleCheck().catch(() => undefined);
+    if (this.rows.length > 0) this.ctx.waitUntil(this.scheduleCheck().catch(() => undefined));
     const now = Date.now();
     if (now - this.work.lastTrim >= TRIM_EVERY_MS) {
       this.work.lastTrim = now;
       // The root does not wait for the archive: a slow PUT must not hold up its next manifest.
-      this.trim(now).catch((error: unknown) => console.error(JSON.stringify({ event: "partition.trim_failed", partition: this.state.partition, error: String(error) })));
+      this.ctx.waitUntil(this.trim(now).catch((error: unknown) => console.error(JSON.stringify({ event: "partition.trim_failed", partition: this.state.partition, error: String(error) }))));
     }
   }
 

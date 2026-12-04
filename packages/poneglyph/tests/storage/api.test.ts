@@ -437,7 +437,7 @@ describe("the index check", () => {
   it("nudges an immediate flush for snapshot reads and exposes updated batching/lazy-flush settings", async () => {
     const defaults = settings(testEnv);
     expect(defaults.growAboveCalls).toBe(1_000);
-    expect(defaults.commitLingerMs).toBe(25);
+    expect(defaults.commitLingerMs).toBe(10);
     expect(settings({ ...testEnv, FLUSH_MS: "300000" }).flushMs).toBe(300_000);
 
     // Even if the shard's next alarm is far in the future (as with a 5-minute lazy flushMs),
