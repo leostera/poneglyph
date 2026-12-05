@@ -562,4 +562,128 @@ describe("spock conformance: shards & compaction", () => {
       clock.restore();
     }
   });
+
+  it("packed-l0-gc.spock: shard split isolates moved bucket even when kept bucket already retired the shared packed L0 object", async () => {
+    const clock = useVirtualClock();
+    try {
+      const { graph } = await startTracedGraph("pl0gc", 1, 1);
+      // Pick one even bucket (stays on shard 0) and one odd bucket (moves to shard 1 on split).
+      let evenField = "";
+      let oddField = "";
+      for (let i = 0; i < 64 && (!evenField || !oddField); i++) {
+        const f = `app:pack_${i}`;
+        const b = bucketOf(f, BUCKETS);
+        if (b % 2 === 0 && !evenField) evenField = f;
+        if (b % 2 === 1 && !oddField) oddField = f;
+      }
+      const b0 = bucketOf(evenField, BUCKETS);
+      const b1 = bucketOf(oddField, BUCKETS);
+      const root = rootStub(testEnv, graph);
+      const s0 = shardStub(testEnv, graph, 0);
+
+      // Flush both fields together -> packed into ONE L0 R2 object shared by b0 and b1.
+      await transact(testEnv, graph, {
+        facts: [
+          { source: "s:spock", entity: "app:e:0", field: evenField, value: { type: "text", value: "v0" }, retraction: false },
+          { source: "s:spock", entity: "app:e:1", field: oddField, value: { type: "text", value: "v1" }, retraction: false },
+        ],
+      });
+      await flushAndPublish(graph, clock);
+      const stBefore = await status(testEnv, graph);
+      expect(stBefore.shards[0]?.segments).toBe(1);
+
+      let packedName = "";
+      await runInDurableObject(s0, async (s: IndexShardDO) => {
+        const rows = sqlOf(s).exec<{ name: string }>("SELECT DISTINCT name FROM segments WHERE retired_at IS NULL").toArray();
+        packedName = rows[0]?.name ?? "";
+      });
+      expect(packedName).toContain("/segments/l0/");
+
+      const trace = createTrace({
+        r2_packed: true, r2_b0_new: false, r2_b1_new: false,
+        b0_ref: 1, b1_ref: 1,
+        b0_retired_packed: false, b1_retired_packed: false,
+        b0_grace_done: false, b1_grace_done: false,
+        b1_on_shard0: true, split_done: false, deleted_packed: false,
+      });
+
+      // Add 3 more flushes only to b0 (4 segments total -> triggers compaction on b0 only) so b0
+      // compacts and retires `(packedName, b0)` while b1 still lives on `packedName`.
+      await transact(testEnv, graph, {
+        facts: [{ source: "s:spock", entity: "app:e:0b", field: evenField, value: { type: "text", value: "v0b" }, retraction: false }],
+      });
+      await flushAndPublish(graph, clock);
+      await transact(testEnv, graph, {
+        facts: [{ source: "s:spock", entity: "app:e:0c", field: evenField, value: { type: "text", value: "v0c" }, retraction: false }],
+      });
+      await flushAndPublish(graph, clock);
+      await transact(testEnv, graph, {
+        facts: [{ source: "s:spock", entity: "app:e:0d", field: evenField, value: { type: "text", value: "v0d" }, retraction: false }],
+      });
+      await flushAndPublish(graph, clock);
+
+      await runInDurableObject(s0, async (s: IndexShardDO) => {
+        const sql = sqlOf(s);
+        await callInternal<Promise<void>>(s, "compactOnce");
+        const b0Live = sql.exec<{ name: string }>("SELECT name FROM segments WHERE bucket = ? AND retired_at IS NULL AND retired_seq IS NULL", b0).toArray();
+        expect(b0Live.every((r) => r.name !== packedName)).toBe(true);
+        const b0Retired = sql.exec<{ name: string }>("SELECT name FROM segments WHERE bucket = ? AND name = ? AND (retired_at IS NOT NULL OR retired_seq IS NOT NULL)", b0, packedName).toArray();
+        expect(b0Retired).toHaveLength(1);
+        trace.step("compact_b0", { r2_b0_new: true, b0_ref: 2, b0_retired_packed: true });
+
+        // Age b0's retired row past RETIRE_AFTER_MS (before split!).
+        sql.exec("UPDATE segments SET retired_at = ?, retired_seq = NULL WHERE bucket = ? AND name = ?", Date.now() - 120_000, b0, packedName);
+        trace.step("grace_b0", { b0_grace_done: true });
+      });
+
+      // Split shard 0 into 2 shards: shard 0 MUST isolate b1 onto a fresh R2 object because shard 0
+      // still tracks the retired `(packedName, b0)` row!
+      await root.split({ graph, prefix: 0 });
+      await runDurableObjectAlarm(s0);
+      const s1 = shardStub(testEnv, graph, 1);
+      await runDurableObjectAlarm(s1);
+      await runDurableObjectAlarm(root);
+      forgetLayouts();
+
+      await runInDurableObject(s1, async (s: IndexShardDO) => {
+        const b1Live = sqlOf(s).exec<{ name: string }>("SELECT name FROM segments WHERE bucket = ? AND retired_at IS NULL", b1).toArray();
+        expect(b1Live).toHaveLength(1);
+        expect(b1Live[0]?.name).not.toBe(packedName);
+        trace.step("split_shard", { r2_b1_new: true, b1_ref: 2, b1_on_shard0: false, split_done: true });
+      });
+
+      // Now shard 0 runs deleteRetired(): deletes `packedName` from R2, while sibling shard 1
+      // still serves b1's live fact from its isolated R2 segment!
+      await runInDurableObject(s0, async (s: IndexShardDO) => {
+        await callInternal<Promise<void>>(s, "deleteRetired");
+      });
+      expect(await testEnv.INDEX.head(packedName)).toBeNull();
+      trace.step("delete_retired_packed", { r2_packed: false, deleted_packed: true });
+
+      const q1 = await query(testEnv, graph, { query: `${oddField}(E, V)` });
+      expect(q1.rows).toHaveLength(1);
+
+      await expect(trace).toConformTo("specs/packed-l0-gc.spock", {
+        model: "fixed",
+        requireActions: ["compact_b0", "grace_b0", "split_shard", "delete_retired_packed"],
+      });
+
+      // Negative control: splitting without isolating b1 while b0 holds a retired packed row, then
+      // deleting `r2_packed`, violates `no_dangling_live_ref` in `fixed`.
+      const broken = createTrace({
+        r2_packed: true, r2_b0_new: false, r2_b1_new: false,
+        b0_ref: 1, b1_ref: 1,
+        b0_retired_packed: false, b1_retired_packed: false,
+        b0_grace_done: false, b1_grace_done: false,
+        b1_on_shard0: true, split_done: false, deleted_packed: false,
+      })
+        .step("compact_b0", { r2_b0_new: true, b0_ref: 2, b0_retired_packed: true })
+        .step("grace_b0", { b0_grace_done: true })
+        .step("split_shard", { b1_ref: 1, b1_on_shard0: false, split_done: true })
+        .step("delete_retired_packed", { b1_ref: 1, r2_packed: false, deleted_packed: true });
+      await expect(broken).not.toConformTo("specs/packed-l0-gc.spock", { model: "fixed" });
+    } finally {
+      clock.restore();
+    }
+  });
 });

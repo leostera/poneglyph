@@ -1,0 +1,240 @@
+// Packed multi-bucket L0 segments, shared-segment compaction GC, and split isolation
+// (packages/poneglyph/src/storage/shard.ts, IndexShardDO.flush, compactOnce, split, deleteRetired).
+//
+// Small multi-bucket flushes (<= 1 MiB, <= 8,000 facts) pack all touched buckets into one L0 R2
+// segment (`segments/l0/...`) instead of one R2 Class A PUT per bucket. Multiple buckets on the
+// same shard therefore reference the same R2 object key under composite PRIMARY KEY (name, bucket).
+//
+// Three invariants are essential for safety:
+//   1. `deleteRetired()` must delete the shared R2 object only once EVERY bucket on the shard
+//      that referenced it has retired it and passed RETIRE_AFTER_MS (CHECK_ALL_BUCKETS_ON_GC).
+//   2. `split()` must isolate any packed L0 segment shared with a live kept bucket onto a fresh
+//      per-bucket R2 object before handing off to the sibling shard (ISOLATE_LIVE_ON_SPLIT).
+//   3. `split()` must ALSO isolate any packed L0 segment still referenced by a RETIRED row on the
+//      splitting shard (ISOLATE_RETIRED_ON_SPLIT); otherwise shard 0's local `deleteRetired()`
+//      deletes the R2 object out from under sibling shard 1 after bucket 0's grace timer expires!
+//      (This exact 5-step bug was discovered by Spock model checking before v0.9.0.)
+
+const CHECK_ALL_BUCKETS_ON_GC: Bool;
+const ISOLATE_LIVE_ON_SPLIT: Bool;
+const ISOLATE_RETIRED_ON_SPLIT: Bool;
+
+// Segment ref encoding per bucket:
+//   1 = shared packed L0 object (`r2_packed`)
+//   2 = bucket's own isolated / compacted object (`r2_b0_new` or `r2_b1_new`)
+struct State {
+    r2_packed: Bool,
+    r2_b0_new: Bool,
+    r2_b1_new: Bool,
+    b0_ref: Int,
+    b1_ref: Int,
+    b0_retired_packed: Bool,
+    b1_retired_packed: Bool,
+    b0_grace_done: Bool,
+    b1_grace_done: Bool,
+    // Whether bucket 1 still belongs to shard 0 (false after shard split hands b1 to shard 1).
+    b1_on_shard0: Bool,
+    split_done: Bool,
+    deleted_packed: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            r2_packed: true,
+            r2_b0_new: false,
+            r2_b1_new: false,
+            b0_ref: 1,
+            b1_ref: 1,
+            b0_retired_packed: false,
+            b1_retired_packed: false,
+            b0_grace_done: false,
+            b1_grace_done: false,
+            b1_on_shard0: true,
+            split_done: false,
+            deleted_packed: false,
+        }
+    }
+
+    // Bucket 0 compacts its facts out of the shared packed L0 into its own R2 segment and retires
+    // its `(packed, b0)` row.
+    action compact_b0(self) -> State {
+        require self.b0_ref == 1 && self.r2_packed;
+        Self {
+            ..self,
+            r2_b0_new: true,
+            b0_ref: 2,
+            b0_retired_packed: true,
+        }
+    }
+
+    // Bucket 1 compacts its facts out of the shared packed L0 into its own R2 segment and retires
+    // its `(packed, b1)` row.
+    action compact_b1(self) -> State {
+        require self.b1_ref == 1 && self.r2_packed;
+        Self {
+            ..self,
+            r2_b1_new: true,
+            b1_ref: 2,
+            b1_retired_packed: true,
+        }
+    }
+
+    // Manifest confirms compaction and RETIRE_AFTER_MS passes for bucket 0's retired packed row.
+    action grace_b0(self) -> State {
+        require self.b0_retired_packed && !self.b0_grace_done;
+        Self { ..self, b0_grace_done: true }
+    }
+
+    // Manifest confirms compaction and RETIRE_AFTER_MS passes for bucket 1's retired packed row.
+    action grace_b1(self) -> State {
+        require self.b1_retired_packed && !self.b1_grace_done;
+        Self { ..self, b1_grace_done: true }
+    }
+
+    // Shard 0 splits and hands bucket 1 to sibling shard 1.
+    // Must isolate bucket 1 if shard 0 holds EITHER a live OR a retired reference to `r2_packed`.
+    action split_shard(self) -> State {
+        require !self.split_done;
+        let shard0_holds_live = self.b0_ref == 1;
+        let shard0_holds_retired = self.b0_retired_packed && self.r2_packed;
+        let isolate = self.b1_ref == 1 && (
+            (ISOLATE_LIVE_ON_SPLIT && shard0_holds_live)
+            || (ISOLATE_RETIRED_ON_SPLIT && shard0_holds_retired)
+        );
+        Self {
+            ..self,
+            r2_b1_new: if isolate { true } else { self.r2_b1_new },
+            b1_ref: if isolate { 2 } else { self.b1_ref },
+            b1_on_shard0: false,
+            split_done: true,
+        }
+    }
+
+    // Shard 0 runs deleteRetired(): deletes `r2_packed` once every row referencing `packed` on
+    // shard 0 is retired and past RETIRE_AFTER_MS.
+    action delete_retired_packed(self) -> State {
+        require self.r2_packed;
+        let any_graced = self.b0_grace_done || (self.b1_on_shard0 && self.b1_grace_done);
+        let b0_ready = self.b0_retired_packed && self.b0_grace_done;
+        let b1_ready = !self.b1_on_shard0 || (self.b1_retired_packed && self.b1_grace_done);
+        require if CHECK_ALL_BUCKETS_ON_GC {
+            any_graced && b0_ready && b1_ready
+        } else {
+            any_graced
+        };
+        Self {
+            ..self,
+            r2_packed: false,
+            deleted_packed: true,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.compact_b0(),
+            self.compact_b1(),
+            self.grace_b0(),
+            self.grace_b1(),
+            self.split_shard(),
+            self.delete_retired_packed(),
+        }
+    }
+
+    // --- Safety invariants ---
+
+    // No live bucket on either shard ever references a deleted R2 object.
+    fn no_dangling_live_ref(self) -> Bool {
+        (self.b0_ref == 1 ==> self.r2_packed)
+            && (self.b1_ref == 1 ==> self.r2_packed)
+            && (self.b0_ref == 2 ==> self.r2_b0_new)
+            && (self.b1_ref == 2 ==> self.r2_b1_new)
+    }
+
+    // After a split, shard 0 (live or retired) and sibling shard 1 never share `r2_packed`.
+    fn disjoint_after_split(self) -> Bool {
+        self.split_done ==> !(self.b1_ref == 1 && (self.b0_ref == 1 || (self.b0_retired_packed && self.r2_packed)))
+    }
+
+    // Structural inductive invariants for unbounded Z3 proof.
+    fn shape(self) -> Bool {
+        (self.b0_ref == 1 || self.b0_ref == 2)
+            && (self.b1_ref == 1 || self.b1_ref == 2)
+            && (self.b0_retired_packed ==> self.b0_ref == 2)
+            && (self.b1_retired_packed ==> self.b1_ref == 2)
+            && (self.b0_grace_done ==> self.b0_retired_packed)
+            && (self.b1_grace_done ==> self.b1_retired_packed)
+            && (self.b1_on_shard0 == !self.split_done)
+            && (self.deleted_packed == !self.r2_packed)
+            && (!self.r2_packed ==> self.b0_grace_done)
+            && ((!self.r2_packed && self.b1_on_shard0) ==> self.b1_grace_done)
+    }
+
+    // --- Past-time LTL & CTL predicates ---
+
+    fn packed_reclaimed(self) -> Bool {
+        !self.r2_packed && self.deleted_packed
+    }
+
+    fn all_shard0_packed_retired_and_graced(self) -> Bool {
+        self.b0_retired_packed
+            && self.b0_grace_done
+            && (!self.b1_on_shard0 || (self.b1_retired_packed && self.b1_grace_done))
+    }
+
+    // Past-time safety: R2 deletion of the packed L0 only occurs after every remaining shard-0
+    // bucket referencing it has retired it and completed grace on this history.
+    fn delete_follows_all_graced() -> Temporal {
+        always(State::packed_reclaimed ==> once(State::all_shard0_packed_retired_and_graced))
+    }
+
+    // Branching-time CTL: from every reachable state (split or unsplit), packed L0 reclamation
+    // remains reachable (no leaked packed objects).
+    fn packed_always_reclaimable() -> Temporal {
+        always(possibly(State::packed_reclaimed))
+    }
+}
+
+model fixed {
+    const CHECK_ALL_BUCKETS_ON_GC = true;
+    const ISOLATE_LIVE_ON_SPLIT = true;
+    const ISOLATE_RETIRED_ON_SPLIT = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_dangling_live_ref, State::disjoint_after_split];
+    inductive = [State::no_dangling_live_ref, State::disjoint_after_split, State::shape];
+    deadlock = false;
+}
+
+model fixed_history_and_ctl {
+    ..fixed;
+    properties = [State::delete_follows_all_graced, State::packed_always_reclaimable];
+}
+
+// Bug 1: deleteRetired() deletes the packed L0 object as soon as one bucket's row passes grace,
+// while another bucket on the same shard still points at it.
+model premature_r2_delete {
+    ..fixed;
+    const CHECK_ALL_BUCKETS_ON_GC = false;
+    expect = invariant(State::no_dangling_live_ref);
+}
+
+// Bug 2: split() hands bucket 1 the shared packed L0 object without isolating live shared refs.
+model unisolated_live_split {
+    ..fixed;
+    const ISOLATE_LIVE_ON_SPLIT = false;
+    expect = invariant(State::disjoint_after_split);
+}
+
+// Bug 3 (found by Spock!): split() isolates live shared refs but forgets retired rows still on
+// shard 0; shard 0 later deletes `r2_packed` while sibling shard 1 still reads it!
+model forgot_retired_on_split {
+    const CHECK_ALL_BUCKETS_ON_GC = true;
+    const ISOLATE_LIVE_ON_SPLIT = true;
+    const ISOLATE_RETIRED_ON_SPLIT = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_dangling_live_ref];
+    deadlock = false;
+    expect = invariant(State::no_dangling_live_ref);
+}

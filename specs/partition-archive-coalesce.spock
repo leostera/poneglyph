@@ -1,0 +1,175 @@
+// PartitionDO log archive coalescing (packages/poneglyph/src/storage/partition.ts,
+// PartitionDO.archiveAndTrim).
+//
+// Under production `tokenWindowMs` (>= 60 s), `archiveAndTrim()` holds small indexed log chunks
+// past `tokenWindowMs` until `MIN_ARCHIVE_BYTES` (1 MiB), `MIN_ARCHIVE_ROWS` (128), or an extra
+// `ARCHIVE_COALESCE_MS` (5 min) passes, avoiding tiny R2 Class A PUTs.
+//
+// Safety requires that:
+//   1. No SQLite log row is ever deleted before it is BOTH indexed AND durably PUT to an R2
+//      archive chunk (PUT_BEFORE_DELETE, REQUIRE_INDEXED).
+//   2. Deferring small chunks never causes permanent retention: once either size/count threshold
+//      or the coalesce age window passes, all indexed rows can be archived and trimmed cleanly.
+
+const PUT_BEFORE_DELETE: Bool;
+const REQUIRE_INDEXED: Bool;
+
+// Age stage of the oldest live SQLite row:
+//   0 = within tokenWindowMs
+//   1 = past tokenWindowMs, still inside coalesce window
+//   2 = past tokenWindowMs + ARCHIVE_COALESCE_MS
+struct State {
+    committed: Int,
+    indexed: Int,
+    r2_archived: Int,
+    sqlite_floor: Int,
+    age_stage: Int,
+    threshold_met: Bool,
+    deferred: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            committed: 0,
+            indexed: 0,
+            r2_archived: 0,
+            sqlite_floor: 0,
+            age_stage: 0,
+            threshold_met: false,
+            deferred: false,
+        }
+    }
+
+    // Caller commits a batch (row 1 or row 2) to SQLite log.
+    action commit_row(self) -> State {
+        require self.committed < 2;
+        Self { ..self, committed: self.committed + 1 }
+    }
+
+    // IndexShardDO indexes committed rows and notifies PartitionDO.
+    action mark_indexed(self) -> State {
+        require self.indexed < self.committed;
+        Self { ..self, indexed: self.indexed + 1 }
+    }
+
+    // Wall clock advances oldest live row past tokenWindowMs (0 -> 1) or coalesce window (1 -> 2).
+    action advance_age(self) -> State {
+        require self.committed > self.sqlite_floor && self.age_stage < 2;
+        Self { ..self, age_stage: self.age_stage + 1 }
+    }
+
+    // Accumulated due rows hit MIN_ARCHIVE_BYTES or MIN_ARCHIVE_ROWS.
+    action hit_threshold(self) -> State {
+        require self.committed > self.sqlite_floor && !self.threshold_met;
+        Self { ..self, threshold_met: true }
+    }
+
+    // PartitionDO.archiveAndTrim() runs:
+    //   - rows eligible to archive are those <= indexed (when REQUIRE_INDEXED) and past tokenWindowMs.
+    //   - if small (not threshold_met) and age_stage < 2, defer the R2 PUT (keep SQLite rows intact!).
+    //   - otherwise, PUT the coalesced chunk to R2 first, then delete the archived SQLite rows.
+    action trim_pass(self) -> State {
+        let eligible = if REQUIRE_INDEXED { self.indexed } else { self.committed };
+        require eligible > self.sqlite_floor && self.age_stage >= 1;
+        let should_defer = !self.threshold_met && self.age_stage < 2;
+        if should_defer {
+            if PUT_BEFORE_DELETE {
+                Self { ..self, deferred: true }
+            } else {
+                // Bug: deletes rows past tokenWindowMs even though the R2 PUT was deferred!
+                Self { ..self, sqlite_floor: eligible, deferred: true }
+            }
+        } else {
+            let next_archived = if eligible > self.r2_archived { eligible } else { self.r2_archived };
+            Self {
+                ..self,
+                r2_archived: next_archived,
+                sqlite_floor: eligible,
+                age_stage: if eligible == self.committed { 0 } else { self.age_stage },
+                threshold_met: false,
+                deferred: false,
+            }
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.commit_row(),
+            self.mark_indexed(),
+            self.advance_age(),
+            self.hit_threshold(),
+            self.trim_pass(),
+        }
+    }
+
+    // --- Safety invariants ---
+
+    // Every deleted SQLite row is BOTH durably archived in R2 AND indexed.
+    fn no_row_lost(self) -> Bool {
+        self.sqlite_floor <= self.r2_archived
+            && self.sqlite_floor <= self.indexed
+            && self.sqlite_floor <= self.committed
+    }
+
+    // Watermark ordering: archived <= indexed <= committed.
+    fn monotonic_boundaries(self) -> Bool {
+        self.r2_archived <= self.indexed && self.indexed <= self.committed
+    }
+
+    // Structural inductive invariant for unbounded Z3 proof.
+    fn shape(self) -> Bool {
+        self.committed >= 0 && self.committed <= 2
+            && self.indexed >= 0 && self.indexed <= 2
+            && self.r2_archived >= 0 && self.r2_archived <= 2
+            && self.sqlite_floor >= 0 && self.sqlite_floor <= 2
+            && self.age_stage >= 0 && self.age_stage <= 2
+    }
+
+    // --- Past-time LTL & CTL predicates ---
+
+    fn row1_deleted(self) -> Bool { self.sqlite_floor >= 1 }
+    fn row1_archived(self) -> Bool { self.r2_archived >= 1 }
+    fn all_committed_trimmed(self) -> Bool { self.sqlite_floor == self.committed }
+
+    // Past-time safety: row 1 is never deleted from SQLite unless it was archived to R2 on this
+    // history.
+    fn delete_follows_archive() -> Temporal {
+        always(State::row1_deleted ==> once(State::row1_archived))
+    }
+
+    // Branching-time CTL: from every reachable state, all committed rows can still be indexed,
+    // archived, and trimmed (deferring never traps rows forever).
+    fn trim_always_reachable() -> Temporal {
+        always(possibly(State::all_committed_trimmed))
+    }
+}
+
+model fixed {
+    const PUT_BEFORE_DELETE = true;
+    const REQUIRE_INDEXED = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_row_lost, State::monotonic_boundaries];
+    inductive = [State::no_row_lost, State::monotonic_boundaries, State::shape];
+    deadlock = false;
+}
+
+model fixed_history_and_ctl {
+    ..fixed;
+    properties = [State::delete_follows_archive, State::trim_always_reachable];
+}
+
+// Bug 1: deleting rows past tokenWindowMs while deferring the coalesced R2 PUT loses log rows.
+model delete_before_put {
+    ..fixed;
+    const PUT_BEFORE_DELETE = false;
+    expect = invariant(State::no_row_lost);
+}
+
+// Bug 2: coalescing and trimming rows that have not been indexed yet loses unindexed facts.
+model archive_unindexed {
+    ..fixed;
+    const REQUIRE_INDEXED = false;
+    expect = invariant(State::no_row_lost);
+}

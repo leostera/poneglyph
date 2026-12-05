@@ -13,7 +13,7 @@ import { partitionLayout, withEra, type Layout } from "../../src/storage/layout.
 import { GraphError, forgetLayouts, transact } from "../../src/storage/operations.js";
 import type { PartitionDO } from "../../src/storage/partition.js";
 import type { GraphRootDO } from "../../src/storage/root.js";
-import { callInternal, sqlOf, writeInternal } from "../storage/support/graphs.js";
+import { callInternal, readInternal, sqlOf, writeInternal } from "../storage/support/graphs.js";
 import {
   boolField, eventsNamed, findMovedToken, firstEvent, flushAndPublish, growGraph, lastEvent, numField,
   partitionStub, rootStub, startTracedGraph, testEnv, textFact, useVirtualClock,
@@ -346,6 +346,71 @@ describe("spock conformance: writes & partitions", () => {
         .step("tick", { clock: 3 })
         .step("retry_p1", { p1_stored: true });
       await expect(broken).not.toConformTo("specs/token-claim-growth.spock", { model: "fixed" });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("partition-archive-coalesce.spock: production tokenWindowMs defers tiny archive PUTs without dropping SQLite rows, then archives and trims cleanly", async () => {
+    const clock = useVirtualClock();
+    try {
+      const { graph } = await startTracedGraph("pcoal", 1, 1);
+      const p0 = partitionStub(testEnv, graph, 0);
+
+      const trace = createTrace({
+        committed: 0, indexed: 0, r2_archived: 0, sqlite_floor: 0,
+        age_stage: 0, threshold_met: false, deferred: false,
+      });
+
+      await transact(testEnv, graph, { facts: [textFact("app:e:1", "v1")] });
+      trace.step("commit_row", { committed: 1 });
+
+      await flushAndPublish(graph, clock);
+      trace.step("mark_indexed", { indexed: 1 });
+
+      await runInDurableObject(p0, async (p: PartitionDO) => {
+        const pEnv = readInternal<Record<string, unknown>>(p, "env");
+        const origWindow = pEnv["TOKEN_WINDOW_MS"];
+        pEnv["TOKEN_WINDOW_MS"] = "300000";
+        try {
+          // Advance past tokenWindowMs (300 s), still inside 5-min coalesce window: trim defers
+          // the tiny R2 PUT and keeps SQLite row 1 intact.
+          const t1 = Date.now() + 310_000;
+          trace.step("advance_age", { age_stage: 1 });
+          await callInternal<Promise<void>>(p, "trim", t1);
+          const mid = await p.stats();
+          expect(mid.rows).toBe(1);
+          expect(mid.archived).toBe(0);
+          trace.step("trim_pass", { deferred: true });
+
+          // Advance past tokenWindowMs + ARCHIVE_COALESCE_MS (600 s): archives to R2 then deletes row 1.
+          const t2 = Date.now() + 610_000;
+          trace.step("advance_age", { age_stage: 2 });
+          await callInternal<Promise<void>>(p, "trim", t2);
+          const after = await p.stats();
+          expect(after.rows).toBe(0);
+          expect(after.archived).toBeGreaterThanOrEqual(1);
+          trace.step("trim_pass", { r2_archived: 1, sqlite_floor: 1, age_stage: 0, deferred: false });
+        } finally {
+          if (origWindow === undefined) delete pEnv["TOKEN_WINDOW_MS"];
+          else pEnv["TOKEN_WINDOW_MS"] = origWindow;
+        }
+      });
+
+      await expect(trace).toConformTo("specs/partition-archive-coalesce.spock", {
+        model: "fixed",
+        requireActions: ["commit_row", "mark_indexed", "advance_age", "trim_pass"],
+      });
+
+      const broken = createTrace({
+        committed: 0, indexed: 0, r2_archived: 0, sqlite_floor: 0,
+        age_stage: 0, threshold_met: false, deferred: false,
+      })
+        .step("commit_row", { committed: 1 })
+        .step("mark_indexed", { indexed: 1 })
+        .step("advance_age", { age_stage: 1 })
+        .step("trim_pass", { sqlite_floor: 1, deferred: true });
+      await expect(broken).not.toConformTo("specs/partition-archive-coalesce.spock", { model: "fixed" });
     } finally {
       clock.restore();
     }

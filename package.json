@@ -24,11 +24,11 @@
     "esbuild": "0.28.2",
     "fast-check": "^4.11.0",
     "miniflare": "5.20261006.1-alpha",
-    "spock-cli": "^0.12.0",
+    "spock-cli": "^0.13.0",
     "tsx": "4.23.15",
     "typescript": "5.9.3",
     "vitest": "4.1.7",
-    "vitest-spock": "^0.12.0"
+    "vitest-spock": "^0.13.0"
   },
   "scripts": {
     "dev": "bun run --cwd examples/quickstart dev",

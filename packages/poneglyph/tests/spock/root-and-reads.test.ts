@@ -7,6 +7,7 @@
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { createTrace } from "vitest-spock";
+import type { StorageEnv } from "../../src/storage/environment.js";
 import { epochOf } from "../../src/storage/keys.js";
 import { partitionLayout, withEra, type Layout } from "../../src/storage/layout.js";
 import { forgetManifest, primeManifest, readManifest } from "../../src/storage/manifest.js";
@@ -358,6 +359,75 @@ describe("spock conformance: root & reads", () => {
         .step("s1_write_w1", { ryw_ok: true })
         .step("s1_read", { ryw_ok: false });
       await expect(broken).not.toConformTo("specs/read-your-writes.spock", { model: "trace_observed" });
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it("manifest-swr.spock: colo cache SWR serves bounded stale manifest while strict 1s and readToken readers stay fresh/monotonic", async () => {
+    const clock = useVirtualClock();
+    try {
+      const { graph } = await startTracedGraph("mswr", 1, 1);
+      const cacheOrigin = "https://poneglyph-swr.test";
+      const swrEnv: StorageEnv = { ...testEnv, CACHE_ORIGIN: cacheOrigin };
+
+      const w1 = await transact(swrEnv, graph, { facts: [textFact("app:e:1", "v1")] });
+      await flushAndPublish(graph, clock);
+
+      const trace = createTrace({
+        r2_wm: 1, cache_wm: 0, cache_age: 2, swr_in_flight: false,
+        last_served_wm: 0, last_served_age: 0, last_mode: 0,
+      });
+
+      // Strict read misses empty colo cache, reads R2 v1, populates colo cache fresh (age 0).
+      forgetManifest(graph);
+      const m1 = await readManifest(swrEnv, graph, false);
+      expect(m1).not.toBeNull();
+      const wm1 = m1?.watermark ?? 0;
+      expect(wm1).toBeGreaterThanOrEqual(epochOf(w1.key.ts));
+      trace.step("read_strict", { cache_wm: 1, cache_age: 0, swr_in_flight: false, last_served_wm: 1, last_served_age: 0, last_mode: 1 });
+
+      // Write and publish v2 to R2.
+      const w2 = await transact(swrEnv, graph, { facts: [textFact("app:e:2", "v2")] });
+      await flushAndPublish(graph, clock);
+      const wm2 = epochOf(w2.key.ts);
+      expect(wm2).toBeGreaterThan(wm1);
+      trace.step("publish_v2", { r2_wm: 2 });
+
+      // Advance clock 10 s (> 1 s strict TTL, <= 60 s maxStalenessMs) and clear isolate cache.
+      clock.advance(10_000);
+      forgetManifest(graph);
+      trace.step("age_cache", { cache_age: 1 });
+
+      // Opt-in SWR read (`maxStalenessMs: 60_000`) serves cached v1 immediately and schedules SWR refresh!
+      const mSwr = await readManifest(swrEnv, graph, false, 60_000);
+      expect(mSwr?.watermark).toBe(wm1);
+      trace.step("read_swr", { swr_in_flight: true, last_served_wm: 1, last_served_age: 1, last_mode: 2 });
+
+      // A `readToken` reader requiring w2 MUST bypass stale cached v1 even when maxStalenessMs is set!
+      forgetManifest(graph);
+      const ans = await query(swrEnv, graph, {
+        query: "app:v(E, V)",
+        readToken: w2.readToken,
+        maxStalenessMs: 60_000,
+      });
+      expect(ans.rows).toHaveLength(2);
+      trace.step("read_with_token_v2", { cache_wm: 2, cache_age: 0, swr_in_flight: false, last_served_wm: 2, last_served_age: 0, last_mode: 3 });
+
+      await expect(trace).toConformTo("specs/manifest-swr.spock", {
+        model: "fixed",
+        requireActions: ["read_strict", "publish_v2", "age_cache", "read_swr", "read_with_token_v2"],
+      });
+
+      const broken = createTrace({
+        r2_wm: 1, cache_wm: 0, cache_age: 2, swr_in_flight: false,
+        last_served_wm: 0, last_served_age: 0, last_mode: 0,
+      })
+        .step("read_strict", { cache_wm: 1, cache_age: 0, last_served_wm: 1, last_served_age: 0, last_mode: 1 })
+        .step("publish_v2", { r2_wm: 2 })
+        .step("age_cache", { cache_age: 1 })
+        .step("read_with_token_v2", { swr_in_flight: true, last_served_wm: 1, last_served_age: 1, last_mode: 3 });
+      await expect(broken).not.toConformTo("specs/manifest-swr.spock", { model: "fixed" });
     } finally {
       clock.restore();
     }

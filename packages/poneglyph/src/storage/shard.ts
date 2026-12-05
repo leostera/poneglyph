@@ -273,6 +273,12 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     for (const [bucket, refs] of this.buckets) {
       if (!owns(give, bucket)) for (const ref of refs) keptNames.add(ref.name);
     }
+    // Any retired row still tracked on this shard will be garbage-collected by deleteRetired()
+    // once its grace window expires; isolate moved buckets referencing the same R2 object so a
+    // sibling shard never loses a live packed segment to this shard's local GC.
+    for (const row of this.sql.exec<{ name: string }>("SELECT DISTINCT name FROM segments WHERE retired_at IS NOT NULL OR retired_seq IS NOT NULL")) {
+      keptNames.add(row.name);
+    }
     const movedEntries = [...this.buckets].filter(([bucket]) => owns(give, bucket));
     const { moved, seq } = await this.isolateMovedBuckets(meta, movedEntries, keptNames);
     const movedFacts = moved.reduce((n, [, refs]) => n + refs.reduce((m, r) => m + r.facts, 0), 0);
