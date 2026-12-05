@@ -41,9 +41,14 @@ const MIN_HANDOFF_BYTES = 64 * 2 ** 10;
 // `merging`), and holds about four times its bytes at its peak.
 const RATIO = 2;
 const MAX_MERGED_BYTES = 16 * 2 ** 20;
+/** Multi-bucket flushes up to this size pack into a single L0 R2 segment (1 Class A PUT instead of N). */
+const PACKED_FLUSH_BYTES = 1 * 2 ** 20;
+const PACKED_FLUSH_FACTS = 8_000;
 const RETIRE_AFTER_MS = 60_000; // readers holding an older manifest may still read retired segments
 /** Flushes in a row that held a partition back, after which a shard asks to be split. */
 const SPLIT_AFTER_BEHIND = 5;
+
+const posKey = (bucket: number, name: string): string => `${bucket}\u0000${name}`;
 
 /** Durable Objects in one isolate share its memory: one merge at a time among them. */
 let merging = false;
@@ -76,10 +81,22 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
   private load(): void {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS shard (id INTEGER PRIMARY KEY CHECK (id = 1), graph TEXT NOT NULL, depth INTEGER NOT NULL,
       prefix INTEGER NOT NULL, layout TEXT NOT NULL, watermark INTEGER NOT NULL, seq INTEGER NOT NULL, facts INTEGER NOT NULL)`);
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS segments (name TEXT PRIMARY KEY, bucket INTEGER NOT NULL, seq INTEGER NOT NULL, position REAL NOT NULL,
-      ref TEXT NOT NULL, retired_at INTEGER, retired_seq INTEGER)`);
-    const segCols = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(segments)").toArray().map((c) => c.name));
-    if (!segCols.has("retired_seq")) this.sql.exec("ALTER TABLE segments ADD COLUMN retired_seq INTEGER");
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS segments (name TEXT NOT NULL, bucket INTEGER NOT NULL, seq INTEGER NOT NULL, position REAL NOT NULL,
+      ref TEXT NOT NULL, retired_at INTEGER, retired_seq INTEGER, PRIMARY KEY (name, bucket))`);
+    const segCols = this.sql.exec<{ name: string; pk: number }>("PRAGMA table_info(segments)").toArray();
+    const colNames = new Set(segCols.map((c) => c.name));
+    if (!colNames.has("retired_seq")) this.sql.exec("ALTER TABLE segments ADD COLUMN retired_seq INTEGER");
+    const bucketPk = segCols.find((c) => c.name === "bucket")?.pk ?? 0;
+    if (bucketPk === 0) {
+      // Upgrade pre-packed segments table (PRIMARY KEY (name)) to composite PRIMARY KEY (name, bucket).
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec(`CREATE TABLE segments_v2 (name TEXT NOT NULL, bucket INTEGER NOT NULL, seq INTEGER NOT NULL, position REAL NOT NULL,
+          ref TEXT NOT NULL, retired_at INTEGER, retired_seq INTEGER, PRIMARY KEY (name, bucket))`);
+        this.sql.exec("INSERT INTO segments_v2 (name, bucket, seq, position, ref, retired_at, retired_seq) SELECT name, bucket, seq, position, ref, retired_at, retired_seq FROM segments");
+        this.sql.exec("DROP TABLE segments");
+        this.sql.exec("ALTER TABLE segments_v2 RENAME TO segments");
+      });
+    }
     this.adoptFixedLayout();
     const row = this.sql.exec<Omit<Meta, "layout"> & { layout: string }>("SELECT graph, depth, prefix, layout, watermark, seq, facts FROM shard").toArray()[0];
     this.meta = row === undefined ? null : { ...row, layout: parsePartitionLayoutJson(row.layout) };
@@ -87,7 +104,7 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
       const list = this.buckets.get(row.bucket) ?? [];
       const ref = parseSegmentRefJson(row.ref);
       list.push(ref);
-      this.positions.set(ref.name, row.position);
+      this.positions.set(posKey(row.bucket, ref.name), row.position);
       this.buckets.set(row.bucket, list);
     }
   }
@@ -184,8 +201,9 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
       });
       this.meta = adopted;
       for (const [bucket, refs] of Object.entries(input.buckets)) {
-        this.buckets.set(Number(bucket), [...refs]);
-        refs.forEach((ref, i) => this.positions.set(ref.name, i));
+        const b = Number(bucket);
+        this.buckets.set(b, [...refs]);
+        refs.forEach((ref, i) => this.positions.set(posKey(b, ref.name), i));
       }
     } else if (this.meta.graph !== input.graph || this.meta.prefix !== input.leaf.prefix) {
       throw new Error(`shard ${this.meta.prefix} of ${this.meta.graph} was handed ${JSON.stringify(input.leaf)} of ${input.graph}`);
@@ -203,30 +221,86 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     }
   }
 
+  /**
+   * Splits any packed L0 segment shared between kept and moved buckets during a shard split so
+   * each shard owns disjoint R2 objects and can garbage-collect retired segments locally.
+   */
+  private async isolateMovedBuckets(
+    meta: Meta,
+    movedEntries: readonly (readonly [number, readonly SegmentRef[]])[],
+    keptNames: ReadonlySet<string>,
+  ): Promise<Readonly<{ moved: [number, SegmentRef[]][]; seq: number }>> {
+    const sharedRefs = new Map<string, SegmentRef>();
+    for (const [, refs] of movedEntries) {
+      for (const ref of refs) if (keptNames.has(ref.name)) sharedRefs.set(ref.name, ref);
+    }
+    const decoded = new Map<string, IndexedFact[]>();
+    if (sharedRefs.size > 0) {
+      const pairs = await Promise.all([...sharedRefs.values()].map(async (ref): Promise<readonly [string, IndexedFact[]]> => [ref.name, await readEavFacts(this.env.INDEX, ref)]));
+      for (const [name, facts] of pairs) decoded.set(name, facts);
+    }
+    let seq = meta.seq;
+    const writes: Promise<readonly [number, number, SegmentRef]>[] = [];
+    const moved: [number, SegmentRef[]][] = movedEntries.map(([bucket, refs]) => {
+      const out: SegmentRef[] = [];
+      for (const ref of refs) {
+        if (!keptNames.has(ref.name)) {
+          out.push(ref);
+          continue;
+        }
+        const bucketFacts = (decoded.get(ref.name) ?? []).filter((f) => bucketOf(f.field, BUCKETS) === bucket);
+        if (bucketFacts.length === 0) continue;
+        const slot = out.length;
+        out.push(ref);
+        const s = ++seq;
+        writes.push(this.put(meta, bucket, ref.maxEpoch, s, "flush", bucketFacts).then((isolated): readonly [number, number, SegmentRef] => [bucket, slot, isolated]));
+      }
+      return [bucket, out];
+    });
+    if (writes.length > 0) {
+      const byBucket = new Map(moved);
+      for (const [bucket, slot, isolated] of await Promise.all(writes)) {
+        const list = byBucket.get(bucket);
+        if (list !== undefined) list[slot] = isolated;
+      }
+    }
+    return { moved, seq };
+  }
+
+  /** Hands one half of this shard's buckets to its new sibling object and commits the new depth. */
+  private async splitHalf(meta: Meta, give: Leaf): Promise<Meta> {
+    const keptNames = new Set<string>();
+    for (const [bucket, refs] of this.buckets) {
+      if (!owns(give, bucket)) for (const ref of refs) keptNames.add(ref.name);
+    }
+    const movedEntries = [...this.buckets].filter(([bucket]) => owns(give, bucket));
+    const { moved, seq } = await this.isolateMovedBuckets(meta, movedEntries, keptNames);
+    const movedFacts = moved.reduce((n, [, refs]) => n + refs.reduce((m, r) => m + r.facts, 0), 0);
+    await shardStub(this.env, meta.graph, give.prefix).adopt({
+      graph: meta.graph, leaf: give, layout: meta.layout, watermark: meta.watermark, seq, facts: movedFacts,
+      buckets: Object.fromEntries(moved.map(([bucket, refs]) => [String(bucket), refs])),
+    });
+    const next = { ...meta, depth: meta.depth + 1, seq, facts: Math.max(0, meta.facts - movedFacts) };
+    this.ctx.storage.transactionSync(() => {
+      for (const [bucket] of moved) this.sql.exec("DELETE FROM segments WHERE bucket = ? AND retired_at IS NULL AND retired_seq IS NULL", bucket);
+      this.writeMeta(next);
+    });
+    this.meta = next;
+    for (const [bucket, refs] of movedEntries) {
+      this.buckets.delete(bucket);
+      for (const ref of refs) this.positions.delete(posKey(bucket, ref.name));
+    }
+    return next;
+  }
+
   /** Hands the buckets of each new half to its object, until this shard is a leaf of the root's layout. */
   private async split(layout: Layout): Promise<void> {
-    let meta = this.requireMeta();
-    while (!isLeaf(layout, { depth: meta.depth, prefix: meta.prefix })) {
+    const step = async (meta: Meta): Promise<Meta> => {
+      if (isLeaf(layout, { depth: meta.depth, prefix: meta.prefix })) return meta;
       const [, give] = halves({ depth: meta.depth, prefix: meta.prefix });
-      const moved = [...this.buckets].filter(([bucket]) => owns(give, bucket));
-      const movedFacts = moved.reduce((n, [, refs]) => n + refs.reduce((m, r) => m + r.facts, 0), 0);
-      await shardStub(this.env, meta.graph, give.prefix).adopt({
-        graph: meta.graph, leaf: give, layout: meta.layout, watermark: meta.watermark, seq: meta.seq, facts: movedFacts,
-        buckets: Object.fromEntries(moved.map(([bucket, refs]) => [String(bucket), refs])),
-      });
-      const next = { ...meta, depth: meta.depth + 1, facts: Math.max(0, meta.facts - movedFacts) };
-      this.ctx.storage.transactionSync(() => {
-        for (const [bucket] of moved) this.sql.exec("DELETE FROM segments WHERE bucket = ? AND retired_at IS NULL AND retired_seq IS NULL", bucket);
-        this.writeMeta(next);
-      });
-      this.meta = next;
-      for (const [bucket, refs] of moved) {
-        this.buckets.delete(bucket);
-        for (const ref of refs) this.positions.delete(ref.name);
-      }
-      meta = next;
-      console.info(JSON.stringify({ event: "shard.split", graph: meta.graph, shard: meta.prefix, depth: meta.depth, gave: give.prefix, buckets: moved.length }));
-    }
+      return step(await this.splitHalf(meta, give));
+    };
+    const meta = await step(this.requireMeta());
     this.splitDue = null;
     this.reportPending = true;
     if (this.env.SPOCK_TRACE !== undefined) {
@@ -376,12 +450,29 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     const buckets = new Map([...this.buckets].map(([b, refs]) => [b, [...refs]]));
     const added: { bucket: number; ref: SegmentRef; seq: number; position: number }[] = [];
     const retired: string[] = [];
-    await Promise.all([...byBucket].map(async ([b, list]) => {
-      const s = ++seq;
-      const ref = await this.put(meta, b, next, s, "flush", list);
-      buckets.set(b, [...(buckets.get(b) ?? []), ref]);
-      added.push({ bucket: b, ref, seq: s, position: s });
-    }));
+    let packed = false;
+    if (byBucket.size > 1 && facts.length <= PACKED_FLUSH_FACTS) {
+      const encoded = encodeSegment(facts, next);
+      if (encoded.bytes.byteLength <= PACKED_FLUSH_BYTES) {
+        const s = ++seq;
+        const name = `graphs/${meta.graph}/segments/l0/${String(next).padStart(14, "0")}-${meta.prefix}-${s}-flush.seg`;
+        await this.env.INDEX.put(name, encoded.bytes);
+        const ref: SegmentRef = { name, ...encoded.ref };
+        for (const b of byBucket.keys()) {
+          buckets.set(b, [...(buckets.get(b) ?? []), ref]);
+          added.push({ bucket: b, ref, seq: s, position: s });
+        }
+        packed = true;
+      }
+    }
+    if (!packed) {
+      await Promise.all([...byBucket].map(async ([b, list]) => {
+        const s = ++seq;
+        const ref = await this.put(meta, b, next, s, "flush", list);
+        buckets.set(b, [...(buckets.get(b) ?? []), ref]);
+        added.push({ bucket: b, ref, seq: s, position: s });
+      }));
+    }
 
     // Store what the root will publish before reporting it, so a restart never forgets a segment.
     const now = Date.now();
@@ -393,8 +484,7 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     });
     this.meta = flushed;
     this.buckets = buckets;
-    for (const a of added) this.positions.set(a.ref.name, a.position);
-    for (const name of retired) this.positions.delete(name);
+    for (const a of added) this.positions.set(posKey(a.bucket, a.ref.name), a.position);
     if (this.env.SPOCK_TRACE !== undefined) {
       await traceSpock(this.env, flushed.graph, "shard.flush", {
         shard: flushed.prefix,
@@ -402,7 +492,7 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
         watermark: flushed.watermark,
         seq: flushed.seq,
         txs,
-        segments: added.length,
+        segments: packed ? 1 : added.length,
         retired: retired.length,
       });
     }
@@ -412,7 +502,7 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     await this.deleteRetired();
 
     this.flushes.push({
-      at: t3, watermark: next, stalenessMs: t3 - epochEndMs(next), txs, facts: facts.length, segments: byBucket.size, compacted,
+      at: t3, watermark: next, stalenessMs: t3 - epochEndMs(next), txs, facts: facts.length, segments: packed ? 1 : byBucket.size, compacted,
       handoffMs: t1 - t0, r2Ms: t2 - t1, reportMs: t3 - t2, totalMs: Date.now() - t0, behind,
     });
     if (this.flushes.length > 600) this.flushes.shift();
@@ -441,7 +531,8 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     const s = meta.seq + 1;
     try {
       const chunks = await Promise.all(inputs.map((r) => readEavFacts(this.env.INDEX, r)));
-      const all = chunks.flat();
+      // Packed L0 segments hold multiple buckets: keep only this bucket's facts when compacting it.
+      const all = chunks.flat().filter((f) => bucketOf(f.field, BUCKETS) === bucket);
       // Only a run reaching back to the first segment may drop retractions: otherwise an older
       // segment may hold the fact they retract.
       const merged = (run.start === 0 ? resolveActive(all) : lastWrites(all)).sort(compareFacts);
@@ -451,19 +542,19 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     }
     const retired = inputs.map((r) => r.name);
     const firstInput = inputs[0];
-    const position = (firstInput === undefined ? undefined : this.positions.get(firstInput.name)) ?? s;
+    const position = (firstInput === undefined ? undefined : this.positions.get(posKey(bucket, firstInput.name))) ?? s;
     const compacted: Meta = { ...this.requireMeta(), seq: s };
     this.ctx.storage.transactionSync(() => {
       if (ref) this.sql.exec("INSERT INTO segments (name, bucket, seq, position, ref) VALUES (?, ?, ?, ?, ?)", ref.name, bucket, s, position, JSON.stringify(ref));
       // Record retired_seq without arming retired_at yet: the grace timer starts only once the
       // root confirms a manifest at seq >= s has been written to R2 (specs/compaction-gc.spock).
-      for (const name of retired) this.sql.exec("UPDATE segments SET retired_seq = ?, retired_at = NULL WHERE name = ?", s, name);
+      for (const name of retired) this.sql.exec("UPDATE segments SET retired_seq = ?, retired_at = NULL WHERE name = ? AND bucket = ?", s, name, bucket);
       this.writeMeta(compacted);
     });
     this.meta = compacted;
     this.buckets.set(bucket, [...refs.slice(0, run.start), ...(ref ? [ref] : []), ...refs.slice(run.end)]);
-    if (ref) this.positions.set(ref.name, position);
-    for (const name of retired) this.positions.delete(name);
+    if (ref) this.positions.set(posKey(bucket, ref.name), position);
+    for (const name of retired) this.positions.delete(posKey(bucket, name));
     const ms = Date.now() - started;
     Object.assign(this.compactions, {
       runs: this.compactions.runs + 1, segmentsIn: this.compactions.segmentsIn + inputs.length,
@@ -530,8 +621,18 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
   }
 
   private async deleteRetired(): Promise<void> {
-    const due = this.sql.exec<{ name: string }>("SELECT name FROM segments WHERE retired_at IS NOT NULL AND retired_at < ? LIMIT 1000", Date.now() - RETIRE_AFTER_MS)
-      .toArray().map((r) => r.name);
+    const cutoff = Date.now() - RETIRE_AFTER_MS;
+    // Only delete an R2 segment once EVERY bucket referencing it on this shard has been retired
+    // and past the grace window (packed L0 segments may stay live in other buckets).
+    const due = this.sql.exec<{ name: string }>(
+      `SELECT name FROM segments
+       WHERE name IN (SELECT DISTINCT name FROM segments WHERE retired_at IS NOT NULL AND retired_at < ?)
+       GROUP BY name
+       HAVING SUM(CASE WHEN retired_at IS NULL OR retired_at >= ? THEN 1 ELSE 0 END) = 0
+       LIMIT 1000`,
+      cutoff,
+      cutoff,
+    ).toArray().map((r) => r.name);
     if (due.length === 0) return;
     await this.env.INDEX.delete(due);
     for (const name of due) this.sql.exec("DELETE FROM segments WHERE name = ?", name);
@@ -546,11 +647,14 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
 
   async status(brief = false): Promise<ShardStatus> {
     const m = this.meta;
+    const unique = new Map<string, SegmentRef>();
+    for (const refs of this.buckets.values()) for (const ref of refs) unique.set(ref.name, ref);
+    const live = [...unique.values()];
     return {
       shard: m?.prefix ?? -1, depth: m?.depth ?? 0, layoutVersion: m?.layout.version ?? 0, watermark: m?.watermark ?? 0, graphWatermark: this.graphWatermark, facts: m?.facts ?? 0,
-      segments: [...this.buckets.values()].reduce((n, refs) => n + refs.length, 0),
-      liveFacts: [...this.buckets.values()].reduce((n, refs) => n + refs.reduce((f, ref) => f + ref.facts, 0), 0),
-      bytes: [...this.buckets.values()].reduce((n, refs) => n + refs.reduce((b, ref) => b + ref.bytes, 0), 0), compactions: { ...this.compactions },
+      segments: live.length,
+      liveFacts: live.reduce((f, ref) => f + ref.facts, 0),
+      bytes: live.reduce((b, ref) => b + ref.bytes, 0), compactions: { ...this.compactions },
       flushes: brief ? [] : this.flushes.slice(-120), errors: this.errors,
     };
   }

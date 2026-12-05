@@ -105,7 +105,7 @@ export function recordCall(
       // Best-effort platform analytics sink: never fail the caller.
     }
   }
-  if (env.TELEMETRY === undefined) return;
+  if (env.TELEMETRY === undefined || env.TELEMETRY_MODE === "analytics") return;
   const now = Date.now();
   const bucket = bucketFloor(now, FINE_BUCKET_MS);
 

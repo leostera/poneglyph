@@ -35,6 +35,10 @@ import { MAX_CHUNK_BYTES, writeLogChunk, type LogRows } from "./log.js";
 
 const MAX_ROW_BYTES = 1_500_000; // under SQLite's 2 MB per value
 const TRIM_EVERY_MS = 10_000;
+/** Coalesce small indexed log chunks up to this size/count or age backstop before writing an R2 archive object. */
+const MIN_ARCHIVE_BYTES = 1 * 2 ** 20;
+const MIN_ARCHIVE_ROWS = 128;
+const ARCHIVE_COALESCE_MS = 5 * 60_000;
 const START_INDEXER_EVERY_MS = 5_000;
 const IMMEDIATE_INDEXER_EVERY_MS = 1_000;
 /** Unindexed fact/byte thresholds that trigger an immediate flush even under lazy flushMs (e.g. 60–300 s). */
@@ -703,22 +707,33 @@ export class PartitionDO extends DurableObject<StorageEnv> implements PartitionR
 
   /**
    * Writes the rows the index holds and the token window has passed to the graph's log, in chunks
-   * of at most MAX_CHUNK_BYTES, then deletes them. A chunk starts after the last row archived,
-   * which is stored only once its PUT succeeded: a retry after a crash writes the same key again,
-   * with at least the rows it had, so chunks never overlap.
+   * of at most MAX_CHUNK_BYTES, then deletes them. Small chunks coalesce until MIN_ARCHIVE_BYTES,
+   * MIN_ARCHIVE_ROWS, or the coalesce age backstop to avoid tiny R2 Class A PUTs. A chunk starts
+   * after the last row archived, which is stored only once its PUT succeeded: a retry after a
+   * crash writes the same key again, with at least the rows it had, so chunks never overlap.
    */
   private async archiveAndTrim(now: number): Promise<void> {
     const graph = this.state.graph;
     if (graph === null) return;
-    const cutoff = now - settings(this.env).tokenWindowMs;
+    const tokenWindowMs = settings(this.env).tokenWindowMs;
+    const cutoff = now - tokenWindowMs;
     for (const [hash, held] of this.work.claimed) if (held.at < cutoff) this.work.claimed.delete(hash);
     let n = 0;
+    let dueBytes = 0;
     while (n < this.rows.length) {
       const row = this.rows[n];
       if (row === undefined || row.epochMax > this.state.indexed || row.createdAt >= cutoff) break;
+      dueBytes += row.bytes;
       n++;
     }
     if (n === 0) return;
+    const oldest = this.rows[0];
+    // Coalesce small archive chunks in production (tokenWindowMs >= 60 s) until MIN_ARCHIVE_BYTES,
+    // MIN_ARCHIVE_ROWS, or an extra ARCHIVE_COALESCE_MS window passes.
+    const coalesceLimit = tokenWindowMs + (tokenWindowMs >= 60_000 ? ARCHIVE_COALESCE_MS : 0);
+    if (dueBytes < MIN_ARCHIVE_BYTES && n < MIN_ARCHIVE_ROWS && oldest !== undefined && now - oldest.createdAt < coalesceLimit) {
+      return;
+    }
     const due = this.rows.slice(0, n).filter((row) => row.seq > this.state.archived);
     for (let i = 0; i < due.length;) {
       const firstRow = due[i];

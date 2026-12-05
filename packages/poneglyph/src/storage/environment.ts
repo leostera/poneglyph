@@ -285,6 +285,8 @@ export interface StorageEnv {
   TELEMETRY?: DurableObjectNamespace<TelemetryRpc>;
   /** Optional Workers Analytics Engine dataset for zero-DO-cost raw event telemetry. */
   ANALYTICS?: AnalyticsEngineDataset;
+  /** Telemetry routing mode: "analytics" skips TelemetryDO writes when ANALYTICS is bound. */
+  TELEMETRY_MODE?: string;
   /** Segments, manifests and the archived log. */
   INDEX: R2Bucket;
   /** Partitions a new graph starts with; it adds more as its writes grow (RFD0011). Default 1. */

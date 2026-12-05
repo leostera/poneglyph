@@ -88,4 +88,29 @@ test("poneglyph auto-wires CACHE_ORIGIN from console hostname and supports cost-
   assert.deepEqual(tuned.env.FLUSH_MS, { type: "text", value: "5000" });
   assert.deepEqual(tuned.env.INITIAL_PARTITIONS, { type: "text", value: "2" });
   assert.deepEqual(tuned.env.ANALYTICS, { type: "analytics-engine-dataset", name: "poneglyph_events" });
+  // Without console, configuring `analytics` defaults TELEMETRY_MODE to "analytics" (skipping TelemetryDO).
+  assert.deepEqual(tuned.env.TELEMETRY_MODE, { type: "text", value: "analytics" });
+
+  // With console + analytics, TelemetryDO stays active by default unless telemetry: "analytics" is opted in.
+  const both = poneglyph({
+    name: "my-db",
+    entrypoint: "./index.ts",
+    console: { hostname: "db.example.com", access: { teamDomain: "team.cloudflareaccess.com", aud: "a".repeat(64) } },
+    analytics: "poneglyph_events",
+  });
+  assert.equal(both.env.TELEMETRY_MODE, undefined);
+
+  const analyticsOnly = poneglyph({
+    name: "my-db",
+    entrypoint: "./index.ts",
+    console: { hostname: "db.example.com", access: { teamDomain: "team.cloudflareaccess.com", aud: "a".repeat(64) } },
+    analytics: "poneglyph_events",
+    telemetry: "analytics",
+  });
+  assert.deepEqual(analyticsOnly.env.TELEMETRY_MODE, { type: "text", value: "analytics" });
+
+  assert.throws(
+    () => poneglyph({ name: "my-db", entrypoint: "./index.ts", telemetry: "analytics" }),
+    /requires an `analytics` dataset name/,
+  );
 });

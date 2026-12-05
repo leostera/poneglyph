@@ -24,7 +24,7 @@ import {
   MAX_TRANSACTION_FACTS, QUERY_TIMEOUT_MS, SNAPSHOT_WAIT_MS,
 } from "./constants.js";
 import { cacheOrigin, inBackground, MAX_PARTITIONS, partitionStub, rootStub, segmentStore, shardStub, type StorageEnv } from "./environment.js";
-import { BUCKETS, canonicalValue, factsOf, type IndexedFact } from "./facts.js";
+import { BUCKETS, bucketOf, canonicalValue, factsOf, type IndexedFact } from "./facts.js";
 import { afterRead, afterReplay, afterWrite, decodeToken, epochOf, hash32, wallEpoch, type Key } from "./keys.js";
 import { homeOf, isShardCount, newer, partitionCount, partitionLayout, type Layout, type PartitionLayout } from "./layout.js";
 import { readManifest, type Manifest } from "./manifest.js";
@@ -649,25 +649,33 @@ export async function schema(env: StorageEnv, graphInput: string, body: ReadBody
   const store = segmentStore(env);
   const metrics: SourceMetrics = { ...emptyReadMetrics(), scans: 0, tuplesRead: 0, segmentsTouched: 0 };
 
-  const buckets = Object.values(view.manifest?.buckets ?? {})
-    .map((refs) => refs.filter((ref) => ref.minEpoch <= view.watermark).sort((a, b) => a.minEpoch - b.minEpoch));
-  const refs = buckets.flat();
+  const bucketEntries = Object.entries(view.manifest?.buckets ?? {}).map(([bucketKey, refs]) => ({
+    bucket: Number(bucketKey),
+    refs: refs.filter((ref) => ref.minEpoch <= view.watermark).sort((a, b) => a.minEpoch - b.minEpoch),
+  }));
+  const uniqueRefs = [...new Map(bucketEntries.flatMap((entry) => entry.refs).map((ref) => [ref.name, ref])).values()];
   const counted = new Map<string, SegmentSchema>();
-  for (let i = 0; i < refs.length; i += SCHEMA_READS) {
-    await Promise.all(refs.slice(i, i + SCHEMA_READS).map(async (ref) => {
+  for (let i = 0; i < uniqueRefs.length; i += SCHEMA_READS) {
+    await Promise.all(uniqueRefs.slice(i, i + SCHEMA_READS).map(async (ref) => {
       counted.set(ref.name, ref.maxEpoch <= view.watermark
         ? (await readHeader(store, ref, metrics)).schema
         : schemaOf((await readEavFacts(env.INDEX, ref)).filter((f) => epochOf(f.ts) <= view.watermark)));
     }));
   }
   // Each field's counts, oldest first: a field is in one bucket, so its segments' order is the bucket's.
+  // Packed multi-bucket L0 segments appear in multiple buckets, so filter each bucket's pass to its own fields.
   const layers = new Map<string, FieldCounts[]>();
-  const add = (counts: SegmentSchema): void => {
-    for (const [field, tags] of Object.entries(counts)) layers.set(field, [...(layers.get(field) ?? []), tags]);
+  const add = (counts: SegmentSchema, onlyBucket?: number): void => {
+    for (const [field, tags] of Object.entries(counts)) {
+      if (onlyBucket !== undefined && bucketOf(field, BUCKETS) !== onlyBucket) continue;
+      layers.set(field, [...(layers.get(field) ?? []), tags]);
+    }
   };
-  for (const ref of refs) {
-    const counts = counted.get(ref.name);
-    if (counts !== undefined) add(counts);
+  for (const { bucket, refs } of bucketEntries) {
+    for (const ref of refs) {
+      const counts = counted.get(ref.name);
+      if (counts !== undefined) add(counts, bucket);
+    }
   }
   add(schemaOf(view.tail));
 

@@ -15,7 +15,7 @@ import { BUCKETS, bucketOf, type IndexedFact } from "../../src/storage/facts.js"
 import { epochOf } from "../../src/storage/keys.js";
 import { partitionLayout, type Layout } from "../../src/storage/layout.js";
 import type { Manifest } from "../../src/storage/manifest.js";
-import { createGraph, forgetLayouts, query, status, transact } from "../../src/storage/operations.js";
+import { createGraph, forgetLayouts, query, schema, status, transact } from "../../src/storage/operations.js";
 import type { PartitionDO } from "../../src/storage/partition.js";
 import type { GraphRootDO } from "../../src/storage/root.js";
 import { avePrefix, blocksFor, encodeSegment, entriesUnder, type SegmentRef } from "../../src/storage/segment.js";
@@ -343,6 +343,76 @@ describe("storage invariants", () => {
       } finally {
         state.storage.sync = origSync;
         state.abort = origAbort;
+      }
+    });
+  });
+
+  it("packs small multi-bucket flushes into a single L0 R2 segment, preserves schema, and keeps it alive until all buckets retire it", async () => {
+    const graph = await freshGraph(1, 1);
+    const fields = ["app:f1", "app:f2", "app:f3", "app:f4", "app:f5", "app:f6"];
+    const wrote = await transact(testEnv, graph, {
+      facts: fields.map((field, i) => ({
+        source: "test:pack",
+        entity: `app:e:${i}`,
+        field,
+        value: { type: "text", value: `v${i}` },
+        retraction: false,
+      })),
+    });
+    await waitForWatermark(graph, epochOf(wrote.key.ts));
+
+    // All 6 distinct fields flushed into ONE packed L0 R2 object (1 Class A PUT instead of 6).
+    const st = await status(testEnv, graph);
+    expect(st.shards[0]?.segments).toBe(1);
+    expect(st.shards[0]?.liveFacts).toBe(6);
+
+    // Every field is queryable and schema() counts each field exactly once.
+    const observed = await schema(testEnv, graph, {});
+    expect(observed.fields.map((f) => f.field).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual(fields);
+    const initialAnswers = await Promise.all(fields.map((field) => query(testEnv, graph, { query: `${field}(E, V)` })));
+    for (const ans of initialAnswers) expect(ans.rows).toHaveLength(1);
+
+    // Write a second small flush to only the first field's bucket so only that bucket compacts.
+    const bucket0 = bucketOf(fields[0] ?? "app:f1", BUCKETS);
+    const second = await transact(testEnv, graph, {
+      facts: [{ source: "test:pack", entity: "app:e:extra", field: fields[0] ?? "app:f1", value: { type: "text", value: "v-extra" }, retraction: false }],
+    });
+    await waitForWatermark(graph, epochOf(second.key.ts));
+
+    // Force compaction on bucket0 and confirm retirement past RETIRE_AFTER_MS.
+    const shard = shardStub(testEnv, graph, 0);
+    await runInDurableObject(shard, async (s: IndexShardDO) => {
+      const sql = sqlOf(s);
+      await callInternal(s, "compactOnce");
+      sql.exec("UPDATE segments SET retired_at = ? WHERE bucket = ? AND (retired_seq IS NOT NULL OR retired_at IS NOT NULL)", Date.now() - 120_000, bucket0);
+      await callInternal(s, "deleteRetired");
+    });
+
+    // The packed L0 segment must still exist in R2 because the other 5 buckets still reference it!
+    const remainingAnswers = await Promise.all(fields.slice(1).map((field) => query(testEnv, graph, { query: `${field}(E, V)` })));
+    for (const ans of remainingAnswers) expect(ans.rows).toHaveLength(1);
+  });
+
+  it("coalesces small partition log chunks under production tokenWindowMs until the coalesce age passes", async () => {
+    const graph = await freshGraph(1, 1);
+    const first = await transact(testEnv, graph, { facts: [fact("app:coal:1", "v1")] });
+    await waitForWatermark(graph, epochOf(first.key.ts));
+    const stub = partitionStub(testEnv, graph, 0);
+    await runInDurableObject(stub, async (p: PartitionDO) => {
+      const pEnv = readInternal<Record<string, unknown>>(p, "env");
+      const origWindow = pEnv["TOKEN_WINDOW_MS"];
+      pEnv["TOKEN_WINDOW_MS"] = "300000";
+      try {
+        // Production default tokenWindowMs = 300_000; just past tokenWindowMs (+310_000) holds small
+        // chunks for coalescing instead of issuing a tiny R2 Class A PUT.
+        await callInternal(p, "trim", Date.now() + 310_000);
+        expect((await p.stats()).rows).toBe(1);
+        // Once past tokenWindowMs + ARCHIVE_COALESCE_MS (600_000), it archives and trims cleanly.
+        await callInternal(p, "trim", Date.now() + 610_000);
+        expect((await p.stats()).rows).toBe(0);
+      } finally {
+        if (origWindow === undefined) delete pEnv["TOKEN_WINDOW_MS"];
+        else pEnv["TOKEN_WINDOW_MS"] = origWindow;
       }
     });
   });

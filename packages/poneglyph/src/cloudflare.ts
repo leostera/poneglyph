@@ -66,6 +66,14 @@ export type PoneglyphOptions<E extends Entrypoint = Entrypoint> = Readonly<{
   initialPartitions?: number;
   /** Optional Workers Analytics Engine dataset name for zero-DO-cost raw event telemetry. */
   analytics?: string;
+  /**
+   * Telemetry routing mode:
+   * - `"analytics"`: write only to Workers Analytics Engine (skips global TelemetryDO writes; requires `analytics`).
+   * - `"both"`: write to both Analytics Engine (when configured) and TelemetryDO (powers Console live charts).
+   * - `"do"`: write to TelemetryDO (default when `analytics` is not set, or when `console` is configured).
+   * Defaults to `"analytics"` when `analytics` is set without `console`, otherwise `"both"`/`"do"`.
+   */
+  telemetry?: "do" | "analytics" | "both";
 }>;
 
 export type ConsoleOptions = Readonly<{
@@ -136,6 +144,7 @@ export type InstanceWorker<E extends Entrypoint = Entrypoint> = {
     FLUSH_MS?: { type: "text"; value: string };
     INITIAL_PARTITIONS?: { type: "text"; value: string };
     ANALYTICS?: AnalyticsEngineDatasetBinding;
+    TELEMETRY_MODE?: { type: "text"; value: string };
     CONSOLE?: { type: "json"; value: { hostname: string; teamDomain: string; aud: string; clientId: string; name: string; bucket: string } };
     PROJECTIONS_CONFIG?: { type: "json"; value: JsonValue };
   } & Record<string, InstanceBinding>;
@@ -168,6 +177,13 @@ export function poneglyph<E extends Entrypoint>(options: PoneglyphOptions<E>): I
     throw new RangeError(`poneglyph: ${error instanceof Error ? error.message : String(error)}`);
   }
 
+  if (options.telemetry === "analytics" && options.analytics === undefined) {
+    throw new RangeError('poneglyph: telemetry: "analytics" requires an `analytics` dataset name');
+  }
+  const telemetryMode = options.telemetry === "analytics" || (options.telemetry === undefined && options.analytics !== undefined && console === undefined)
+    ? "analytics"
+    : undefined;
+
   return {
     name,
     entrypoint,
@@ -189,6 +205,7 @@ export function poneglyph<E extends Entrypoint>(options: PoneglyphOptions<E>): I
       flushMs: options.flushMs,
       initialPartitions: options.initialPartitions,
       analytics: options.analytics,
+      telemetryMode,
       console,
       projections,
     }),
@@ -225,6 +242,7 @@ function buildInstanceEnv(input: Readonly<{
   flushMs: number | undefined;
   initialPartitions: number | undefined;
   analytics: string | undefined;
+  telemetryMode: string | undefined;
   console: ReturnType<typeof consoleBinding> | undefined;
   projections: ReturnType<typeof parseProjectionsConfig>;
 }>): InstanceWorker["env"] {
@@ -244,6 +262,7 @@ function buildInstanceEnv(input: Readonly<{
   if (input.flushMs !== undefined) env.FLUSH_MS = { type: "text", value: String(input.flushMs) };
   if (input.initialPartitions !== undefined) env.INITIAL_PARTITIONS = { type: "text", value: String(input.initialPartitions) };
   if (input.analytics !== undefined) env.ANALYTICS = { type: "analytics-engine-dataset", name: input.analytics };
+  if (input.telemetryMode !== undefined) env.TELEMETRY_MODE = { type: "text", value: input.telemetryMode };
   if (input.console !== undefined) env.CONSOLE = { type: "json", value: input.console };
   if (input.projections.configs.length > 0) {
     env.PROJECTIONS_CONFIG = { type: "json", value: toJsonValue(input.projections.configs) };
