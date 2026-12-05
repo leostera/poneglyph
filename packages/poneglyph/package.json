@@ -1,6 +1,6 @@
 {
   "name": "@leostera/poneglyph",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "license": "MIT",
   "description": "A semantic graph database you run in your own Cloudflare account: `poneglyph create`, then bind it from your Workers.",
   "keywords": [
