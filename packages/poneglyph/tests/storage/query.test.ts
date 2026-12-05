@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { parseDatalogQuery } from "../../src/datalog/parser.js";
 import { evaluateDatalog } from "../../src/datalog/evaluator.js";
 import type { FactValue } from "../../src/domain/fact-value.js";
-import { clearQueryCache, GraphError, query, status, transact, type TransactReceipt } from "../../src/storage/operations.js";
+import { clearQueryCache, GraphError, query, queryMany, status, transact, type TransactReceipt } from "../../src/storage/operations.js";
 import { backgroundSettled } from "../../src/storage/environment.js";
 import { forgetManifest, primeManifest, readManifest, type Manifest } from "../../src/storage/manifest.js";
 import { decodeToken } from "../../src/storage/keys.js";
@@ -505,6 +505,94 @@ describe("manifest and immutable watermark query caches", () => {
       // The colo held nothing newer than the isolate, so R2 answered.
       expect(index.reads()).toBe(1);
       expect((await readManifest(env, graph, false))?.watermark).toBe(manifest.watermark);
+    });
+
+    it("serve colo-cached manifests under opt-in maxStalenessMs while refreshing R2 in the background", async () => {
+      const { graph, manifest } = await indexedGraph();
+      const origin = `https://manifest-swr-${graph}.example.test`;
+      const index = scriptedIndex(key(graph), [{ held: true }]);
+      const env = { ...index.env, CACHE_ORIGIN: origin };
+      await caches.default.put(`${origin}/_manifests/${encodeURIComponent(graph)}`, new Response(JSON.stringify(older(manifest)), {
+        headers: { "content-type": "application/json", "cache-control": "public, max-age=300", "x-poneglyph-read-at": String(Date.now() - 10_000) },
+      }));
+      forgetManifest(graph);
+
+      // Opt-in maxStalenessMs serves the 10 s-old colo entry immediately without blocking on R2,
+      // and schedules a background R2 refresh that overwrites the colo cache.
+      expect((await readManifest(env, graph, false, 30_000))?.watermark).toBe(manifest.watermark - 1);
+      await index.started(1);
+      index.release();
+      await backgroundSettled();
+      expect(index.reads()).toBe(1);
+      expect((await readManifest(env, graph, false, 30_000))?.watermark).toBe(manifest.watermark);
+
+      // maxStalenessMs: 0 bypasses caches and reads R2 directly.
+      expect((await readManifest(env, graph, false, 0))?.watermark).toBe(manifest.watermark);
+      expect(index.reads()).toBe(2);
+    });
+
+    it("never weaken readToken monotonicity or own-writes when maxStalenessMs is set", async () => {
+      const { graph, manifest } = await indexedGraph();
+      primeManifest(graph, older(manifest), 5_000);
+      const first = await query(testEnv, graph, { query: "f:m(E, V)", maxStalenessMs: 60_000 });
+      expect(first.watermark).toBe(manifest.watermark - 1);
+
+      // A newer readToken forces a fresh manifest read even with maxStalenessMs.
+      const fresh = await query(testEnv, graph, { query: "f:m(E, V)", maxStalenessMs: 0 });
+      expect(fresh.watermark).toBe(manifest.watermark);
+      primeManifest(graph, older(manifest), 5_000);
+      const monotonic = await query(testEnv, graph, { query: "f:m(E, V)", readToken: fresh.readToken, maxStalenessMs: 60_000 });
+      expect(monotonic.watermark).toBe(manifest.watermark);
+
+      // Unindexed writes in the same session remain visible immediately with maxStalenessMs.
+      const receipt = await transact(testEnv, graph, {
+        readToken: monotonic.readToken,
+        facts: [{ source: "test:source", entity: "m:2", field: "f:m", value: { type: "text", value: "two" }, retraction: false }],
+      });
+      const ryw = await query(testEnv, graph, { query: "f:m(E, V)", readToken: receipt.readToken, maxStalenessMs: 60_000 });
+      expect(ryw.rows.map((r) => r["E"])).toContainEqual({ type: "reference", value: "m:2" });
+    });
+
+    it("hit the trusted colo query cache across diverse value types and execute queryMany at one pinned watermark", async () => {
+      const graph = await freshGraph(1);
+      const origin = `https://qmany-${graph}.example.test`;
+      const env = { ...testEnv, CACHE_ORIGIN: origin };
+      const wrote = await transact(env, graph, {
+        facts: [
+          { source: "test:s", entity: "e:1", field: "f:name", value: { type: "text", value: "Luffy" }, retraction: false },
+          { source: "test:s", entity: "e:1", field: "f:bounty", value: { type: "number", value: "3000000000" }, retraction: false },
+          { source: "test:s", entity: "e:1", field: "f:active", value: { type: "boolean", value: true }, retraction: false },
+          { source: "test:s", entity: "e:1", field: "f:meta", value: { type: "map", value: { a: { type: "null" }, b: { type: "list", value: [{ type: "decimal", value: "1.5" }] } } }, retraction: false },
+        ],
+      });
+      await waitForWatermark(graph, epochOf(wrote.key.ts));
+
+      // Populate colo query cache, drop isolate cache, then hit trusted colo cache (edgeHits = 1).
+      const q1 = await query(env, graph, { query: "f:meta(E, M)" });
+      await backgroundSettled();
+      clearQueryCache();
+      const q1Hit = await query(env, graph, { query: "f:meta(E, M)" });
+      expect(q1Hit.metrics.source.edgeHits).toBe(1);
+      expect(q1Hit.metrics.source.r2Gets).toBe(0);
+      expect(q1Hit.rows).toEqual(q1.rows);
+
+      // queryMany evaluates multiple queries at one pinned watermark and includes unindexed own writes.
+      const unindexed = await transact(env, graph, {
+        readToken: q1Hit.readToken,
+        facts: [{ source: "test:s", entity: "e:2", field: "f:name", value: { type: "text", value: "Zoro" }, retraction: false }],
+      });
+      const batch = await queryMany(env, graph, {
+        readToken: unindexed.readToken,
+        queries: ["f:name(E, N)", "f:bounty(E, B)", "f:active(E, A)"],
+      });
+      expect(batch.answers).toHaveLength(3);
+      expect(batch.answers[0]?.rows).toHaveLength(2);
+      expect(batch.answers[1]?.rows).toEqual([{ E: { type: "reference", value: "e:1" }, B: { type: "number", value: "3000000000" } }]);
+      expect(batch.answers[2]?.rows).toEqual([{ E: { type: "reference", value: "e:1" }, A: { type: "boolean", value: true } }]);
+
+      // Invalid maxStalenessMs and empty queryMany fail with 400.
+      await expect(query(env, graph, { query: "f:name(E, N)", maxStalenessMs: -1 })).rejects.toThrow(GraphError);
+      await expect(queryMany(env, graph, { queries: [] })).rejects.toThrow(GraphError);
     });
   });
 });

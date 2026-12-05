@@ -29,6 +29,8 @@ export type ReadTokenState = Readonly<{
 const PREFIX = "rw1.";
 const SESSION = /^[A-Za-z0-9_-]{8,64}$/;
 export const MAX_READ_TOKEN_LENGTH = 4_096;
+/** Maximum opt-in manifest staleness (5 minutes) a reader may accept for stale-while-revalidate reads. */
+export const MAX_STALENESS_MS = 300_000;
 
 /**
  * How fresh a read is. "own-writes" (the default): the graph's latest watermark, plus the caller's
@@ -39,6 +41,14 @@ export type Consistency = "own-writes" | "snapshot";
 export function parseConsistency(input: unknown, path = "consistency"): ParseResult<Consistency> {
   if (input === undefined) return parsed("own-writes");
   if (input !== "own-writes" && input !== "snapshot") return rejected(path, "consistency must be own-writes or snapshot");
+  return parsed(input);
+}
+
+export function parseMaxStalenessMs(input: unknown, path = "maxStalenessMs"): ParseResult<number | undefined> {
+  if (input === undefined) return parsed(undefined);
+  if (typeof input !== "number" || !Number.isSafeInteger(input) || input < 0 || input > MAX_STALENESS_MS) {
+    return rejected(path, `maxStalenessMs must be an integer between 0 and ${MAX_STALENESS_MS}`);
+  }
   return parsed(input);
 }
 

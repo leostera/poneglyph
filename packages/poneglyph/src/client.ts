@@ -1,3 +1,4 @@
+import { MAX_QUERY_MANY } from "./datalog/ast.js";
 import { parseDatalogQuery } from "./datalog/parser.js";
 import { parseFactDrafts } from "./domain/fact.js";
 import { parseFactValue, toValue, type FactValue, type FactValueInput, type Value } from "./domain/fact-value.js";
@@ -7,7 +8,7 @@ import { forRead, httpFailure, invalid, unavailable, type Operation, type ReadFa
 import { parseClientRequestToken, parseTransactionId, type TransactionId } from "./domain/identifiers.js";
 import { parseQueryMetrics, type QueryMetrics } from "./domain/query-metrics.js";
 import {
-  encodeReadToken, mergeReadTokens, newReadToken, parseConsistency, parseReadToken,
+  encodeReadToken, mergeReadTokens, newReadToken, parseConsistency, parseMaxStalenessMs, parseReadToken,
   type Consistency, type ReadToken, type ReadTokenState,
 } from "./domain/read-token.js";
 import { parseGraphSchemaObservation, type GraphSchemaObservation } from "./domain/schema-observation.js";
@@ -51,6 +52,11 @@ export type TransactionOptions = Readonly<{
 export type QueryOptions = Readonly<{
   consistency?: Consistency;
   readToken?: string;
+  /**
+   * Optional maximum manifest age in milliseconds (0–300000) acceptable for stale-while-revalidate
+   * reads. Never weakens read-your-writes (`own-writes`), `snapshot`, or `readToken` monotonicity.
+   */
+  maxStalenessMs?: number;
   signal?: AbortSignal;
 }>;
 
@@ -69,6 +75,19 @@ export type QueryAnswer = Readonly<{
   metrics: QueryMetrics;
 }>;
 
+export type QueryManyItem = Readonly<{
+  rows: readonly QueryBinding[];
+  metrics: QueryMetrics;
+}>;
+
+export type QueryManyAnswer = Readonly<{
+  answers: readonly QueryManyItem[];
+  watermark: number;
+  consistency: Consistency;
+  readToken: ReadToken;
+  metrics: QueryMetrics;
+}>;
+
 /**
  * A graph's operations (RFD0015). Each answers a Result, a plain object that crosses Workers RPC
  * as it is, and never throws for what it is given: a failure's kind says what to do about it.
@@ -77,6 +96,7 @@ export interface GraphClient {
   readonly id: string;
   transact(facts: readonly FactInput[], options?: TransactionOptions): Promise<Result<TransactionReceipt, WriteFailure>>;
   query(source: string, options?: QueryOptions): Promise<Result<QueryAnswer, ReadFailure>>;
+  queryMany(sources: readonly string[], options?: QueryOptions): Promise<Result<QueryManyAnswer, ReadFailure>>;
   getSchema(options?: QueryOptions): Promise<Result<GraphSchemaObservation, ReadFailure>>;
 }
 
@@ -131,6 +151,10 @@ class DatabaseWithGraph extends Database implements DatabaseWithDefaultGraph {
     return this.defaultGraph.query(source, options);
   }
 
+  queryMany(sources: readonly string[], options?: QueryOptions): Promise<Result<QueryManyAnswer, ReadFailure>> {
+    return this.defaultGraph.queryMany(sources, options);
+  }
+
   getSchema(options?: QueryOptions): Promise<Result<GraphSchemaObservation, ReadFailure>> {
     return this.defaultGraph.getSchema(options);
   }
@@ -143,14 +167,20 @@ class DatabaseWithGraph extends Database implements DatabaseWithDefaultGraph {
 class ReadSession {
   private token: ReadTokenState = newReadToken();
 
-  readBody(options: QueryOptions): Result<Readonly<{ readToken: string; consistency?: Consistency }>, ReadFailure> {
+  readBody(options: QueryOptions): Result<Readonly<{ readToken: string; consistency?: Consistency; maxStalenessMs?: number }>, ReadFailure> {
     if (!isRecord(options)) return err(invalid({ path: "options", message: "expected an options object" }));
     if (options.signal !== undefined && !(options.signal instanceof AbortSignal)) return err(invalid({ path: "options.signal", message: "expected an AbortSignal" }));
     const consistency = parseConsistency(options.consistency, "options.consistency");
     if (!consistency.ok) return err(invalid(consistency.error));
+    const staleness = parseMaxStalenessMs(options.maxStalenessMs, "options.maxStalenessMs");
+    if (!staleness.ok) return err(invalid(staleness.error));
     const readToken = this.readTokenFor(options);
     if (!readToken.ok) return readToken;
-    return ok({ readToken: readToken.value, ...(options.consistency === undefined ? {} : { consistency: consistency.value }) });
+    return ok({
+      readToken: readToken.value,
+      ...(options.consistency === undefined ? {} : { consistency: consistency.value }),
+      ...(staleness.value === undefined ? {} : { maxStalenessMs: staleness.value }),
+    });
   }
 
   readTokenFor(options: Readonly<{ readToken?: string }>): Result<string, ReadFailure> {
@@ -172,10 +202,19 @@ class ReadSession {
 }
 
 /** A query's body as the query route reads it. */
-export type QueryRequest = Readonly<{ query: string; readToken: string; consistency?: Consistency }>;
+export type QueryRequest = Readonly<{ query: string; readToken: string; consistency?: Consistency; maxStalenessMs?: number }>;
+/** A `queryMany` batch body as the route reads it. */
+export type QueryManyRequest = Readonly<{ queries: readonly string[]; readToken: string; consistency?: Consistency; maxStalenessMs?: number }>;
 /** An answer as storage holds it: rows of fact values, and metrics as the graph served them. */
 export type StoredQueryAnswer = Readonly<{
   rows: readonly Readonly<Record<string, FactValue>>[];
+  watermark: number;
+  consistency: Consistency;
+  readToken: string;
+  metrics: unknown;
+}>;
+export type StoredQueryManyAnswer = Readonly<{
+  answers: readonly Readonly<{ rows: readonly Readonly<Record<string, FactValue>>[]; metrics: unknown }>[];
   watermark: number;
   consistency: Consistency;
   readToken: string;
@@ -186,6 +225,7 @@ export type StoredQueryAnswer = Readonly<{
  * query route would answer, or the failure its status would mean.
  */
 export type InProcessQuery = (graphId: GraphId, request: QueryRequest) => Promise<Result<StoredQueryAnswer, ReadFailure>>;
+export type InProcessQueryMany = (graphId: GraphId, request: QueryManyRequest) => Promise<Result<StoredQueryManyAnswer, ReadFailure>>;
 
 class HttpGraphClient implements GraphClient {
   private readonly session = new ReadSession();
@@ -194,6 +234,7 @@ class HttpGraphClient implements GraphClient {
     private readonly transport: HttpTransport,
     readonly id: GraphId,
     private readonly inProcess: InProcessQuery | null = null,
+    private readonly inProcessMany: InProcessQueryMany | null = null,
   ) {}
 
   async transact(facts: readonly FactInput[], options: TransactionOptions = {}): Promise<Result<TransactionReceipt, WriteFailure>> {
@@ -242,6 +283,53 @@ class HttpGraphClient implements GraphClient {
     return result;
   }
 
+  async queryMany(sources: readonly string[], options: QueryOptions = {}): Promise<Result<QueryManyAnswer, ReadFailure>> {
+    if (!Array.isArray(sources) || sources.length === 0 || sources.length > MAX_QUERY_MANY) {
+      return err(invalid({ path: "queries", message: `expected an array of 1 to ${MAX_QUERY_MANY} Datalog query strings` }));
+    }
+    for (let i = 0; i < sources.length; i++) {
+      const source: unknown = sources[i];
+      if (typeof source !== "string") return err(invalid({ path: `queries[${i}]`, message: "expected a Datalog query string" }));
+      const parsed = parseDatalogQuery(source);
+      if (!parsed.ok) return err(invalid({ path: `queries[${i}].${parsed.error.path}`, message: parsed.error.message }));
+    }
+    const body = this.session.readBody(options);
+    if (!body.ok) return body;
+
+    const request: QueryManyRequest = { queries: sources, ...body.value };
+    const result = this.inProcessMany === null ? await this.queryManyOverHttp(request, options.signal) : await this.queryManyInProcess(this.inProcessMany, request);
+    if (!result.ok) return result;
+    if (this.session.carry(result.value.readToken, options) === null) return err(unavailable("read", "Poneglyph answered with an invalid read token"));
+    return result;
+  }
+
+  private async queryManyOverHttp(request: QueryManyRequest, signal: AbortSignal | undefined): Promise<Result<QueryManyAnswer, ReadFailure>> {
+    const answer = await this.transport.post(graphPath(this.id, "query-many"), request, "read", signal);
+    if (!answer.ok) return err(forRead(answer.error));
+    const result = parseQueryManyAnswer(answer.value);
+    if (!result.ok) return err(unavailable("read", `Poneglyph answered with an invalid queryMany answer: ${result.error}`));
+    return result;
+  }
+
+  private async queryManyInProcess(run: InProcessQueryMany, request: QueryManyRequest): Promise<Result<QueryManyAnswer, ReadFailure>> {
+    const answer = await run(this.id, request);
+    if (!answer.ok) return answer;
+    const metrics = parseQueryMetrics(answer.value.metrics);
+    if (!metrics.ok) return err(unavailable("read", `Poneglyph answered with an invalid queryMany answer: its metrics (${metrics.error.path})`));
+    const readToken = parseReadToken(answer.value.readToken);
+    if (!readToken.ok) return err(unavailable("read", "Poneglyph answered with an invalid queryMany answer: its read token"));
+    const items: QueryManyItem[] = [];
+    for (let i = 0; i < answer.value.answers.length; i++) {
+      const item = answer.value.answers[i];
+      if (item === undefined) return err(unavailable("read", `Poneglyph answered with an invalid queryMany answer: answers[${i}]`));
+      const itemMetrics = parseQueryMetrics(item.metrics);
+      if (!itemMetrics.ok) return err(unavailable("read", `Poneglyph answered with an invalid queryMany answer: answers[${i}].metrics`));
+      items.push({ rows: item.rows.map(valuesOf), metrics: itemMetrics.value });
+    }
+    const { watermark, consistency } = answer.value;
+    return ok({ answers: items, watermark, consistency, readToken: encodeReadToken(readToken.value), metrics: metrics.value });
+  }
+
   private async queryOverHttp(request: QueryRequest, signal: AbortSignal | undefined): Promise<Result<QueryAnswer, ReadFailure>> {
     const answer = await this.transport.post(graphPath(this.id, "query"), request, "read", signal);
     if (!answer.ok) return err(forRead(answer.error));
@@ -267,8 +355,18 @@ class HttpGraphClient implements GraphClient {
  * A graph client for the instance's own Worker: queries run in process (`inProcess`), and its other
  * operations over the graph routes `fetch` answers, with one read token for all of them.
  */
-export function createInProcessGraph(config: Readonly<{ graphId: GraphId; fetch: FetchFunction; inProcess: InProcessQuery }>): GraphClient {
-  return new HttpGraphClient(new HttpTransport({ url: "https://poneglyph.internal", fetch: config.fetch }), config.graphId, config.inProcess);
+export function createInProcessGraph(config: Readonly<{
+  graphId: GraphId;
+  fetch: FetchFunction;
+  inProcess: InProcessQuery;
+  inProcessMany?: InProcessQueryMany;
+}>): GraphClient {
+  return new HttpGraphClient(
+    new HttpTransport({ url: "https://poneglyph.internal", fetch: config.fetch }),
+    config.graphId,
+    config.inProcess,
+    config.inProcessMany ?? null,
+  );
 }
 
 class HttpTransport {
@@ -319,7 +417,7 @@ class HttpTransport {
   }
 }
 
-function graphPath(graphId: GraphId, action: "transactions" | "query" | "schema"): string {
+function graphPath(graphId: GraphId, action: "transactions" | "query" | "query-many" | "schema"): string {
   return `/v1/graphs/${encodeURIComponent(graphId)}/${action}`;
 }
 
@@ -366,6 +464,34 @@ function parseQueryAnswer(input: Record<string, unknown>): Result<QueryAnswer, s
     bindings.push(binding);
   }
   return ok({ rows: bindings, watermark, consistency: consistency.value, readToken: encodeReadToken(parsedToken.value), metrics: metrics.value });
+}
+
+function parseQueryManyAnswer(input: Record<string, unknown>): Result<QueryManyAnswer, string> {
+  const watermark = input["watermark"];
+  if (typeof watermark !== "number" || !Number.isSafeInteger(watermark) || watermark < 0) return err("its watermark");
+  const consistency = parseConsistency(input["consistency"]);
+  if (!consistency.ok || input["consistency"] === undefined) return err("its consistency");
+  const parsedToken = parseReadToken(input["readToken"]);
+  if (!parsedToken.ok) return err("its read token");
+  const rawAnswers = input["answers"];
+  if (!Array.isArray(rawAnswers)) return err("its answers");
+  const metrics = parseQueryMetrics(input["metrics"]);
+  if (!metrics.ok) return err(`its metrics (${metrics.error.path})`);
+  const items: QueryManyItem[] = [];
+  for (let i = 0; i < rawAnswers.length; i++) {
+    const rawItem: unknown = rawAnswers[i];
+    if (!isRecord(rawItem) || !Array.isArray(rawItem["rows"])) return err(`answers[${i}]`);
+    const itemMetrics = parseQueryMetrics(rawItem["metrics"]);
+    if (!itemMetrics.ok) return err(`answers[${i}].metrics (${itemMetrics.error.path})`);
+    const bindings: QueryBinding[] = [];
+    for (let r = 0; r < rawItem["rows"].length; r++) {
+      const binding = parseQueryBinding(rawItem["rows"][r]);
+      if (binding === null) return err(`answers[${i}].rows[${r}]`);
+      bindings.push(binding);
+    }
+    items.push({ rows: bindings, metrics: itemMetrics.value });
+  }
+  return ok({ answers: items, watermark, consistency: consistency.value, readToken: encodeReadToken(parsedToken.value), metrics: metrics.value });
 }
 
 /** A row of storage's own fact values, as JavaScript values. Its keys are variables, which start with a capital letter. */

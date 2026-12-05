@@ -17,8 +17,8 @@ export {
   type QueryMetrics, type ReadCosts,
 } from "./domain/query-metrics.js";
 export {
-  MAX_READ_TOKEN_LENGTH, encodeReadToken, mergeReadTokens, newReadToken, newSession,
-  parseConsistency, parseReadToken,
+  MAX_READ_TOKEN_LENGTH, MAX_STALENESS_MS, encodeReadToken, mergeReadTokens, newReadToken, newSession,
+  parseConsistency, parseMaxStalenessMs, parseReadToken,
   type Consistency, type ReadToken, type ReadTokenState,
 } from "./domain/read-token.js";
 export {
@@ -37,7 +37,7 @@ export {
 } from "./domain/projection.js";
 export { SCHEMA, valueType, type SchemaTerm, type TermKind } from "./domain/vocabulary.js";
 export {
-  MAX_QUERY_CLAUSES, createDatalogQuery,
+  MAX_QUERY_CLAUSES, MAX_QUERY_MANY, createDatalogQuery,
   type BuiltinClause, type BuiltinName, type DatalogClause, type DatalogQuery, type FactClause, type Term,
 } from "./datalog/ast.js";
 export {
@@ -55,6 +55,6 @@ export {
   createDatabase,
   type DatabaseClient, type DatabaseConfig, type DatabaseWithDefaultGraph, type FactInput, type FetchFunction,
   type GraphClient, type GraphDefinition, type ParseError, type ParseResult, type QueryAnswer,
-  type QueryBinding, type QueryOptions, type ReadFailure, type Result, type TransactionOptions,
-  type TransactionReceipt, type WriteFailure,
+  type QueryBinding, type QueryManyAnswer, type QueryManyItem, type QueryOptions, type ReadFailure, type Result,
+  type TransactionOptions, type TransactionReceipt, type WriteFailure,
 } from "./client.js";

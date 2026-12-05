@@ -6,7 +6,7 @@ import { createDatabase, createInProcessGraph, type FactInput, type FetchFunctio
 import type { ReadFailure } from "../../src/domain/failure.js";
 import { parseGraphId } from "../../src/domain/graph-id.js";
 import { backgroundSettled } from "../../src/storage/environment.js";
-import { handleGraphRequest, jsonResponse, queryInProcess } from "../../src/storage/http.js";
+import { handleGraphRequest, jsonResponse, queryInProcess, queryManyInProcess } from "../../src/storage/http.js";
 import { readManifest } from "../../src/storage/manifest.js";
 import { clearQueryCache } from "../../src/storage/operations.js";
 import { freshGraph as makeGraph, getTestEnv } from "./support/graphs.js";
@@ -118,7 +118,12 @@ function clients(graph: string): Readonly<{ http: GraphClient; inProcess: GraphC
   if (!id.ok) throw new Error(id.error.message);
   return {
     http: createDatabase({ url: "https://poneglyph.internal", graphId: graph, fetch: routes }),
-    inProcess: createInProcessGraph({ graphId: id.value, fetch: routes, inProcess: (g, request) => queryInProcess(testEnv, g, request) }),
+    inProcess: createInProcessGraph({
+      graphId: id.value,
+      fetch: routes,
+      inProcess: (g, request) => queryInProcess(testEnv, g, request),
+      inProcessMany: (g, request) => queryManyInProcess(testEnv, g, request),
+    }),
   };
 }
 
@@ -197,6 +202,8 @@ describe("the query route, in process", () => {
       [`test:title(E, "${"x".repeat(MAX_REQUEST_BYTES)}")`, {}],
       ["test:title(E, T)", { consistency: "sometimes" }],
       ["test:title(E, T)", { readToken: "rw1.not-a-token" }],
+      ["test:title(E, T)", { maxStalenessMs: -5 }],
+      ["test:title(E, T)", { maxStalenessMs: 300_001 }],
     ];
     for (const [source, options] of refused) {
       // Options as an untyped caller sends them (Object.assign of one object is untyped).
@@ -216,5 +223,22 @@ describe("the query route, in process", () => {
     expect(read.ok && read.value.rows).toEqual([{ T: "fresh" }]);
     const again = await inProcess.query('test:title("test:e9", T)');
     expect(again.ok && again.value.rows).toEqual([{ T: "fresh" }]);
+  });
+
+  it("answer queryMany identically over HTTP and in-process", async () => {
+    const graph = await makeGraph("ipm", 2);
+    const { http, inProcess } = clients(graph);
+    const written = await http.transact(FACTS);
+    expect(written.ok).toBe(true);
+    const token = written.ok ? written.value.readToken : undefined;
+    const queries = ['test:title(E, T)', 'test:count(E, C)', 'test:link(A, B), test:title(B, T)'];
+    const opts = { ...(token === undefined ? {} : { readToken: token }), maxStalenessMs: 30_000 };
+    const a = await http.queryMany(queries, opts);
+    const b = await inProcess.queryMany(queries, opts);
+    expect(a.ok && b.ok).toBe(true);
+    if (a.ok && b.ok) {
+      expect(b.value.watermark).toBe(a.value.watermark);
+      expect(b.value.answers.map((x) => x.rows)).toEqual(a.value.answers.map((x) => x.rows));
+    }
   });
 });

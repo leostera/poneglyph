@@ -3,6 +3,7 @@
 // briefly, which is part of how stale a default read is: at most MANIFEST_STALE_MS, from the read
 // that took it from R2, whichever isolate made that read.
 
+import { MAX_STALENESS_MS } from "../domain/read-token.js";
 import { cacheOrigin, inBackground, manifestKey, type StorageEnv } from "./environment.js";
 import { isRecord } from "../domain/result.js";
 import type { SegmentRef } from "./segment.js";
@@ -10,13 +11,18 @@ import type { SegmentRef } from "./segment.js";
 /** How long an isolate answers with a manifest before it reads the graph's again. */
 const MANIFEST_TTL_MS = 1_000;
 /**
- * How old a manifest may be and still answer a read while the isolate reads a newer one in the
- * background, as old as a colo cache entry read just before it expired and then held for 500 ms
+ * How old a manifest may be and still answer a default read while the isolate reads a newer one in
+ * the background, as old as a colo cache entry read just before it expired and then held for 500 ms
  * could be: reads wait for a manifest only after a pause in them, never under steady traffic.
  */
 const MANIFEST_STALE_MS = 1_500;
-/** Colo-wide Cache API TTL for manifest.json, collapsing multi-isolate reads to 1 R2 GET/s/colo. */
-const MANIFEST_COLO_CACHE_SECONDS = 1;
+/**
+ * Colo-wide Cache API TTL for manifest.json. Entries carry their R2 read timestamp in
+ * `READ_AT_HEADER`, so callers enforce their exact freshness bound (`MANIFEST_STALE_MS` by default,
+ * or opt-in `maxStalenessMs` up to `MAX_STALENESS_MS`) and background refreshes always overwrite
+ * via `cache.put()` instead of invalidating.
+ */
+const MANIFEST_COLO_CACHE_SECONDS = Math.floor(MAX_STALENESS_MS / 1_000);
 /** The colo cache entry's header with when the manifest was read from R2, so its age carries over. */
 const READ_AT_HEADER = "x-poneglyph-read-at";
 
@@ -42,6 +48,8 @@ const held = new Map<string, Held>();
 let readsStarted = 0;
 /** The read of each graph's manifest this isolate is waiting for, which every reader that may share it shares. */
 const reading = new Map<string, Promise<Held>>();
+/** Background R2 refreshes already in flight per graph, deduplicating concurrent SWR refreshes. */
+const refreshing = new Set<string>();
 
 function coloCache(): Cache | null {
   return typeof caches !== "undefined" && caches.default ? caches.default : null;
@@ -53,46 +61,82 @@ function manifestCacheUrl(env: StorageEnv, graph: string): string | null {
 }
 
 /**
- * The graph's manifest. `fresh` reads R2 now, past every cache and any read already under way, so
- * it answers with every manifest written before the call. Otherwise: the one this isolate holds
- * while it is under MANIFEST_TTL_MS old; under MANIFEST_STALE_MS old, the same one while a newer
- * one is read in the background; else a newer one, in one read for every concurrent caller.
+ * The graph's manifest. `fresh` (or `maxStalenessMs === 0`) reads R2 now, past every cache and any
+ * read already under way, so it answers with every manifest written before the call. Otherwise:
+ * - within `min(MANIFEST_TTL_MS, staleLimit)`: answers immediately from the isolate cache;
+ * - within `staleLimit` (`MANIFEST_STALE_MS` by default, or opt-in `maxStalenessMs`): answers
+ *   immediately from the isolate cache or colo cache while refreshing from R2 in the background
+ *   via `cache.put()` overwrite;
+ * - older than `staleLimit`: waits for a fresh read, coalesced across concurrent callers.
  */
-export async function readManifest(env: StorageEnv, graph: string, fresh: boolean): Promise<Manifest | null> {
-  if (fresh) {
+export async function readManifest(env: StorageEnv, graph: string, fresh: boolean, maxStalenessMs?: number): Promise<Manifest | null> {
+  const staleLimit = maxStalenessMs === undefined ? MANIFEST_STALE_MS : Math.min(Math.max(0, Math.floor(maxStalenessMs)), MAX_STALENESS_MS);
+  if (fresh || staleLimit === 0) {
     // Its own read's, even when a later one answered first: the caller needs what R2 held when it called.
     const read = await readFromR2(env, graph);
     hold(graph, read);
     return read.manifest;
   }
+  const freshLimit = Math.min(MANIFEST_TTL_MS, staleLimit);
   const cached = held.get(graph);
   const age = cached === undefined ? Infinity : Date.now() - cached.readAt;
-  if (cached !== undefined && age < MANIFEST_TTL_MS) return cached.manifest;
-  if (cached !== undefined && age < MANIFEST_STALE_MS) {
-    if (!reading.has(graph)) inBackground(() => sharedRead(env, graph));
+  if (cached !== undefined && age < freshLimit) return cached.manifest;
+  if (cached !== undefined && age < staleLimit) {
+    scheduleRefresh(env, graph);
     return cached.manifest;
   }
-  return (await sharedRead(env, graph)).manifest;
+  const resolved = await sharedRead(env, graph, staleLimit);
+  if (Date.now() - resolved.readAt >= staleLimit) {
+    return hold(graph, await readFromR2(env, graph)).manifest;
+  }
+  return resolved.manifest;
 }
 
-function sharedRead(env: StorageEnv, graph: string): Promise<Held> {
+function sharedRead(env: StorageEnv, graph: string, staleLimit: number): Promise<Held> {
   const underWay = reading.get(graph);
   if (underWay !== undefined) return underWay;
-  const read = readNewer(env, graph);
+  const read = readNewer(env, graph, staleLimit);
   reading.set(graph, read);
   return read;
 }
 
+function scheduleRefresh(env: StorageEnv, graph: string): void {
+  if (refreshing.has(graph)) return;
+  refreshing.add(graph);
+  inBackground(async () => {
+    try {
+      const than = held.get(graph)?.readAt ?? -Infinity;
+      const colo = await readFromColo(env, graph);
+      if (colo !== null && colo.readAt > than && Date.now() - colo.readAt < MANIFEST_TTL_MS) {
+        hold(graph, colo);
+        return;
+      }
+      hold(graph, await readFromR2(env, graph));
+    } finally {
+      refreshing.delete(graph);
+    }
+  });
+}
+
 /**
- * A manifest newer than the isolate's: the colo cache's, when another isolate read one from R2
- * since (or the isolate has none), else R2's, which fills the colo cache. R2 is read about once a
- * second a colo, as when the colo cache alone collapsed reads.
+ * A manifest acceptable for `staleLimit`: a fresh colo entry when another isolate read R2 recently,
+ * a stale-within-limit colo entry served immediately with a background R2 refresh (overwrite via
+ * `cache.put()`), or a direct R2 read that fills the colo cache.
  */
-async function readNewer(env: StorageEnv, graph: string): Promise<Held> {
+async function readNewer(env: StorageEnv, graph: string, staleLimit: number): Promise<Held> {
   try {
     const than = held.get(graph)?.readAt ?? -Infinity;
     const colo = await readFromColo(env, graph);
-    if (colo !== null && colo.readAt > than) return hold(graph, colo);
+    if (colo !== null) {
+      const coloAge = Date.now() - colo.readAt;
+      const freshLimit = Math.min(MANIFEST_TTL_MS, staleLimit);
+      if (coloAge < freshLimit && colo.readAt > than) return hold(graph, colo);
+      if (coloAge < staleLimit && colo.readAt >= than) {
+        const stored = hold(graph, colo);
+        if (coloAge >= freshLimit) scheduleRefresh(env, graph);
+        return stored;
+      }
+    }
     return hold(graph, await readFromR2(env, graph));
   } finally {
     reading.delete(graph);

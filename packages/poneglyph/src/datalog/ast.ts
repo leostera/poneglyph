@@ -47,6 +47,8 @@ export type DatalogQuery = Readonly<{
 }>;
 
 export const MAX_QUERY_CLAUSES = 64;
+/** Maximum number of queries accepted in a single `queryMany` batch. */
+export const MAX_QUERY_MANY = 32;
 
 export function createDatalogQuery(
   facts: readonly FactClause[],

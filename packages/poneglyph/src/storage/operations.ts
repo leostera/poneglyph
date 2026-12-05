@@ -15,10 +15,10 @@ import { isRecord } from "../domain/result.js";
 import { parseGraphId } from "../domain/graph-id.js";
 import { parseClientRequestToken, type TransactionId } from "../domain/identifiers.js";
 import type { QueryMetrics } from "../domain/query-metrics.js";
-import { encodeReadToken, newReadToken, parseConsistency, type Consistency, type ReadToken, type ReadTokenState } from "../domain/read-token.js";
-import { MAX_SCHEMA_FIELDS, type ObservedField } from "../domain/schema-observation.js";
+import { MAX_QUERY_MANY, type DatalogQuery } from "../datalog/ast.js";
 import { parseDatalogQuery } from "../datalog/parser.js";
 import { evaluateDatalog, QueryResultLimitExceeded, type Binding } from "../datalog/evaluator.js";
+import { encodeReadToken, newReadToken, parseConsistency, parseMaxStalenessMs, type Consistency, type ReadToken, type ReadTokenState } from "../domain/read-token.js";
 import {
   MAX_CLOCK_AHEAD_EPOCHS, MAX_QUERY_RESPONSE_BYTES, MAX_QUERY_RESULTS, MAX_READ_RESTARTS, MAX_TRANSACTION_BYTES,
   MAX_TRANSACTION_FACTS, QUERY_TIMEOUT_MS, SNAPSHOT_WAIT_MS,
@@ -32,7 +32,8 @@ import type { AppendResult } from "./partition.js";
 import {
   ByteLru, emptyReadMetrics, readEavFacts, readHeader, schemaOf, segmentCacheStats, type SegmentSchema, type TagCounts, type ValueTag,
 } from "./segment.js";
-import { SegmentFactSource, TupleBudgetExceeded, type SourceMetrics } from "./source.js";
+import { MAX_SCHEMA_FIELDS, type ObservedField } from "../domain/schema-observation.js";
+import { createSegmentFlight, SegmentFactSource, TupleBudgetExceeded, type SegmentFlight, type SourceMetrics } from "./source.js";
 
 let isolate: string | undefined;
 // Random values are not allowed at global scope, so the id is made on first use, inside a handler.
@@ -160,8 +161,9 @@ async function manifestAt(env: StorageEnv, graph: string, epoch: number, timeout
   return manifest;
 }
 
-export type ReadBody = Readonly<{ readToken?: unknown; consistency?: unknown }>;
+export type ReadBody = Readonly<{ readToken?: unknown; consistency?: unknown; maxStalenessMs?: unknown }>;
 export type QueryBody = ReadBody & Readonly<{ query?: unknown }>;
+export type QueryManyBody = ReadBody & Readonly<{ queries?: unknown }>;
 /**
  * A query's metrics as the graph serves them: the public ones, and the isolate that answered with
  * its segment caches after the query, which a load generator needs to tell isolates apart.
@@ -177,6 +179,18 @@ export type QueryAnswer = Readonly<{
   metrics: ServedQueryMetrics;
   /** Only with a limit: there were more rows than it. */
   truncated?: true;
+}>;
+export type QueryManyItem = Readonly<{
+  rows: readonly QueryRow[];
+  metrics: ServedQueryMetrics;
+  truncated?: true;
+}>;
+export type QueryManyAnswer = Readonly<{
+  answers: readonly QueryManyItem[];
+  watermark: number;
+  consistency: Consistency;
+  readToken: ReadToken;
+  metrics: ServedQueryMetrics;
 }>;
 
 type ReadView = Readonly<{
@@ -205,13 +219,16 @@ type ReadTimings = { manifestMs: number; tailMs: number; tailTxs: number; restar
 async function readView(env: StorageEnv, graph: string, body: ReadBody, timings: ReadTimings): Promise<ReadView & { consistency: Consistency }> {
   const parsedConsistency = parseConsistency(body.consistency);
   if (!parsedConsistency.ok) throw new GraphError(400, parsedConsistency.error.message);
+  const parsedStaleness = parseMaxStalenessMs(body.maxStalenessMs);
+  if (!parsedStaleness.ok) throw new GraphError(400, parsedStaleness.error.message);
   const consistency = parsedConsistency.value;
+  const maxStalenessMs = parsedStaleness.value;
   const token = await readTokenFor(env, graph, body.readToken, null);
   const needs = epochOf(token.after);
   let fresh = false;
   for (;;) {
     const t0 = Date.now();
-    let manifest = await readManifest(env, graph, fresh);
+    let manifest = await readManifest(env, graph, fresh, maxStalenessMs);
     if ((manifest?.watermark ?? 0) < token.watermark) manifest = await readManifest(env, graph, true);
     if (consistency === "snapshot" && token.after > 0 && (manifest?.watermark ?? 0) < needs) {
       manifest = await manifestAt(env, graph, needs, "the graph's watermark has not reached your writes yet");
@@ -255,6 +272,9 @@ type CachedQuery = Readonly<{ rows: readonly QueryRow[]; truncated: boolean; row
  */
 const QUERY_CACHE_BYTES = 8 * 2 ** 20;
 const QUERY_COLO_CACHE_SECONDS = 86_400;
+/** Marks colo query-cache entries written by this version so hits skip redundant deep FactValue re-validation. */
+const QUERY_CACHE_VERSION_HEADER = "x-poneglyph-query-cache";
+const QUERY_CACHE_VERSION = "2";
 let queryCache = new ByteLru<CachedQuery>(QUERY_CACHE_BYTES);
 
 /** Tests only: clear the per-isolate watermark query cache. */
@@ -274,6 +294,68 @@ async function queryCacheUrl(origin: string, graph: string, watermark: number, l
 /** The colo cache entry for a result: `{"rows":…,"truncated":…}`, which holds the rows' JSON as the answer carries it. */
 function cachedQueryText(rowsJson: string, truncated: boolean): string {
   return `{"rows":${rowsJson},"truncated":${truncated ? "true" : "false"}}`;
+}
+
+/** Zero-allocation structural guard for FactValue objects serialized into our own colo query cache. */
+function isTrustedFactValue(value: unknown): value is FactValue {
+  if (!isRecord(value)) return false;
+  switch (value["type"]) {
+    case "null":
+      return true;
+    case "text":
+    case "number":
+    case "decimal":
+    case "reference":
+    case "date":
+    case "date_time":
+      return typeof value["value"] === "string";
+    case "boolean":
+      return typeof value["value"] === "boolean";
+    case "bytes":
+      return Array.isArray(value["value"]);
+    case "list":
+      return Array.isArray(value["value"]) && value["value"].every(isTrustedFactValue);
+    case "map": {
+      const entries = value["value"];
+      if (!isRecord(entries)) return false;
+      for (const k in entries) {
+        if (!isTrustedFactValue(entries[k])) return false;
+      }
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+function isTrustedQueryRow(item: unknown): item is QueryRow {
+  if (!isRecord(item)) return false;
+  for (const k in item) {
+    if (!isTrustedFactValue(item[k])) return false;
+  }
+  return true;
+}
+
+function isTrustedQueryRows(rows: unknown): rows is QueryRow[] {
+  if (!Array.isArray(rows)) return false;
+  for (let i = 0; i < rows.length; i++) {
+    if (!isTrustedQueryRow(rows[i])) return false;
+  }
+  return true;
+}
+
+/**
+ * Parses a colo query-cache entry written by this instance without re-running full FactValue
+ * regex/date/decimal parsing or cloning every row object.
+ */
+function parseTrustedCachedQuery(text: string): Readonly<{ cached: CachedQuery; rowsJson: string }> | null {
+  const input: unknown = JSON.parse(text);
+  if (!isRecord(input) || typeof input["truncated"] !== "boolean" || !isTrustedQueryRows(input["rows"])) return null;
+  const rows = input["rows"];
+  const truncated = input["truncated"];
+  const prefix = '{"rows":', suffix = `,"truncated":${truncated ? "true" : "false"}}`;
+  const rowsJson = text.startsWith(prefix) && text.endsWith(suffix) ? text.slice(prefix.length, text.length - suffix.length) : JSON.stringify(rows);
+  return { cached: { rows, truncated, rowsLength: rowsJson.length }, rowsJson };
 }
 
 /** A colo cache entry's result, and its rows' JSON, which an entry this instance wrote holds as the answer carries it. */
@@ -316,7 +398,9 @@ async function readCachedQuery(
     const hit = await cache.match(await queryCacheUrl(origin, graph, watermark, limit, normalizedQuery));
     if (hit === undefined) return null;
     const text = await hit.text();
-    const parsed = parseCachedQuery(text);
+    const parsed = hit.headers.get(QUERY_CACHE_VERSION_HEADER) === QUERY_CACHE_VERSION
+      ? parseTrustedCachedQuery(text)
+      : parseCachedQuery(text);
     if (parsed === null) return null;
     queryCache.set(localKey, parsed.cached, text.length);
     return { cached: parsed.cached, tier: "colo", rowsJson: parsed.rowsJson };
@@ -347,6 +431,7 @@ function writeCachedQuery(
       headers: {
         "content-type": "application/json",
         "cache-control": `public, max-age=${QUERY_COLO_CACHE_SECONDS}, immutable`,
+        [QUERY_CACHE_VERSION_HEADER]: QUERY_CACHE_VERSION,
       },
     }),
   ));
@@ -385,18 +470,19 @@ function rowOf(binding: Binding): QueryRow {
   return row;
 }
 
-/** `query`, with its rows' JSON when it made it. */
-export async function serveQuery(env: StorageEnv, graphInput: string, body: QueryBody, options: QueryRunOptions = {}): Promise<ServedQuery> {
-  const started = Date.now();
-  const graph = parseGraph(graphInput);
-  if (typeof body.query !== "string") throw new GraphError(400, "query must be a Datalog string");
-  const parsed = parseDatalogQuery(body.query);
-  if (!parsed.ok) throw new GraphError(400, parsed.error.message);
-  const fields = new Set<string>(parsed.value.facts.map((clause) => clause.predicate));
-  const timings: ReadTimings = { manifestMs: 0, tailMs: 0, tailTxs: 0, restarts: 0, waitedMs: 0 };
-  const view = await readView(env, graph, body, timings);
-  const limit = options.limit === undefined ? undefined : Math.min(Math.max(1, Math.floor(options.limit)), MAX_QUERY_RESULTS);
-  const normalizedQuery = body.query.trim();
+/** Runs one parsed Datalog query against an already-resolved read view. */
+async function evaluateOneQuery(
+  env: StorageEnv,
+  graph: string,
+  parsed: DatalogQuery,
+  normalizedQuery: string,
+  view: ReadView & { consistency: Consistency },
+  timings: ReadTimings,
+  started: number,
+  limit: number | undefined,
+  flight?: SegmentFlight,
+): Promise<Readonly<{ rows: readonly QueryRow[]; truncated: boolean; rowsJson: string | null; rowsLength: number; metrics: ServedQueryMetrics }>> {
+  const fields = new Set<string>(parsed.facts.map((clause) => clause.predicate));
   const cacheable = view.tail.length === 0 && view.manifest !== null && view.watermark > 0;
   const localCacheKey = cacheable ? `${graph}\u0000${view.watermark}\u0000${limit === undefined ? "" : limit}\u0000${normalizedQuery}` : "";
 
@@ -415,28 +501,25 @@ export async function serveQuery(env: StorageEnv, graphInput: string, body: Quer
       const metrics: ServedQueryMetrics = {
         ...timings, evaluationMs: Date.now() - t2, totalMs: Date.now() - started, source: sourceMetrics, isolate: isolateId(), cache: segmentCacheStats(),
       };
-      const answer: QueryAnswer = {
+      return {
         rows: hit.cached.rows,
-        watermark: view.watermark,
-        consistency: view.consistency,
-        readToken: nextReadToken(view),
+        truncated: hit.cached.truncated,
+        rowsJson: hit.tier === "colo" ? hit.rowsJson : null,
+        rowsLength: hit.cached.rowsLength,
         metrics,
-        ...(hit.cached.truncated ? { truncated: true } : {}),
       };
-      if (answerLength(hit.cached.rowsLength, answer) > MAX_QUERY_RESPONSE_BYTES) throw new GraphError(413, "query response byte budget exceeded");
-      return { answer, rowsJson: hit.tier === "colo" ? hit.rowsJson : null };
     }
   }
 
   const sourceMetrics: SourceMetrics = { ...emptyReadMetrics(), scans: 0, tuplesRead: 0, segmentsTouched: 0 };
   const tail = view.tail.filter((f) => fields.has(f.field));
-  const source = new SegmentFactSource(segmentStore(env), view.manifest?.buckets ?? {}, view.watermark, tail, sourceMetrics);
+  const source = new SegmentFactSource(segmentStore(env), view.manifest?.buckets ?? {}, view.watermark, tail, sourceMetrics, flight);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new DOMException("query time budget exceeded", "TimeoutError")), QUERY_TIMEOUT_MS);
   const rows: QueryRow[] = [];
   let truncated = false;
   try {
-    for await (const binding of evaluateDatalog(parsed.value, source, { maxResults: MAX_QUERY_RESULTS, signal: controller.signal })) {
+    for await (const binding of evaluateDatalog(parsed, source, { maxResults: MAX_QUERY_RESULTS, signal: controller.signal })) {
       if (rows.length === limit) {
         truncated = true;
         break;
@@ -453,11 +536,95 @@ export async function serveQuery(env: StorageEnv, graphInput: string, body: Quer
   const metrics: ServedQueryMetrics = {
     ...timings, evaluationMs: Date.now() - t2, totalMs: Date.now() - started, source: sourceMetrics, isolate: isolateId(), cache: segmentCacheStats(),
   };
-  const answer: QueryAnswer = { rows, watermark: view.watermark, consistency: view.consistency, readToken: nextReadToken(view), metrics, ...(truncated ? { truncated } : {}) };
   const rowsJson = JSON.stringify(rows);
-  if (answerLength(rowsJson.length, answer) > MAX_QUERY_RESPONSE_BYTES) throw new GraphError(413, "query response byte budget exceeded");
   if (cacheable) writeCachedQuery(env, localCacheKey, graph, view.watermark, limit, normalizedQuery, { rows, truncated, rowsLength: rowsJson.length }, rowsJson);
-  return { answer, rowsJson };
+  return { rows, truncated, rowsJson, rowsLength: rowsJson.length, metrics };
+}
+
+/** `query`, with its rows' JSON when it made it. */
+export async function serveQuery(env: StorageEnv, graphInput: string, body: QueryBody, options: QueryRunOptions = {}): Promise<ServedQuery> {
+  const started = Date.now();
+  const graph = parseGraph(graphInput);
+  if (typeof body.query !== "string") throw new GraphError(400, "query must be a Datalog string");
+  const parsed = parseDatalogQuery(body.query);
+  if (!parsed.ok) throw new GraphError(400, parsed.error.message);
+  const timings: ReadTimings = { manifestMs: 0, tailMs: 0, tailTxs: 0, restarts: 0, waitedMs: 0 };
+  const view = await readView(env, graph, body, timings);
+  const limit = options.limit === undefined ? undefined : Math.min(Math.max(1, Math.floor(options.limit)), MAX_QUERY_RESULTS);
+  const evaluated = await evaluateOneQuery(env, graph, parsed.value, body.query.trim(), view, timings, started, limit);
+  const answer: QueryAnswer = {
+    rows: evaluated.rows,
+    watermark: view.watermark,
+    consistency: view.consistency,
+    readToken: nextReadToken(view),
+    metrics: evaluated.metrics,
+    ...(evaluated.truncated ? { truncated: true } : {}),
+  };
+  if (answerLength(evaluated.rowsLength, answer) > MAX_QUERY_RESPONSE_BYTES) throw new GraphError(413, "query response byte budget exceeded");
+  return { answer, rowsJson: evaluated.rowsJson };
+}
+
+/**
+ * Runs 1 to MAX_QUERY_MANY Datalog queries against one pinned watermark and read view, sharing a
+ * single manifest read, session tail read, and in-flight segment header/block reads.
+ */
+export async function queryMany(env: StorageEnv, graphInput: string, body: QueryManyBody, options: QueryRunOptions = {}): Promise<QueryManyAnswer> {
+  const started = Date.now();
+  const graph = parseGraph(graphInput);
+  if (!Array.isArray(body.queries) || body.queries.length === 0 || body.queries.length > MAX_QUERY_MANY) {
+    throw new GraphError(400, `queries must be an array of 1 to ${MAX_QUERY_MANY} Datalog strings`);
+  }
+  const parsedQueries: { query: DatalogQuery; normalized: string }[] = [];
+  for (let i = 0; i < body.queries.length; i++) {
+    const raw: unknown = body.queries[i];
+    if (typeof raw !== "string") throw new GraphError(400, `queries[${i}] must be a Datalog string`);
+    const parsed = parseDatalogQuery(raw);
+    if (!parsed.ok) throw new GraphError(400, `queries[${i}]: ${parsed.error.message}`);
+    parsedQueries.push({ query: parsed.value, normalized: raw.trim() });
+  }
+  const timings: ReadTimings = { manifestMs: 0, tailMs: 0, tailTxs: 0, restarts: 0, waitedMs: 0 };
+  const view = await readView(env, graph, body, timings);
+  const limit = options.limit === undefined ? undefined : Math.min(Math.max(1, Math.floor(options.limit)), MAX_QUERY_RESULTS);
+  const flight = createSegmentFlight();
+  const tEval = Date.now();
+  const zeroTimings: ReadTimings = { manifestMs: 0, tailMs: 0, tailTxs: 0, restarts: 0, waitedMs: 0 };
+  const evaluated = await Promise.all(parsedQueries.map(({ query: q, normalized }) =>
+    evaluateOneQuery(env, graph, q, normalized, view, zeroTimings, tEval, limit, flight)));
+
+  const aggregateSource: SourceMetrics = { ...emptyReadMetrics(), scans: 0, tuplesRead: 0, segmentsTouched: 0 };
+  let totalRowsBytes = 0;
+  const answers: QueryManyItem[] = evaluated.map((item) => {
+    totalRowsBytes += item.rowsLength;
+    aggregateSource.scans += item.metrics.source.scans;
+    aggregateSource.tuplesRead += item.metrics.source.tuplesRead;
+    aggregateSource.segmentsTouched += item.metrics.source.segmentsTouched;
+    aggregateSource.blocksRead += item.metrics.source.blocksRead;
+    aggregateSource.bytesRead += item.metrics.source.bytesRead;
+    aggregateSource.r2Gets += item.metrics.source.r2Gets;
+    aggregateSource.edgeHits += item.metrics.source.edgeHits;
+    aggregateSource.cacheHits += item.metrics.source.cacheHits;
+    return {
+      rows: item.rows,
+      metrics: item.metrics,
+      ...(item.truncated ? { truncated: true } : {}),
+    };
+  });
+  const metrics: ServedQueryMetrics = {
+    ...timings,
+    evaluationMs: Date.now() - tEval,
+    totalMs: Date.now() - started,
+    source: aggregateSource,
+    isolate: isolateId(),
+    cache: segmentCacheStats(),
+  };
+  if (totalRowsBytes > MAX_QUERY_RESPONSE_BYTES * 4) throw new GraphError(413, "queryMany response byte budget exceeded");
+  return {
+    answers,
+    watermark: view.watermark,
+    consistency: view.consistency,
+    readToken: nextReadToken(view),
+    metrics,
+  };
 }
 
 export type SchemaAnswer = Readonly<{ fields: readonly ObservedField[]; watermark: number; consistency: Consistency; readToken: ReadToken }>;

@@ -31,15 +31,25 @@ export class TupleBudgetExceeded extends Error {
 /** `segmentsSkipped`: segments a point lookup did not read because their filter ruled its key out. */
 export type SourceMetrics = ReadMetrics & { scans: number; tuplesRead: number; segmentsTouched: number; segmentsSkipped?: number };
 
+/** Shared in-flight segment header and block reads, deduplicated across concurrent queries in a batch. */
+export type SegmentFlight = Readonly<{
+  headers: Map<string, Promise<SegmentHeader>>;
+  blocks: Map<string, Promise<readonly unknown[]>>;
+}>;
+
+export function createSegmentFlight(): SegmentFlight {
+  return { headers: new Map(), blocks: new Map() };
+}
+
 export class SegmentFactSource implements FactSource {
   private readonly maxTs: number;
   /** The fields this query has read whole, by entity, for joins. */
   private readonly indexes = new Map<string, Promise<FieldIndex>>();
   /** Writes that scans in flight are sure to read, not counted in `tuplesRead` yet. */
   private reading = 0;
-  /** The headers and blocks this query has asked for: scans in flight together share each read. */
-  private readonly headers = new Map<string, Promise<SegmentHeader>>();
-  private readonly blocks = new Map<string, Promise<readonly unknown[]>>();
+  /** The headers and blocks this query (or batch) has asked for: scans in flight together share each read. */
+  private readonly headers: Map<string, Promise<SegmentHeader>>;
+  private readonly blocks: Map<string, Promise<readonly unknown[]>>;
 
   constructor(
     private readonly store: SegmentStore,
@@ -48,8 +58,11 @@ export class SegmentFactSource implements FactSource {
     /** The caller's writes above the watermark. */
     private readonly tail: readonly IndexedFact[],
     readonly metrics: SourceMetrics,
+    flight?: SegmentFlight,
   ) {
     this.maxTs = lastTsOf(watermark);
+    this.headers = flight?.headers ?? new Map();
+    this.blocks = flight?.blocks ?? new Map();
   }
 
   async *scan(lookup: FactLookup, signal?: AbortSignal): AsyncIterable<FactTuple> {

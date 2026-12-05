@@ -8,15 +8,17 @@
 
 import { RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import {
-  createInProcessGraph, type FactInput, type GraphClient, type QueryAnswer, type QueryOptions, type TransactionOptions, type TransactionReceipt,
+  createInProcessGraph, type FactInput, type GraphClient, type QueryAnswer, type QueryManyAnswer, type QueryOptions,
+  type TransactionOptions, type TransactionReceipt,
 } from "../client.js";
 import { denied, invalid, unavailable, type Operation, type ReadFailure, type WriteFailure } from "../domain/failure.js";
 import { toValue, type FactValue, type Value } from "../domain/fact-value.js";
 import { parseGraphId, type GraphId } from "../domain/graph-id.js";
+import { parseMaxStalenessMs } from "../domain/read-token.js";
 import { err, isRecord, ok, type Result } from "../domain/result.js";
 import type { GraphSchemaObservation } from "../domain/schema-observation.js";
 import type { StorageEnv } from "../storage/environment.js";
-import { handleGraphRequest, jsonResponse, queryInProcess } from "../storage/http.js";
+import { handleGraphRequest, jsonResponse, queryInProcess, queryManyInProcess } from "../storage/http.js";
 import { GraphError } from "../storage/operations.js";
 import { COMPATIBILITY_DATE, VERSION } from "../version.js";
 import { authenticate, consoleConfig, isCrossSiteWrite, isRefusal } from "./access.js";
@@ -44,7 +46,7 @@ export type { GraphGrants, GraphPermission } from "./authorization.js";
  * A graph handle reads its own writes for as long as the caller holds it. To read them in a later
  * request, as an app's next page load does, pass back the readToken of an earlier answer.
  */
-export type GraphReadOptions = Readonly<Pick<QueryOptions, "readToken" | "consistency">>;
+export type GraphReadOptions = Readonly<Pick<QueryOptions, "readToken" | "consistency" | "maxStalenessMs">>;
 export type GraphWriteOptions = Readonly<Pick<TransactionOptions, "clientRequestToken" | "readToken">>;
 /**
  * What the instance's config binds (`@leostera/poneglyph/cloudflare`): the storage, the grants, the
@@ -59,6 +61,7 @@ function bindGraph(env: StorageEnv, graphId: GraphId): GraphClient {
   return createInProcessGraph({ graphId,
     fetch: async (input, init) => (await handleGraphRequest(new Request(input, init), env)) ?? jsonResponse({ error: "not found", retryable: false }, 404),
     inProcess: (id, request) => queryInProcess(env, id, request),
+    inProcessMany: (id, request) => queryManyInProcess(env, id, request),
   });
 }
 
@@ -86,7 +89,7 @@ function parseOptions(input: unknown, keys: readonly string[], what: string): Re
 }
 
 function parseReadOptionFields(fields: Readonly<Record<string, unknown>>): Result<GraphReadOptions, ReadFailure> {
-  const result: { readToken?: string; consistency?: "own-writes" | "snapshot" } = {};
+  const result: { readToken?: string; consistency?: "own-writes" | "snapshot"; maxStalenessMs?: number } = {};
   if (fields["readToken"] !== undefined) {
     if (typeof fields["readToken"] !== "string") {
       return err(invalid({ path: "readToken", message: "expected a read token from an earlier answer" }));
@@ -99,11 +102,16 @@ function parseReadOptionFields(fields: Readonly<Record<string, unknown>>): Resul
     }
     result.consistency = fields["consistency"];
   }
+  if (fields["maxStalenessMs"] !== undefined) {
+    const parsed = parseMaxStalenessMs(fields["maxStalenessMs"], "maxStalenessMs");
+    if (!parsed.ok) return err(invalid(parsed.error));
+    if (parsed.value !== undefined) result.maxStalenessMs = parsed.value;
+  }
   return ok(result);
 }
 
 function readOptions(input: unknown): Result<GraphReadOptions, ReadFailure> {
-  const fields = parseOptions(input, ["readToken", "consistency"], "reads");
+  const fields = parseOptions(input, ["readToken", "consistency", "maxStalenessMs"], "reads");
   if (!fields.ok) return fields;
   return parseReadOptionFields(fields.value);
 }
@@ -177,6 +185,28 @@ export class Graph extends RpcTarget implements GraphClient {
     return record(await guarded("read", () => access.value.client.query(source, read.value)));
   }
 
+  async queryMany(sources: readonly string[], options?: GraphReadOptions): Promise<Result<QueryManyAnswer, ReadFailure>> {
+    const started = performance.now();
+    const access = this.#access;
+    const record = (result: Result<QueryManyAnswer, ReadFailure>): Result<QueryManyAnswer, ReadFailure> => {
+      if (this.#telemetry !== undefined && this.#id !== "") {
+        const client = access.ok ? access.value.clientId : this.#telemetry.clientId;
+        recordCall(this.#telemetry.env, this.#telemetry.ctx, {
+          graph: this.#id,
+          client,
+          operation: "query",
+          outcome: result.ok ? "ok" : outcomeOfFailure(result.error),
+          durationMs: performance.now() - started,
+        });
+      }
+      return result;
+    };
+    if (!access.ok) return record(access);
+    const read = readOptions(options);
+    if (!read.ok) return record(read);
+    return record(await guarded("read", () => access.value.client.queryMany(sources, read.value)));
+  }
+
   async getSchema(options?: GraphReadOptions): Promise<Result<GraphSchemaObservation, ReadFailure>> {
     const started = performance.now();
     const access = this.#access;
@@ -230,7 +260,7 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
   // RpcTarget instead share the getGraph invocation's budgets. Every one-shot call is authorized:
   // it is not a caller-supplied capability.
   async query(input: { graphId: string; query: string } & GraphReadOptions): Promise<Result<QueryAnswer, ReadFailure>> {
-    const fields = parseOptions(input, ["graphId", "query", "readToken", "consistency"], "queries");
+    const fields = parseOptions(input, ["graphId", "query", "readToken", "consistency", "maxStalenessMs"], "queries");
     if (!fields.ok) return fields;
     const { graphId, query, ...options } = fields.value;
     if (typeof query !== "string") return err(invalid({ path: "query", message: "expected a Datalog query string" }));
@@ -238,6 +268,19 @@ export default class PoneglyphService extends WorkerEntrypoint<ServiceEnv> {
     if (!parsed.ok) return parsed;
     const telemetry: TelemetryContext = { env: this.env, ctx: this.ctx, clientId: this.#clientId() };
     return new Graph(typeof graphId === "string" ? graphId : "", await this.#access(graphId), telemetry).query(query, parsed.value);
+  }
+
+  async queryMany(input: { graphId: string; queries: readonly string[] } & GraphReadOptions): Promise<Result<QueryManyAnswer, ReadFailure>> {
+    const fields = parseOptions(input, ["graphId", "queries", "readToken", "consistency", "maxStalenessMs"], "batch queries");
+    if (!fields.ok) return fields;
+    const { graphId, queries, ...options } = fields.value;
+    if (!Array.isArray(queries) || !queries.every((q): q is string => typeof q === "string")) {
+      return err(invalid({ path: "queries", message: "expected an array of Datalog query strings" }));
+    }
+    const parsed = parseReadOptionFields(options);
+    if (!parsed.ok) return parsed;
+    const telemetry: TelemetryContext = { env: this.env, ctx: this.ctx, clientId: this.#clientId() };
+    return new Graph(typeof graphId === "string" ? graphId : "", await this.#access(graphId), telemetry).queryMany(queries, parsed.value);
   }
 
   /** A handle for the graph, whatever it is given: its operations answer why they cannot run. */

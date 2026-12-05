@@ -17,9 +17,12 @@ import type { Consistency } from "../domain/read-token.js";
 import { err, isRecord, ok, type ParseError, type Result } from "../domain/result.js";
 import { MAX_REQUEST_BYTES } from "./constants.js";
 import type { StorageEnv } from "./environment.js";
-import { answerJson, createGraph, GraphError, schema, serveQuery, status, transact, type QueryAnswer } from "./operations.js";
+import {
+  answerJson, createGraph, GraphError, queryMany, schema, serveQuery, status, transact,
+  type QueryAnswer, type QueryManyAnswer,
+} from "./operations.js";
 
-const ROUTE = /^\/v1\/graphs\/([^/]+)(?:\/(transactions|query|schema|status))?$/;
+const ROUTE = /^\/v1\/graphs\/([^/]+)(?:\/(transactions|query|query-many|schema|status))?$/;
 
 /** Answers a graph route, or undefined when `request` is for none. */
 export async function handleGraphRequest(request: Request, env: StorageEnv): Promise<Response | undefined> {
@@ -53,6 +56,7 @@ export async function handleGraphRequest(request: Request, env: StorageEnv): Pro
       return failureResponse(error, "read");
     }
   }
+  if (action === "query-many") return respond(() => queryMany(env, graph, input));
   return respond(() => schema(env, graph, input));
 }
 
@@ -71,7 +75,9 @@ function failureResponse(error: unknown, operation: "read" | "write"): Response 
 }
 
 /** A query as the in-process client sends it: the body the query route reads, without its encoding. */
-export type InProcessQueryBody = Readonly<{ query: string; readToken: string; consistency?: Consistency }>;
+export type InProcessQueryBody = Readonly<{ query: string; readToken: string; consistency?: Consistency; maxStalenessMs?: number }>;
+/** A `queryMany` batch as the in-process client sends it. */
+export type InProcessQueryManyBody = Readonly<{ queries: readonly string[]; readToken: string; consistency?: Consistency; maxStalenessMs?: number }>;
 
 /**
  * The query route, for the instance's own Worker: the same refusals and answer, without encoding
@@ -84,6 +90,18 @@ export async function queryInProcess(env: StorageEnv, graph: string, body: InPro
   try {
     const served = await serveQuery(env, graph, body);
     return ok(served.answer);
+  } catch (error) {
+    const failure = graphFailure(error, "read");
+    return err(forRead(httpFailure("read", failure.status, failure.message, failure.retryable ? "1" : null)));
+  }
+}
+
+/** The `query-many` route, in process: shares one manifest read and skips JSON round-tripping. */
+export async function queryManyInProcess(env: StorageEnv, graph: string, body: InProcessQueryManyBody): Promise<Result<QueryManyAnswer, ReadFailure>> {
+  const bytes = new TextEncoder().encode(JSON.stringify(body)).byteLength;
+  if (bytes > MAX_REQUEST_BYTES) return err(forRead(httpFailure("read", 413, `request body exceeds the ${MAX_REQUEST_BYTES}-byte limit`, null)));
+  try {
+    return ok(await queryMany(env, graph, body));
   } catch (error) {
     const failure = graphFailure(error, "read");
     return err(forRead(httpFailure("read", failure.status, failure.message, failure.retryable ? "1" : null)));
