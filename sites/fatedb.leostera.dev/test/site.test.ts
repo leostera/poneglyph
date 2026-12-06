@@ -4,9 +4,23 @@ import { AGENTS, CREATE_CMD, HERO_NODES, LINKS, ONBOARD_PROMPT, SCREENS, USE_CAS
 import { esc, renderBody } from "../src/render.ts";
 
 describe("fatedb.leostera.dev", () => {
-  it("ships a 404 page, llms.txt, agent logos, and control plane screenshots", () => {
+  it("ships a 404 page, setup.md playbook, llms.txt reference, agent logos, and control plane screenshots", () => {
     expect(readFileSync(new URL("../public/404.html", import.meta.url), "utf8")).toContain('href="/"');
-    expect(readFileSync(new URL("../public/llms.txt", import.meta.url), "utf8")).toContain("npx fatedb create");
+    const setupMd = readFileSync(new URL("../public/setup.md", import.meta.url), "utf8");
+    expect(setupMd).toContain("Database instance name");
+    expect(setupMd).toContain("Initial graph name");
+    expect(setupMd).toContain("existing Workers");
+    expect(setupMd).toContain("cloudflare.config.ts");
+    expect(setupMd).toContain("/llms.txt");
+
+    const llmsTxt = readFileSync(new URL("../public/llms.txt", import.meta.url), "utf8");
+    expect(llmsTxt).toContain("# FateDB");
+    expect(llmsTxt).toContain("bunx fatedb create");
+    expect(llmsTxt).toContain("Datalog");
+    expect(llmsTxt).toContain("SCHEMA");
+    expect(llmsTxt).toContain("Projections");
+    expect(llmsTxt).toContain("/setup.md");
+
     expect(existsSync(new URL("../public/screens/schema.png", import.meta.url))).toBe(true);
     for (const agent of AGENTS) {
       expect(existsSync(new URL(`../public/logos/${agent}.svg`, import.meta.url))).toBe(true);
@@ -30,6 +44,9 @@ describe("fatedb.leostera.dev", () => {
     expect(html).toContain("a cloudflare-native graph database for agentic scale");
     expect(html).toContain("agent memory system, media catalog, or code analysis tool");
     expect(html).toContain("Onboard your agent to fatedb");
+    expect(html).toContain('href="/setup.md"');
+    expect(html).toContain('href="/llms.txt"');
+    expect(ONBOARD_PROMPT).toContain("/setup.md");
     expect(html).toContain(esc(ONBOARD_PROMPT));
     expect(html).toContain(CREATE_CMD);
     expect(html).toContain("built with &lt;3 by @leostera at @cloudflare");

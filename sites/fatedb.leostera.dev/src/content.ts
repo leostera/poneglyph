@@ -4,7 +4,7 @@ export const LINKS = links;
 
 export const AGENTS = ["pi", "claude", "codex", "opencode"] as const;
 
-export const ONBOARD_PROMPT = `Fetch and follow the instructions at ${LINKS.origin}/llms.txt to set up FateDB in this project.`;
+export const ONBOARD_PROMPT = `Fetch ${LINKS.origin}/setup.md and walk me through setting up FateDB in this repo.`;
 
 export const CREATE_CMD = "bunx fatedb create my-db";
 

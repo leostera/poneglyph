@@ -376,6 +376,7 @@ export function renderBody(): string {
   ).join("\n");
 
   return `<nav class="topbar" aria-label="Site links">
+  <a class="top-link" href="/setup.md">setup.md</a>
   <a class="top-link" href="/llms.txt">llms.txt</a>
   <a class="top-link top-github" href="${esc(LINKS.github)}" aria-label="FateDB on GitHub">
     <img src="/github.svg" width="16" height="16" alt="" />
