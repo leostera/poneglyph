@@ -219,16 +219,17 @@ h1 {
 .install {
   display: flex;
   justify-content: center;
-  width: 100%;
-  max-width: 360px;
+  width: fit-content;
+  max-width: 100%;
 }
 
 .install-cmd-wrap {
   position: relative;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 12px;
-  width: 100%;
+  gap: 14px;
+  width: fit-content;
+  max-width: 100%;
   padding: 8px 8px 8px 18px;
   border: 1px solid var(--hair-strong);
   border-radius: 999px;
@@ -237,7 +238,8 @@ h1 {
 }
 
 .install-cmd {
-  flex: 1;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow-x: auto;
   white-space: nowrap;
   font-size: 13.5px;
