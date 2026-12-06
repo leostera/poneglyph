@@ -59,7 +59,7 @@ function Navigation({ section, graph, onSearch }: { section?: Section; graph?: s
       <Sidebar.Header>
         <a href="/graphs" className="flex w-full min-w-0 items-center gap-1">
           <span className="flex shrink-0 items-center px-0.5">
-            <img src="/fatedb.svg" alt="FateDB" className="size-8 scale-[1.75]" />
+            <img src="/fatedb.svg" alt="FateDB" className="size-7 rounded-md" />
           </span>
           <span className="min-w-0 grow px-2.5 py-1.5 group-data-[state=collapsed]/sidebar:hidden">
             <InstanceName />

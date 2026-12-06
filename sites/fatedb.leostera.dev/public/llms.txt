@@ -7,7 +7,6 @@ FateDB (`fatedb@0.10.0`) is a Cloudflare-native graph database for agentic scale
 - Built-in replayable projections: watch graph changes and push entities to Worker RPC sinks (Queues, search, webhooks) or R2 JSON datasets with backfill, retries, and DLQ.
 - Self-hosted and private: deploys into your own Cloudflare account with Worker-to-Worker RPC, per-graph `read`/`write` grants, built-in Console, and `/mcp` behind Cloudflare Access.
 - Pay-as-you-go: zero idle clusters, scales automatically with usage on Durable Objects + R2.
-- Formally verified with 23 Spock specs (28 Z3 inductive proofs) and closed-loop workerd trace conformance.
 
 ## Quickstart
 ```bash

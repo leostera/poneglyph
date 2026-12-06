@@ -1,4 +1,4 @@
-import { INSTALLS, LINKS, PILLARS, USE_CASES, VERIFICATION, VERSION, WALKTHROUGH } from "./content.ts";
+import { AGENTS, INSTALLS, LINKS, ONBOARD_PROMPT, PILLARS, SCREENS, USE_CASES, WALKTHROUGH } from "./content.ts";
 
 export function esc(text: string): string {
   return text
@@ -30,12 +30,10 @@ function paintLine(line: string): string {
   let i = 0;
   while (i < line.length) {
     const ch = line.charAt(i);
-    // Inline comment
     if (ch === "/" && line.charAt(i + 1) === "/") {
       out += `<span class="tok-com">${esc(line.slice(i))}</span>`;
       break;
     }
-    // Quoted strings
     if (ch === '"' || ch === "'" || ch === "`") {
       let j = i + 1;
       while (j < line.length && line.charAt(j) !== ch) {
@@ -47,7 +45,6 @@ function paintLine(line: string): string {
       i = end;
       continue;
     }
-    // Identifiers, keywords, Datalog predicates (ns:field), and capitalized Datalog variables
     if (/[A-Za-z_]/.test(ch)) {
       let j = i + 1;
       while (j < line.length && /[A-Za-z0-9_:-]/.test(line.charAt(j))) j += 1;
@@ -64,7 +61,6 @@ function paintLine(line: string): string {
       i = j;
       continue;
     }
-    // Numbers
     if (/[0-9]/.test(ch)) {
       let j = i + 1;
       while (j < line.length && /[0-9._]/.test(line.charAt(j))) j += 1;
@@ -93,10 +89,29 @@ const KEYWORDS = new Set([
 
 export function renderBody(): string {
   const firstInstall = INSTALLS[0] ?? { id: "npx", label: "npx", cmd: "npx fatedb create my-db" };
+
+  const agentMarks = AGENTS.map(
+    (agent) => `<img src="/logos/${agent}.svg" width="20" height="20" alt="" />`,
+  ).join("");
+
   const installTabs = INSTALLS.map(
     (item, i) =>
       `<button type="button" class="install-tab" data-install-cmd="${esc(item.cmd)}" aria-pressed="${String(i === 0)}">${esc(item.label)}</button>`,
   ).join("");
+
+  const screenTabs = SCREENS.map(
+    (screen, i) =>
+      `<button type="button" role="tab" class="uc-tab" id="cp-tab-${screen.id}" aria-controls="cp-panel-${screen.id}" aria-selected="${String(i === 0)}" tabindex="${i === 0 ? "0" : "-1"}">${esc(screen.label)}</button>`,
+  ).join("\n          ");
+
+  const screenPanels = SCREENS.map(
+    (screen, i) => `        <figure class="cp-panel" role="tabpanel" id="cp-panel-${screen.id}" aria-labelledby="cp-tab-${screen.id}"${i === 0 ? "" : " hidden"}>
+          <div class="cp-frame">
+            <img src="${esc(screen.src)}" width="1280" height="800" alt="${esc(screen.alt)}" loading="${i === 0 ? "eager" : "lazy"}" />
+          </div>
+          <figcaption>${esc(screen.caption)}</figcaption>
+        </figure>`,
+  ).join("\n");
 
   const walkTabs = WALKTHROUGH.map(
     (step, i) =>
@@ -141,7 +156,14 @@ export function renderBody(): string {
         </article>`,
   ).join("\n");
 
-  return `<div class="page">
+  return `<nav class="topbar" aria-label="Site links">
+  <a class="top-link" href="/llms.txt">llms.txt</a>
+  <a class="top-link top-github" href="${esc(LINKS.github)}" aria-label="FateDB on GitHub">
+    <img src="/github.svg" width="16" height="16" alt="" />
+    <span>GitHub</span>
+  </a>
+</nav>
+<div class="page">
   <header class="hero">
     <img class="mark" src="/fatedb.svg" width="84" height="84" alt="" />
     <h1 id="title">fatedb</h1>
@@ -152,6 +174,18 @@ export function renderBody(): string {
       and pay-as-you-go pricing.
     </p>
     <div class="actions">
+      <div class="onboard-action">
+        <button
+          class="onboard"
+          type="button"
+          data-copy="${esc(ONBOARD_PROMPT)}"
+          data-toast="Prompt copied: paste it into your agent"
+        >
+          <span>Onboard your agent to fatedb</span>
+          <span class="marks">${agentMarks}</span>
+        </button>
+        <p class="copy-toast" role="status" hidden></p>
+      </div>
       <div class="install" aria-label="Create a FateDB instance">
         <div class="install-tabs" role="group" aria-label="Package runner">${installTabs}</div>
         <div class="install-cmd-wrap">
@@ -160,17 +194,6 @@ export function renderBody(): string {
           <p class="copy-toast" role="status" hidden></p>
         </div>
       </div>
-      <nav class="meta-links" aria-label="Project links">
-        <span>v${esc(VERSION)}</span>
-        <span aria-hidden="true">·</span>
-        <a href="${esc(LINKS.github)}">GitHub</a>
-        <span aria-hidden="true">·</span>
-        <a href="${esc(LINKS.npm)}">npm</a>
-        <span aria-hidden="true">·</span>
-        <a href="${esc(LINKS.rfds)}">RFDs</a>
-        <span aria-hidden="true">·</span>
-        <a href="/llms.txt">llms.txt</a>
-      </nav>
     </div>
   </header>
 
@@ -188,6 +211,20 @@ export function renderBody(): string {
         <div class="screen">
           ${walkPanels}
         </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="console-heading">
+      <h2 id="console-heading">Built-in control plane</h2>
+      <p class="section-intro">
+        Every instance ships with its own private web console behind Cloudflare Access — query graphs in Datalog,
+        inspect observed schemas, wire up agents over MCP, and watch live latency and throughput.
+      </p>
+      <div class="cp-wrap" data-tablist>
+        <div class="uc-tabs cp-tabs" role="tablist" aria-label="Control plane views">
+          ${screenTabs}
+        </div>
+${screenPanels}
       </div>
     </section>
 
@@ -210,30 +247,10 @@ ${pillarsHtml}
 ${useCasePanels}
       </div>
     </section>
-
-    <section class="section verify" aria-labelledby="verify-heading">
-      <h2 id="verify-heading">Verified before it ships</h2>
-      <p class="section-intro">
-        Distributed storage bugs hide in crashes, retries, splits, and cache windows.
-        FateDB models its core protocols in <a href="${esc(LINKS.spock)}">Spock</a>, proves them inductively with Z3,
-        and checks live workerd execution traces against every model on every build.
-      </p>
-      <ul class="stats">
-        <li><b>${VERIFICATION.specs}</b><span>Spock specs</span><small>protocols &amp; GC</small></li>
-        <li><b>${VERIFICATION.models}</b><span>checked models</span><small>incl. bug counterexamples</small></li>
-        <li><b>${VERIFICATION.proofs}</b><span>Z3 proofs</span><small>inductive invariants</small></li>
-        <li><b>${VERIFICATION.conformance}</b><span>trace conformance</span><small>closed-loop workerd</small></li>
-      </ul>
-    </section>
   </main>
 
   <footer class="footer">
-    <p>
-      MIT licensed · Built on Cloudflare Workers, Durable Objects &amp; R2 ·
-      <a href="${esc(LINKS.github)}">leostera/fatedb</a> ·
-      <a href="${esc(LINKS.spock)}">spock</a> ·
-      <a href="${esc(LINKS.semguard)}">semguard</a>
-    </p>
+    <p>built with &lt;3 by @leostera at @cloudflare</p>
   </footer>
 </div>`;
 }

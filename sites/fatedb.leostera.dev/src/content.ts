@@ -1,8 +1,10 @@
 import links from "./links.json" with { type: "json" };
 
-export const VERSION = "0.10.0";
-
 export const LINKS = links;
+
+export const AGENTS = ["pi", "claude", "codex", "opencode"] as const;
+
+export const ONBOARD_PROMPT = `Fetch and follow the instructions at ${LINKS.origin}/llms.txt to set up FateDB in this project.`;
 
 export type InstallMethod = Readonly<{
   id: string;
@@ -14,6 +16,52 @@ export const INSTALLS: readonly InstallMethod[] = [
   { id: "npx", label: "npx", cmd: "npx fatedb create my-db" },
   { id: "bunx", label: "bunx", cmd: "bunx fatedb create my-db" },
   { id: "pnpm", label: "pnpm", cmd: "pnpm dlx fatedb create my-db" },
+];
+
+export type ControlPlaneScreen = Readonly<{
+  id: string;
+  label: string;
+  caption: string;
+  src: string;
+  alt: string;
+}>;
+
+export const SCREENS: readonly ControlPlaneScreen[] = [
+  {
+    id: "playground",
+    label: "Datalog playground",
+    caption: "Run declarative Datalog queries interactively, inspect returned rows, and see manifest, tail, and segment timings.",
+    src: "/screens/playground.png",
+    alt: "FateDB Console Datalog query playground showing 1,000 rows returned in 49 ms across 319 segments",
+  },
+  {
+    id: "graphs",
+    label: "Graphs",
+    caption: "Monitor every graph in your instance — partitions, index shards, indexed fact counts, and live lag.",
+    src: "/screens/graphs.png",
+    alt: "FateDB Console graphs overview listing graphs, partition and shard layout, fact counts, and index lag",
+  },
+  {
+    id: "schema",
+    label: "Observed schema",
+    caption: "Browse classes, fields, and value types inferred directly from facts or declared with schema:* — zero migrations.",
+    src: "/screens/schema.png",
+    alt: "FateDB Console observed schema browser showing entity classes, fields, and value types",
+  },
+  {
+    id: "agents",
+    label: "Agents (MCP)",
+    caption: "Connect Claude Code, Codex, pi, or any MCP client to your private instance over Cloudflare Access.",
+    src: "/screens/agents.png",
+    alt: "FateDB Console MCP agent onboarding screen showing claude mcp add command and typed sandbox API",
+  },
+  {
+    id: "observability",
+    label: "Observability",
+    caption: "Track requests per second, p50 and p99 query latency, writes per second, and topology per graph or client.",
+    src: "/screens/observability.png",
+    alt: "FateDB Console observability dashboard showing requests per second and p99 latency charts",
+  },
 ];
 
 export type Pillar = Readonly<{
@@ -54,10 +102,10 @@ export const PILLARS: readonly Pillar[] = [
   },
   {
     num: "05",
-    title: "Fast enough to stay out of your way — and formally verified",
-    lead: "Built for real apps, proved against subtle distributed bugs.",
+    title: "Fast enough to stay out of your way",
+    lead: "Built for real apps on Cloudflare.",
     detail:
-      "If raw OLTP microbenchmarks are your only goal, faster databases exist. FateDB delivers single-digit ms colo-cached reads (maxStalenessMs), batched queryMany page loads, and parallel partitioned writes — backed by 23 Spock formal specs, 28 Z3 inductive proofs, and 100% closed-loop workerd trace tests.",
+      "If raw OLTP microbenchmarks are your only goal, faster databases exist. FateDB gives you single-digit ms colo-cached reads with maxStalenessMs, batched queryMany page loads that deduplicate R2 reads, and parallel partitioned writes that never block each other.",
   },
 ];
 
@@ -245,10 +293,3 @@ const violations = await graph.query(\`
 // sink:   { kind: "worker", worker: "ci-notifier", entrypoint: "FindingSink" }`,
   },
 ];
-
-export const VERIFICATION = {
-  specs: "23",
-  models: "80",
-  proofs: "28",
-  conformance: "100%",
-} as const;
