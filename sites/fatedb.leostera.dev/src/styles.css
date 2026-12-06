@@ -861,6 +861,30 @@ h1 {
 }
 
 /* Control plane & use-case tabs */
+.cp-after-deploy {
+  margin-top: 28px;
+}
+
+.cp-intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.cp-step {
+  font-family: "SFMono-Regular", ui-monospace, Menlo, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--violet-hi);
+}
+
+.cp-inline-tabs {
+  margin-bottom: 0;
+}
+
 .uc-tabs {
   display: flex;
   flex-wrap: wrap;

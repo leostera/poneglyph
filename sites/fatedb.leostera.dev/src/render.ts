@@ -1,6 +1,5 @@
 import {
   AGENTS,
-  CONTROL_SUBS,
   CREATE_CMD,
   DEPLOY_RECORDING,
   GRAPH_CODE,
@@ -425,12 +424,21 @@ export function renderBody(): string {
         <h2 id="ch-infra">Built for Agentic Scale on Cloudflare</h2>
         <p class="chapter-lead">
           One command deploys your private graph database, web control plane, and /mcp server
-          straight into your own Cloudflare account — with zero idle bill.
+          straight into your own Cloudflare account — up and ready to build with in seconds, with zero idle bill.
         </p>
       </div>
       <div class="chapter-split">
         ${renderTerminalRecording()}
         ${renderCodeWindow(INFRA_GRANTS_CODE.title, INFRA_GRANTS_CODE.code)}
+      </div>
+      <div class="cp-wrap cp-after-deploy" data-tablist>
+        <div class="cp-intro">
+          <span class="cp-step">Ready right after deploy</span>
+          <div class="uc-tabs cp-inline-tabs" role="tablist" aria-label="Control plane views">
+            ${screenTabs}
+          </div>
+        </div>
+${screenPanels}
       </div>
 ${renderSubGrid(INFRA_SUBS)}
     </section>
@@ -467,27 +475,9 @@ ${renderSubGrid(GRAPH_SUBS)}
 ${renderSubGrid(PROJECTION_SUBS)}
     </section>
 
-    <section class="chapter" aria-labelledby="ch-control">
-      <div class="chapter-head">
-        <p class="eyebrow"><span class="eyebrow-num">04</span> Control plane &amp; MCP</p>
-        <h2 id="ch-control">Built for both your team and your agents.</h2>
-        <p class="chapter-lead">
-          Explore graphs visually in the built-in Datalog playground, or hand your coding and AI agents
-          direct access over /mcp behind Cloudflare Access.
-        </p>
-      </div>
-      <div class="cp-wrap" data-tablist>
-        <div class="uc-tabs" role="tablist" aria-label="Control plane views">
-          ${screenTabs}
-        </div>
-${screenPanels}
-      </div>
-${renderSubGrid(CONTROL_SUBS)}
-    </section>
-
     <section class="chapter" aria-labelledby="ch-use-cases">
       <div class="chapter-head">
-        <p class="eyebrow"><span class="eyebrow-num">05</span> Use cases</p>
+        <p class="eyebrow"><span class="eyebrow-num">04</span> Use cases</p>
         <h2 id="ch-use-cases">What you can build with it.</h2>
         <p class="chapter-lead">
           Anywhere relationships evolve faster than rigid tables — and downstream systems need to react as facts arrive.

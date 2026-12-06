@@ -318,6 +318,13 @@ export type ControlPlaneScreen = Readonly<{
 
 export const SCREENS: readonly ControlPlaneScreen[] = [
   {
+    id: "graphs",
+    label: "Graphs",
+    caption: "Live immediately after deploy — inspect every graph, fact counts, and status.",
+    src: "/screens/graphs.png",
+    alt: "FateDB Console graphs overview listing graphs, fact counts, and status",
+  },
+  {
     id: "playground",
     label: "Datalog playground",
     caption: "Run declarative Datalog queries interactively, inspect returned rows, and save recurring queries.",
@@ -332,13 +339,6 @@ export const SCREENS: readonly ControlPlaneScreen[] = [
     alt: "FateDB Console MCP agent onboarding screen showing claude mcp add command and typed sandbox API",
   },
   {
-    id: "graphs",
-    label: "Graphs",
-    caption: "Monitor every graph in your instance, live fact counts, and index health in one place.",
-    src: "/screens/graphs.png",
-    alt: "FateDB Console graphs overview listing graphs, fact counts, and status",
-  },
-  {
     id: "schema",
     label: "Schema",
     caption: "Explore classes, fields, and value types inferred from facts or declared upfront.",
@@ -351,21 +351,6 @@ export const SCREENS: readonly ControlPlaneScreen[] = [
     caption: "Watch requests per second, p50 and p99 latency, and writes per second per graph or client.",
     src: "/screens/observability.png",
     alt: "FateDB Console observability dashboard showing requests per second and p99 latency charts",
-  },
-];
-
-export const CONTROL_SUBS: readonly SubFeature[] = [
-  {
-    title: "Interactive Datalog playground",
-    body: "Query one graph or all of them live in your browser, inspect returned entities, and share saved queries with your team.",
-  },
-  {
-    title: "Zero-setup /mcp for agents",
-    body: "Agents connect behind Cloudflare Access, discover your schema automatically, and query your knowledge graph with zero glue code.",
-  },
-  {
-    title: "Private in your account",
-    body: "Your control plane runs inside your own Cloudflare account behind your Access policy. No third-party dashboard ever touches your data.",
   },
 ];
 
