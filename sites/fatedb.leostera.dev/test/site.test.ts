@@ -38,7 +38,7 @@ describe("fatedb.leostera.dev", () => {
     expect(INSTALLS.length).toBeGreaterThanOrEqual(2);
 
     const order = [
-      "proper graph database",
+      "A graph of immutable facts",
       "Projections built in",
       "Self-hosted and completely private",
       "Pay-as-you-go",

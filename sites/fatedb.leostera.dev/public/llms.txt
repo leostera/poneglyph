@@ -3,7 +3,7 @@
 FateDB (`fatedb@0.10.0`) is a Cloudflare-native graph database for agentic scale, built on Durable Objects and R2.
 
 ## Core properties
-- Real graph database with a declarative Datalog query language (multi-hop joins, typed values, append-only facts with provenance, read-your-own-writes, no schema migrations).
+- A graph of immutable facts queried with declarative Datalog (multi-hop joins, typed values, provenance, read-your-own-writes, no schema migrations).
 - Built-in replayable projections: watch graph changes and push entities to Worker RPC sinks (Queues, search, webhooks) or R2 JSON datasets with backfill, retries, and DLQ.
 - Self-hosted and private: deploys into your own Cloudflare account with Worker-to-Worker RPC, per-graph `read`/`write` grants, built-in Console, and `/mcp` behind Cloudflare Access.
 - Pay-as-you-go: zero idle clusters, scales automatically with usage on Durable Objects + R2.

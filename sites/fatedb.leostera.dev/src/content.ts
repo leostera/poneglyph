@@ -74,7 +74,7 @@ export type Pillar = Readonly<{
 export const PILLARS: readonly Pillar[] = [
   {
     num: "01",
-    title: "A proper graph database with a real graph query language",
+    title: "A graph of immutable facts with Datalog",
     lead: "Build knowledge graphs at Cloudflare scale.",
     detail:
       "Model entities, relationships, and typed facts with provenance and append-only history — no upfront DDL or schema migrations. Query multi-hop connections with declarative Datalog instead of fighting SQL joins or key-value scans, while partitions and index shards split automatically on Durable Objects and R2.",

@@ -169,7 +169,7 @@ export function renderBody(): string {
     <h1 id="title">fatedb</h1>
     <p class="tagline">a cloudflare-native graph database for agentic scale</p>
     <p class="description">
-      Build knowledge graphs at Cloudflare scale with a real Datalog query language,
+      A graph of immutable facts you query with Datalog at Cloudflare scale — with
       replayable projections to Workers, Queues, and R2, full self-hosted privacy,
       and pay-as-you-go pricing.
     </p>
