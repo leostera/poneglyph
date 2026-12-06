@@ -1,0 +1,7 @@
+% Example apps (`examples/`) consume `fatedb` only through its published package entrypoints, never internal `packages/fatedb/src/` paths.
+%
+% Keeps examples honest as real downstream consumers of the built package.
+
+ts:import(File, _, Target, _, Line),
+startsWith(File, "examples/"),
+startsWith(Target, "packages/fatedb/src/")

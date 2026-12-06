@@ -104,15 +104,15 @@ impl State {
     // Session s1 reads using its read token (readView in operations.ts).
     action s1_read(self) -> State {
         require self.s1_after > 0;
-        // Step 1: pick manifest (bypass cache if cache_wm < token.watermark).
+        // Pick manifest (bypass cache if cache_wm < token.watermark).
         let wm0 = if BYPASS_STALE_CACHE && self.cache_wm < self.s1_token_wm {
             self.r2_wm
         } else {
             self.cache_wm
         };
-        // Step 2: ask partition tail if needs > wm0 and token still names p.
+        // Ask partition tail if needs > wm0 and token still names p.
         let asks_p = self.s1_after > wm0 && self.s1_parts_has_p;
-        // Step 3: if partition trimmed past wm0, restart with fresh R2 manifest.
+        // If partition trimmed past wm0, restart with fresh R2 manifest.
         let wm = if asks_p && self.p_floor > wm0 && RESTART_ON_TRIM {
             self.r2_wm
         } else {

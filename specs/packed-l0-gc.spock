@@ -141,7 +141,7 @@ impl State {
         }
     }
 
-    // --- Safety invariants ---
+    // Safety invariants:
 
     // No live bucket on either shard ever references a deleted R2 object.
     fn no_dangling_live_ref(self) -> Bool {
@@ -170,7 +170,7 @@ impl State {
             && ((!self.r2_packed && self.b1_on_shard0) ==> self.b1_grace_done)
     }
 
-    // --- Past-time LTL & CTL predicates ---
+    // Past-time LTL and CTL predicates:
 
     fn packed_reclaimed(self) -> Bool {
         !self.r2_packed && self.deleted_packed

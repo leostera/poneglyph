@@ -1,0 +1,11 @@
+% The Datalog parser and evaluator (`packages/fatedb/src/datalog/`) stay pure and never import `storage/`, `server/`, or `cloudflare:workers`.
+%
+% Keep query parsing and evaluation independent of Durable Objects, R2, and HTTP/RPC transport.
+
+forbidden_datalog_target(Target) :- ts:import(_, _, Target, _, _), startsWith(Target, "packages/fatedb/src/storage/").
+forbidden_datalog_target(Target) :- ts:import(_, _, Target, _, _), startsWith(Target, "packages/fatedb/src/server/").
+forbidden_datalog_target(Target) :- ts:import(_, _, Target, _, _), Target = "cloudflare:workers".
+
+ts:import(File, _, Target, _, Line),
+startsWith(File, "packages/fatedb/src/datalog/"),
+forbidden_datalog_target(Target)

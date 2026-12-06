@@ -103,7 +103,7 @@ impl State {
         }
     }
 
-    // --- Safety invariants ---
+    // Safety invariants:
 
     // Every deleted SQLite row is BOTH durably archived in R2 AND indexed.
     fn no_row_lost(self) -> Bool {
@@ -126,7 +126,7 @@ impl State {
             && self.age_stage >= 0 && self.age_stage <= 2
     }
 
-    // --- Past-time LTL & CTL predicates ---
+    // Past-time LTL and CTL predicates:
 
     fn row1_deleted(self) -> Bool { self.sqlite_floor >= 1 }
     fn row1_archived(self) -> Bool { self.r2_archived >= 1 }

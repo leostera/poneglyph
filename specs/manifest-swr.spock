@@ -175,7 +175,7 @@ impl State {
         }
     }
 
-    // --- Safety invariants ---
+    // Safety invariants:
 
     // Default strict readers never receive a cached manifest older than 1 s.
     fn strict_reads_stay_fresh(self) -> Bool {
@@ -208,7 +208,7 @@ impl State {
             && (self.cache_wm == 0 ==> self.cache_age == 2)
     }
 
-    // --- Past-time LTL & CTL predicates ---
+    // Past-time LTL and CTL predicates:
 
     fn served_v2(self) -> Bool { self.last_served_wm == 2 }
     fn r2_at_v2(self) -> Bool { self.r2_wm == 2 }

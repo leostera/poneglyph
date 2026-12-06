@@ -37,7 +37,7 @@
     "build:sites": "bun run --filter '@fatedb/site-*' --sequential build",
     "build:examples": "bun run --filter '@fatedb/example-*' --sequential build",
     "typecheck": "bun run --cwd packages/fatedb workers:types && bun run build:package && bun run --cwd packages/fatedb typecheck && bun run --cwd packages/fatedb-bench typecheck && bun run --cwd packages/write-path-bench typecheck && bun run --filter '@fatedb/example-*' --sequential typecheck && bun run --filter '@fatedb/site-*' --sequential typecheck",
-    "test:battery": "bun run typecheck && bun run build:examples && vitest run --config vitest.config.ts",
+    "test:battery": "bun run specs:check && bun run typecheck && bun run build:examples && vitest run --config vitest.config.ts",
     "test": "bun run test:battery",
     "check": "bun run test:battery",
     "specs:check": "spock test specs",
