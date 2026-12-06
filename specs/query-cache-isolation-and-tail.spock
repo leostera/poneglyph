@@ -1,0 +1,89 @@
+// Per-isolate & Colo query cache isolation from unindexed session tails
+// (packages/fatedb/src/storage/operations.ts: queryCache / readCachedQuery).
+//
+// The query result cache keys solely on `(graph, watermark, limit, query)` because the R2 index
+// at a published `watermark > 0` is strictly immutable.
+//   - `GATE_CACHE_ON_EMPTY_TAIL = false`: if a caller with an unindexed session tail (`tail_non_empty`)
+//     reads from or writes to the watermark query cache, either (a) the writer misses their own
+//     unindexed tail on a cache hit, or (b) their private tail leaks into another session's answer!
+//   - `GATE_CACHE_ON_EMPTY_TAIL = true`: cache reads and writes only execute when `watermark > 0`
+//     and `tail.length === 0`.
+
+const GATE_CACHE_ON_EMPTY_TAIL: Bool;
+
+struct State {
+    // 0 = empty, 1 = r2_only_truth, 2 = tainted_with_session_a_tail
+    cache_val: Int,
+    a_read_missed_own_tail: Bool,
+    b_saw_a_private_tail: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            cache_val: 0,
+            a_read_missed_own_tail: false,
+            b_saw_a_private_tail: false,
+        }
+    }
+
+    // Session B (empty tail) queries at wm=1, populating cache with R2-only truth (1).
+    action session_b_queries(self) -> State {
+        let hit = self.cache_val != 0;
+        let served = if hit { self.cache_val } else { 1 };
+        Self {
+            ..self,
+            cache_val: if hit { self.cache_val } else { 1 },
+            b_saw_a_private_tail: self.b_saw_a_private_tail || (served == 2),
+        }
+    }
+
+    // Session A (has unindexed tail above wm=1, truth = 2) queries at wm=1.
+    action session_a_queries_with_tail(self) -> State {
+        let use_cache = !GATE_CACHE_ON_EMPTY_TAIL;
+        let hit = use_cache && self.cache_val != 0;
+        let served = if hit { self.cache_val } else { 2 };
+        let next_cache = if use_cache && !hit { 2 } else { self.cache_val };
+        Self {
+            ..self,
+            cache_val: next_cache,
+            a_read_missed_own_tail: self.a_read_missed_own_tail || (served != 2),
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.session_b_queries(),
+            self.session_a_queries_with_tail(),
+            self.stutter(),
+        }
+    }
+
+    fn cache_isolates_tails(self) -> Bool {
+        !self.a_read_missed_own_tail && !self.b_saw_a_private_tail
+    }
+
+    fn shape(self) -> Bool {
+        self.cache_val >= 0 && self.cache_val <= 2
+            && (GATE_CACHE_ON_EMPTY_TAIL ==> self.cache_val != 2)
+    }
+}
+
+model fixed {
+    const GATE_CACHE_ON_EMPTY_TAIL = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::cache_isolates_tails];
+    inductive = [State::cache_isolates_tails, State::shape];
+    deadlock = false;
+}
+
+model tail_leaks_through_query_cache {
+    ..fixed;
+    const GATE_CACHE_ON_EMPTY_TAIL = false;
+    expect = invariant(State::cache_isolates_tails);
+}

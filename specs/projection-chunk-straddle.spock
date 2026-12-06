@@ -1,0 +1,104 @@
+// ProjectionDO.scanLiveChanges handling of archived R2 log chunks straddling targetWatermark
+// (packages/fatedb/src/storage/projection.ts).
+//
+// If an archived R2 chunk contains transactions with `epoch > targetWatermark`:
+//   - `STOP_AT_FUTURE_CHUNK = false`: `scanLiveChanges` skips future-epoch txs (`continue`) yet
+//     advances `lastSeq = chunk.last` and `lastChunkKey = key` past the chunk, permanently dropping
+//     those transactions once `targetWatermark` later advances!
+//   - `STOP_AT_FUTURE_CHUNK = true`: if a chunk contains any tx with `epoch > targetWatermark`,
+//     `scanLiveChanges` stops before advancing `lastSeq`/`lastChunkKey` past that chunk and holds
+//     `cursorWatermark` until `manifest.watermark` covers the chunk's max epoch.
+
+const STOP_AT_FUTURE_CHUNK: Bool;
+
+struct State {
+    target_wm: Int, // 1 then 2
+    // Chunk 1 holds tx_a (epoch 1) and tx_b (epoch 2).
+    chunk_cursor_passed: Bool,
+    delivered_ep1: Bool,
+    delivered_ep2: Bool,
+    scan_done_at_wm2: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            target_wm: 1,
+            chunk_cursor_passed: false,
+            delivered_ep1: false,
+            delivered_ep2: false,
+            scan_done_at_wm2: false,
+        }
+    }
+
+    action advance_manifest_to_wm2(self) -> State {
+        require self.target_wm == 1;
+        Self {
+            ..self,
+            target_wm: 2,
+        }
+    }
+
+    action scan_chunk(self) -> State {
+        require !self.scan_done_at_wm2;
+        if self.chunk_cursor_passed {
+            // Cursor already moved past Chunk 1; scanning at wm=2 sees nothing!
+            Self {
+                ..self,
+                scan_done_at_wm2: self.target_wm == 2,
+            }
+        } else if self.target_wm == 1 {
+            // Chunk 1 straddles target_wm=1 (contains epoch 2 tx!).
+            Self {
+                ..self,
+                delivered_ep1: if STOP_AT_FUTURE_CHUNK { self.delivered_ep1 } else { true },
+                chunk_cursor_passed: !STOP_AT_FUTURE_CHUNK,
+            }
+        } else {
+            // target_wm == 2 covers the entire chunk.
+            Self {
+                ..self,
+                delivered_ep1: true,
+                delivered_ep2: true,
+                chunk_cursor_passed: true,
+                scan_done_at_wm2: true,
+            }
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.advance_manifest_to_wm2(),
+            self.scan_chunk(),
+            self.stutter(),
+        }
+    }
+
+    fn no_straddling_tx_dropped(self) -> Bool {
+        self.scan_done_at_wm2 ==> (self.delivered_ep1 && self.delivered_ep2)
+    }
+
+    fn shape(self) -> Bool {
+        (self.target_wm == 1 || self.target_wm == 2)
+            && ((STOP_AT_FUTURE_CHUNK && self.chunk_cursor_passed) ==> (self.delivered_ep1 && self.delivered_ep2))
+    }
+}
+
+model fixed {
+    const STOP_AT_FUTURE_CHUNK = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_straddling_tx_dropped];
+    inductive = [State::no_straddling_tx_dropped, State::shape];
+    deadlock = false;
+}
+
+model chunk_cursor_skips_future_epoch_tx {
+    ..fixed;
+    const STOP_AT_FUTURE_CHUNK = false;
+    expect = invariant(State::no_straddling_tx_dropped);
+}

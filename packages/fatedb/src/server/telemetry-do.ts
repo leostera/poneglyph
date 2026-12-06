@@ -7,6 +7,7 @@
 // even at 100k ops/s, while merging unflushed deltas live on reads for zero-lag dashboards.
 
 import { DurableObject } from "cloudflare:workers";
+import { DurabilityAlarms, DurabilityScheduler, migrate, type DurableMigrations } from "durability";
 import {
   addLatencyHist, aggregateQueryStats, aggregateTraffic, bucketFloor, COARSE_RETENTION_MS,
   emptyLatencyHist, FINE_RETENTION_MS, isObservabilityOutcome, OBSERVABILITY_RANGES,
@@ -104,18 +105,10 @@ function allowGraph(graph: string, allowed: readonly string[] | "*"): boolean {
   return allowed === "*" || allowed.includes(graph);
 }
 
-export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryRpc {
-  private readonly sql: SqlStorage;
-  private readonly pendingTraffic = new Map<string, MutableTrafficDelta>();
-  private readonly pendingQueries = new Map<string, MutableQueryDelta>();
-  private lastPruneAt = 0;
-
-  constructor(ctx: DurableObjectState, env: StorageEnv) {
-    super(ctx, env);
-    this.sql = ctx.storage.sql;
-    // Both PRIMARY KEYs already lead with (tier, bucket), so range scans by tier & bucket use the
-    // PK directly with zero secondary-index write amplification. Drop any legacy duplicate indexes.
-    this.sql.exec(`
+const TELEMETRY_MIGRATIONS: DurableMigrations = [
+  {
+    name: "0001_telemetry_cells",
+    up: `
       CREATE TABLE IF NOT EXISTS traffic_cells (
         tier INTEGER NOT NULL,
         bucket INTEGER NOT NULL,
@@ -146,7 +139,38 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
         PRIMARY KEY (tier, bucket, graph, shape_id)
       );
       DROP INDEX IF EXISTS query_cells_tier_bucket;
-    `);
+    `,
+    down: "DROP TABLE IF EXISTS query_cells; DROP TABLE IF EXISTS traffic_cells;",
+  },
+];
+
+export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryRpc {
+  private readonly sql: SqlStorage;
+  private readonly scheduler: DurabilityScheduler;
+  private readonly alarms: DurabilityAlarms<"persist" | "prune">;
+  private readonly pendingTraffic = new Map<string, MutableTrafficDelta>();
+  private readonly pendingQueries = new Map<string, MutableQueryDelta>();
+  private persistScheduled = false;
+  private pruneScheduled = false;
+
+  constructor(ctx: DurableObjectState, env: StorageEnv) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    // Both PRIMARY KEYs already lead with (tier, bucket), so range scans by tier & bucket use the
+    // PK directly with zero secondary-index write amplification.
+    migrate(ctx.storage, TELEMETRY_MIGRATIONS);
+    this.scheduler = new DurabilityScheduler({
+      context: this.ctx,
+      alarmMinDelayMs: 1_000,
+    });
+    this.alarms = new DurabilityAlarms({
+      scheduler: this.scheduler,
+      channel: "telemetry",
+      handlers: {
+        persist: async () => this.runPersist(),
+        prune: async () => this.runPrune(),
+      },
+    });
   }
 
   async ingest(batch: TelemetryBatch): Promise<void> {
@@ -164,10 +188,14 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
     if (this.pendingTraffic.size + this.pendingQueries.size >= MAX_PENDING_CELLS) {
       this.flushPending();
     }
-    const target = Date.now() + (this.hasPending() ? PERSIST_EVERY_MS : PRUNE_EVERY_MS);
-    const currentAlarm = await this.ctx.storage.getAlarm();
-    if (currentAlarm === null || currentAlarm > target) {
-      await this.ctx.storage.setAlarm(target);
+    // Delegate alarm lifecycle to DurabilityAlarms (specs/telemetry-running-alarm.spock):
+    // if `persist` is already running, scheduling a replacement executes after it settles.
+    if (this.hasPending() && !this.persistScheduled) {
+      this.persistScheduled = true;
+      await this.alarms.persist(Date.now() + PERSIST_EVERY_MS);
+    } else if (!this.pruneScheduled) {
+      this.pruneScheduled = true;
+      await this.alarms.prune(Date.now() + PRUNE_EVERY_MS);
     }
   }
 
@@ -271,27 +299,51 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
     return aggregateQueryStats(cells, input.range, input.filters, now);
   }
 
-  override async alarm(): Promise<void> {
+  override alarm(info?: AlarmInvocationInfo): Promise<void> {
+    return this.scheduler.alarm(info);
+  }
+
+  /** Immediately flushes staged deltas and prunes expired buckets through DurabilityAlarms. */
+  async flush(): Promise<void> {
     const now = Date.now();
-    const hadPending = this.hasPending();
-    if (hadPending) this.flushPending();
-    const shouldPrune = !hadPending || now - this.lastPruneAt >= PRUNE_EVERY_MS;
-    if (shouldPrune) {
-      const fineCutoff = now - FINE_RETENTION_MS;
-      const coarseCutoff = now - COARSE_RETENTION_MS;
-      this.ctx.storage.transactionSync(() => {
-        this.sql.exec("DELETE FROM traffic_cells WHERE (tier = ? AND bucket < ?) OR (tier = ? AND bucket < ?)", FINE_TIER, fineCutoff, COARSE_TIER, coarseCutoff);
-        this.sql.exec("DELETE FROM query_cells WHERE (tier = ? AND bucket < ?) OR (tier = ? AND bucket < ?)", FINE_TIER, fineCutoff, COARSE_TIER, coarseCutoff);
-      });
-      this.lastPruneAt = now;
-    }
-    const hasTraffic = this.sql.exec<{ n: number }>("SELECT 1 AS n FROM traffic_cells LIMIT 1").toArray().length > 0;
-    const hasQueries = hasTraffic || this.sql.exec<{ n: number }>("SELECT 1 AS n FROM query_cells LIMIT 1").toArray().length > 0;
+    this.persistScheduled = true;
+    this.pruneScheduled = true;
+    await this.alarms.persist(now);
+    await this.alarms.prune(now);
+    await this.scheduler.alarm();
+  }
+
+  private async runPersist(): Promise<void> {
+    this.persistScheduled = false;
+    if (this.hasPending()) this.flushPending();
     if (this.hasPending()) {
-      await this.ctx.storage.setAlarm(now + PERSIST_EVERY_MS);
-    } else if (hasQueries) {
-      await this.ctx.storage.setAlarm(now + PRUNE_EVERY_MS);
+      this.persistScheduled = true;
+      await this.alarms.persist(Date.now() + PERSIST_EVERY_MS);
     }
+    if (!this.pruneScheduled && this.hasStoredRows()) {
+      this.pruneScheduled = true;
+      await this.alarms.prune(Date.now() + PRUNE_EVERY_MS);
+    }
+  }
+
+  private async runPrune(): Promise<void> {
+    this.pruneScheduled = false;
+    const now = Date.now();
+    const fineCutoff = now - FINE_RETENTION_MS;
+    const coarseCutoff = now - COARSE_RETENTION_MS;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM traffic_cells WHERE (tier = ? AND bucket < ?) OR (tier = ? AND bucket < ?)", FINE_TIER, fineCutoff, COARSE_TIER, coarseCutoff);
+      this.sql.exec("DELETE FROM query_cells WHERE (tier = ? AND bucket < ?) OR (tier = ? AND bucket < ?)", FINE_TIER, fineCutoff, COARSE_TIER, coarseCutoff);
+    });
+    if (this.hasStoredRows()) {
+      this.pruneScheduled = true;
+      await this.alarms.prune(Date.now() + PRUNE_EVERY_MS);
+    }
+  }
+
+  private hasStoredRows(): boolean {
+    const hasTraffic = this.sql.exec<{ n: number }>("SELECT 1 AS n FROM traffic_cells LIMIT 1").toArray().length > 0;
+    return hasTraffic || this.sql.exec<{ n: number }>("SELECT 1 AS n FROM query_cells LIMIT 1").toArray().length > 0;
   }
 
   private hasPending(): boolean {

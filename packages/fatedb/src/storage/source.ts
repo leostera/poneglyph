@@ -94,6 +94,9 @@ export class SegmentFactSource implements FactSource {
     if (entries > lookup.lookups * LOOKUP_ENTRIES || this.metrics.tuplesRead + entries > MAX_QUERY_TUPLES) return null;
     const index = this.readIndex(field, signal);
     this.indexes.set(field, index);
+    void index.catch(() => {
+      if (this.indexes.get(field) === index) this.indexes.delete(field);
+    });
     return index;
   }
 
@@ -175,7 +178,7 @@ export class SegmentFactSource implements FactSource {
     return this.shared(this.blocks, `${ref.name}#${section}#${b.offset}`, () => readBlock(this.store, ref, section, b, this.metrics));
   }
 
-  /** One read per key for the whole query; asking again counts as a cache hit. */
+  /** One read per key for the whole query; evicts rejected promises so transient errors never poison a shared flight (specs/segment-flight-error-eviction.spock). */
   private shared<V>(reads: Map<string, Promise<V>>, key: string, read: () => Promise<V>): Promise<V> {
     const held = reads.get(key);
     if (held !== undefined) {
@@ -184,6 +187,9 @@ export class SegmentFactSource implements FactSource {
     }
     const started = read();
     reads.set(key, started);
+    void started.catch(() => {
+      if (reads.get(key) === started) reads.delete(key);
+    });
     return started;
   }
 

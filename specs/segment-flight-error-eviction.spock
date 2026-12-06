@@ -1,0 +1,92 @@
+// SegmentFactSource shared in-flight promise cache eviction on transient failure or abort
+// (packages/fatedb/src/storage/source.ts).
+//
+// `queryMany` shares a `SegmentFlight` (`headers` and `blocks` promise maps) across queries, and
+// a single query shares `this.indexes` across joins.
+//   - `EVICT_REJECTED_PROMISE = false`: `reads.set(key, started)` retains a rejected Promise
+//     permanently in the flight map, so if sub-query 1 fails transiently on R2 or aborts, sub-query
+//     2 receives the cached rejection without re-reading.
+//   - `EVICT_REJECTED_PROMISE = true`: evicting rejected entries immediately keeps resolved
+//     promises cached without poisoning later readers on healthy R2.
+
+const EVICT_REJECTED_PROMISE: Bool;
+
+struct State {
+    // 0 = empty, 1 = resolved_ok, 2 = rejected_poisoned
+    cache_entry: Int,
+    r2_healthy: Bool,
+    second_query_failed_despite_healthy_r2: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            cache_entry: 0,
+            r2_healthy: false,
+            second_query_failed_despite_healthy_r2: false,
+        }
+    }
+
+    action first_read_rejects(self) -> State {
+        require self.cache_entry == 0 && !self.r2_healthy;
+        Self {
+            ..self,
+            cache_entry: if EVICT_REJECTED_PROMISE { 0 } else { 2 },
+        }
+    }
+
+    action r2_recovers(self) -> State {
+        require !self.r2_healthy;
+        Self {
+            ..self,
+            r2_healthy: true,
+        }
+    }
+
+    action second_read_on_healthy_r2(self) -> State {
+        require self.r2_healthy;
+        let poisoned = self.cache_entry == 2;
+        Self {
+            ..self,
+            cache_entry: if poisoned { 2 } else { 1 },
+            second_query_failed_despite_healthy_r2: poisoned,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.first_read_rejects(),
+            self.r2_recovers(),
+            self.second_read_on_healthy_r2(),
+            self.stutter(),
+        }
+    }
+
+    fn no_poisoned_flight_cache(self) -> Bool {
+        !self.second_query_failed_despite_healthy_r2
+    }
+
+    fn shape(self) -> Bool {
+        self.cache_entry >= 0 && self.cache_entry <= 2
+            && (EVICT_REJECTED_PROMISE ==> self.cache_entry != 2)
+    }
+}
+
+model fixed {
+    const EVICT_REJECTED_PROMISE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_poisoned_flight_cache];
+    inductive = [State::no_poisoned_flight_cache, State::shape];
+    deadlock = false;
+}
+
+model transient_failure_poisons_flight {
+    ..fixed;
+    const EVICT_REJECTED_PROMISE = false;
+    expect = invariant(State::no_poisoned_flight_cache);
+}

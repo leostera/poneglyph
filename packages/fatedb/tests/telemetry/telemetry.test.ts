@@ -114,7 +114,7 @@ describe("TelemetryDO", () => {
       queries: [],
     });
 
-    await runInDurableObject(stub, (t: TelemetryDO) => t.alarm());
+    await stub.flush();
 
     // Coarse tier still holds midAt + now (2 calls), while oldAt was pruned.
     const coarse = await stub.queryTraffic({ range: "7d", by: "graph", filters: {}, allowedGraphs: "*", now });
@@ -152,7 +152,7 @@ describe("TelemetryDO", () => {
     expect(live.total.requests).toBe(6);
 
     // Alarm commits all 3 ingests as 2 coalesced rows (fine + coarse).
-    await runInDurableObject(stub, (t: TelemetryDO) => t.alarm());
+    await stub.flush();
     const afterAlarm = await runInDurableObject(stub, (t: TelemetryDO) =>
       sqlOf(t).exec<{ n: number }>("SELECT COUNT(*) AS n FROM traffic_cells").one().n);
     expect(afterAlarm).toBe(2);

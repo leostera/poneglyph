@@ -1,0 +1,98 @@
+// Write overload failover: untokenized writes fail over across partitions; tokenized writes never
+// leave their home partition (packages/fatedb/src/storage/operations.ts: transact lines 123-130).
+//
+// If Partition 0 (home of token T) returns an overload exception:
+//   - `ALLOW_TOKEN_FAILOVER = true`: failing over a tokenized write to Partition 1 allows T to be
+//     stored on BOTH Partition 1 (now) and Partition 0 (on a later retry once overload clears),
+//     violating at-most-once token idempotency!
+//   - `ALLOW_TOKEN_FAILOVER = false`: tokenized writes always return retryable 503 on home
+//     overload, while untokenized writes safely fail over to Partition 1.
+
+const ALLOW_TOKEN_FAILOVER: Bool;
+
+struct State {
+    p0_overloaded: Bool,
+    p0_stored_t: Bool,
+    p1_stored_t: Bool,
+    untokenized_succeeded: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            p0_overloaded: true,
+            p0_stored_t: false,
+            p1_stored_t: false,
+            untokenized_succeeded: false,
+        }
+    }
+
+    action write_tokenized_t_during_overload(self) -> State {
+        require self.p0_overloaded && !self.p1_stored_t;
+        Self {
+            ..self,
+            p1_stored_t: ALLOW_TOKEN_FAILOVER,
+        }
+    }
+
+    action write_untokenized_during_overload(self) -> State {
+        require self.p0_overloaded && !self.untokenized_succeeded;
+        Self {
+            ..self,
+            untokenized_succeeded: true,
+        }
+    }
+
+    action p0_recovers(self) -> State {
+        require self.p0_overloaded;
+        Self {
+            ..self,
+            p0_overloaded: false,
+        }
+    }
+
+    action retry_tokenized_t_on_home(self) -> State {
+        require !self.p0_overloaded && !self.p0_stored_t;
+        Self {
+            ..self,
+            p0_stored_t: true,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.write_tokenized_t_during_overload(),
+            self.write_untokenized_during_overload(),
+            self.p0_recovers(),
+            self.retry_tokenized_t_on_home(),
+            self.stutter(),
+        }
+    }
+
+    fn token_stored_on_at_most_one_partition(self) -> Bool {
+        !(self.p0_stored_t && self.p1_stored_t)
+    }
+
+    fn shape(self) -> Bool {
+        !ALLOW_TOKEN_FAILOVER ==> !self.p1_stored_t
+    }
+}
+
+model fixed {
+    const ALLOW_TOKEN_FAILOVER = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::token_stored_on_at_most_one_partition];
+    inductive = [State::token_stored_on_at_most_one_partition, State::shape];
+    deadlock = false;
+}
+
+model tokenized_failover_duplicates_write {
+    ..fixed;
+    const ALLOW_TOKEN_FAILOVER = true;
+    expect = invariant(State::token_stored_on_at_most_one_partition);
+}

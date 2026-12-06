@@ -1,0 +1,85 @@
+// ProjectionDO.backfillFromLog / replayFromStart pending queue cleanup
+// (packages/fatedb/src/storage/projection.ts).
+//
+// When an operator invokes `replayFromStart()` or `backfill({ since: ts })` while an index
+// backfill previously queued `reason = 'backfill'` batches in `pending_batches`:
+//   - `CLEAR_ALL_PENDING_ON_LOG_REPLAY = false`: only `WHERE reason = 'live'` is deleted, leaving
+//     stale pre-replay `reason = 'backfill'` batches to deliver after the log replay started!
+//   - `CLEAR_ALL_PENDING_ON_LOG_REPLAY = true`: `DELETE FROM pending_batches` clears both `live`
+//     and stale `backfill` batches atomically when resetting cursors for log replay.
+
+const CLEAR_ALL_PENDING_ON_LOG_REPLAY: Bool;
+
+struct State {
+    generation: Int,
+    stale_backfill_pending: Bool,
+    stale_live_pending: Bool,
+    stale_delivered_after_replay: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            generation: 0,
+            stale_backfill_pending: true,
+            stale_live_pending: true,
+            stale_delivered_after_replay: false,
+        }
+    }
+
+    action op_backfill_from_log(self) -> State {
+        require self.generation == 0;
+        Self {
+            ..self,
+            generation: 1,
+            stale_live_pending: false,
+            stale_backfill_pending: !CLEAR_ALL_PENDING_ON_LOG_REPLAY,
+        }
+    }
+
+    action deliver_pending(self) -> State {
+        require self.generation == 1 && (self.stale_backfill_pending || self.stale_live_pending);
+        Self {
+            ..self,
+            stale_backfill_pending: false,
+            stale_live_pending: false,
+            stale_delivered_after_replay: true,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.op_backfill_from_log(),
+            self.deliver_pending(),
+            self.stutter(),
+        }
+    }
+
+    fn no_stale_pending_after_log_replay(self) -> Bool {
+        !self.stale_delivered_after_replay
+            && (self.generation == 1 ==> (!self.stale_live_pending && !self.stale_backfill_pending))
+    }
+
+    fn shape(self) -> Bool {
+        self.generation >= 0 && self.generation <= 1
+    }
+}
+
+model fixed {
+    const CLEAR_ALL_PENDING_ON_LOG_REPLAY = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_stale_pending_after_log_replay];
+    inductive = [State::no_stale_pending_after_log_replay, State::shape];
+    deadlock = false;
+}
+
+model stale_backfill_batch_leaks_across_replay {
+    ..fixed;
+    const CLEAR_ALL_PENDING_ON_LOG_REPLAY = false;
+    expect = invariant(State::no_stale_pending_after_log_replay);
+}

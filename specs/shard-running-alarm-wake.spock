@@ -1,0 +1,89 @@
+// IndexShardDO.start() racing an executing alarm() under workerd alarm semantics
+// (packages/fatedb/src/storage/shard.ts).
+//
+// When IndexShardDO.alarm() finishes an idle flush (`txs == 0`, `!open`, `!behind`) and is about
+// to exit without calling `setAlarm`, a concurrent `start({ immediate: true })` may arrive while
+// `alarm()` is still running:
+//   - `TRACK_RUNNING_ALARM = false`: `start()` calls `getAlarm()`, sees the running alarm's time
+//     `T <= now < now + delay`, and skips `setAlarm`; `alarm()` exits and deletes the alarm,
+//     stranding the newly arrived write until the 60 s partition safety alarm fires!
+//   - `TRACK_RUNNING_ALARM = true`: `start()` sets `wokenDuringAlarm = true` while `alarmRunning`
+//     is true, so `alarm()` arms an immediate wake alarm instead of going to sleep.
+
+const TRACK_RUNNING_ALARM: Bool;
+
+struct State {
+    // 0 = sleeping, 1 = pending, 2 = running_at_T_le_now
+    alarm_state: Int,
+    new_write_pending: Bool,
+    woken_during_alarm: Bool,
+    stranded_fast_wake: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            alarm_state: 2,
+            new_write_pending: false,
+            woken_during_alarm: false,
+            stranded_fast_wake: false,
+        }
+    }
+
+    action concurrent_start_immediate(self) -> State {
+        require self.alarm_state == 2 && !self.new_write_pending;
+        Self {
+            ..self,
+            new_write_pending: true,
+            woken_during_alarm: if TRACK_RUNNING_ALARM { true } else { false },
+        }
+    }
+
+    action alarm_idle_exit(self) -> State {
+        require self.alarm_state == 2;
+        let next_alarm = if self.woken_during_alarm { 1 } else { 0 };
+        Self {
+            ..self,
+            alarm_state: next_alarm,
+            woken_during_alarm: false,
+            stranded_fast_wake: self.new_write_pending && next_alarm == 0,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.concurrent_start_immediate(),
+            self.alarm_idle_exit(),
+            self.stutter(),
+        }
+    }
+
+    fn never_strands_wake(self) -> Bool {
+        !self.stranded_fast_wake
+            && ((self.alarm_state == 0) ==> !self.new_write_pending)
+    }
+
+    fn shape(self) -> Bool {
+        self.alarm_state >= 0 && self.alarm_state <= 2
+            && (TRACK_RUNNING_ALARM ==> ((self.alarm_state == 2 && self.new_write_pending) ==> self.woken_during_alarm))
+    }
+}
+
+model fixed {
+    const TRACK_RUNNING_ALARM = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::never_strands_wake];
+    inductive = [State::never_strands_wake, State::shape];
+    deadlock = false;
+}
+
+model start_misses_running_alarm {
+    ..fixed;
+    const TRACK_RUNNING_ALARM = false;
+    expect = invariant(State::never_strands_wake);
+}

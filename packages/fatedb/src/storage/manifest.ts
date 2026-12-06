@@ -163,15 +163,19 @@ async function readFromColo(env: StorageEnv, graph: string): Promise<Held | null
   }
 }
 
-/** What R2 holds now; the colo cache gets it after the answer. */
+/** What R2 holds now; the colo cache gets it only if this read is still the newest held (specs/manifest-colo-monotonicity.spock). */
 async function readFromR2(env: StorageEnv, graph: string): Promise<Held> {
   const readAt = Date.now();
   const order = ++readsStarted;
   const object = await env.INDEX.get(manifestKey(graph));
   const manifest = object === null ? null : parseManifest(await object.json());
+  const entry: Held = { manifest, readAt, order };
+  const current = held.get(graph);
+  const superseded = current !== undefined && (current.readAt > readAt || (current.readAt === readAt && current.order > order));
+  const regressed = manifest !== null && current?.manifest != null && manifest.watermark < current.manifest.watermark;
   const cache = coloCache();
   const url = manifestCacheUrl(env, graph);
-  if (manifest !== null && cache !== null && url !== null) {
+  if (manifest !== null && !superseded && !regressed && cache !== null && url !== null) {
     inBackground(() => cache.put(url, new Response(JSON.stringify(manifest), {
       headers: {
         "content-type": "application/json",
@@ -180,7 +184,7 @@ async function readFromR2(env: StorageEnv, graph: string): Promise<Held> {
       },
     })));
   }
-  return { manifest, readAt, order };
+  return entry;
 }
 
 /** Holds `entry` unless the isolate holds one from a later read, and answers with what it holds. */

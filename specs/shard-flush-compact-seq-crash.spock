@@ -1,0 +1,100 @@
+// IndexShardDO.flush() and compactOnce() crash-safe sequence reservation before R2 PUT
+// (packages/fatedb/src/storage/shard.ts).
+//
+// Segments in R2 are served with `Cache-Control: immutable` keyed by `(prefix, seq)`.
+//   - `RESERVE_SEQ_BEFORE_R2_PUT = false`: if `flush()` or `compactOnce()` uploads segment `s` to
+//     R2 and then fails/evicts before `writeMeta({ seq: s })`, recovery reloads `durable_seq < s`
+//     and the next flush/compaction overwrites the immutable R2 key `s` with different facts!
+//   - `RESERVE_SEQ_BEFORE_R2_PUT = true`: persisting the reserved `seq` to SQLite before issuing
+//     R2 PUT guarantees that even after mid-flush or mid-compaction crashes, every `(prefix, seq)`
+//     key is written at most once.
+
+const RESERVE_SEQ_BEFORE_R2_PUT: Bool;
+
+struct State {
+    durable_seq: Int,
+    mem_seq: Int,
+    r2_keys: Set<Int>,
+    in_upload: Bool,
+    immutable_overwritten: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            durable_seq: 1,
+            mem_seq: 1,
+            r2_keys: {1},
+            in_upload: false,
+            immutable_overwritten: false,
+        }
+    }
+
+    action begin_flush_or_compact_put(self) -> State {
+        require !self.in_upload && self.mem_seq < 3;
+        let s = self.mem_seq + 1;
+        Self {
+            ..self,
+            durable_seq: if RESERVE_SEQ_BEFORE_R2_PUT { s } else { self.durable_seq },
+            mem_seq: s,
+            immutable_overwritten: self.immutable_overwritten || (s in self.r2_keys),
+            r2_keys: self.r2_keys | {s},
+            in_upload: true,
+        }
+    }
+
+    action commit_meta_ok(self) -> State {
+        require self.in_upload;
+        Self {
+            ..self,
+            durable_seq: self.mem_seq,
+            in_upload: false,
+        }
+    }
+
+    action crash_before_meta_commit(self) -> State {
+        require self.in_upload;
+        Self {
+            ..self,
+            mem_seq: self.durable_seq,
+            in_upload: false,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.begin_flush_or_compact_put(),
+            self.commit_meta_ok(),
+            self.crash_before_meta_commit(),
+            self.stutter(),
+        }
+    }
+
+    fn r2_keys_write_once(self) -> Bool {
+        !self.immutable_overwritten
+    }
+
+    fn shape(self) -> Bool {
+        self.durable_seq >= 1 && self.durable_seq <= 3
+            && (RESERVE_SEQ_BEFORE_R2_PUT ==> (self.mem_seq == self.durable_seq && (all s in self.r2_keys { s <= self.durable_seq })))
+    }
+}
+
+model fixed {
+    const RESERVE_SEQ_BEFORE_R2_PUT = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::r2_keys_write_once];
+    inductive = [State::r2_keys_write_once, State::shape];
+    deadlock = false;
+}
+
+model crash_after_put_overwrites_immutable_key {
+    ..fixed;
+    const RESERVE_SEQ_BEFORE_R2_PUT = false;
+    expect = invariant(State::r2_keys_write_once);
+}

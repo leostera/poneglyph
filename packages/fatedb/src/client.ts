@@ -189,13 +189,26 @@ class ReadSession {
     return given.ok ? ok(options.readToken) : err(invalid(given.error));
   }
 
-  /** The answer's token, merged into this client's own unless the call sent another; null if it is not one of this session's. */
-  carry(input: unknown, options: Readonly<{ readToken?: string }>): ReadToken | null {
+  currentWatermark(): number {
+    return this.token.watermark;
+  }
+
+  /**
+   * The answer's token, merged into this client's own unless the call sent another; null if it is
+   * not one of this session's. If a call sent `sentWatermark >= this.token.watermark` and the
+   * server authoritatively returned a lower watermark (recreated graph), follow the recreated
+   * graph instead of pinning the dead watermark forever (specs/client-session-recreate-watermark.spock).
+   */
+  carry(input: unknown, options: Readonly<{ readToken?: string }>, sentWatermark?: number): ReadToken | null {
     const answer = parseReadToken(input, "readToken");
     if (!answer.ok) return null;
     if (options.readToken === undefined) {
       if (answer.value.session !== this.token.session) return null;
-      this.token = mergeReadTokens(this.token, answer.value);
+      if (sentWatermark !== undefined && sentWatermark >= this.token.watermark && answer.value.watermark < sentWatermark) {
+        this.token = answer.value;
+      } else {
+        this.token = mergeReadTokens(this.token, answer.value);
+      }
     }
     return encodeReadToken(answer.value);
   }
@@ -259,13 +272,14 @@ class HttpGraphClient implements GraphClient {
   }
 
   async getSchema(options: QueryOptions = {}): Promise<Result<GraphSchemaObservation, ReadFailure>> {
+    const sentWatermark = this.session.currentWatermark();
     const body = this.session.readBody(options);
     if (!body.ok) return body;
     const answer = await this.transport.post(graphPath(this.id, "schema"), body.value, "read", options.signal);
     if (!answer.ok) return err(forRead(answer.error));
     const schema = parseGraphSchemaObservation(answer.value);
     if (!schema.ok) return err(unavailable("read", "FateDB answered with an invalid graph schema observation"));
-    if (this.session.carry(schema.value.readToken, options) === null) return err(unavailable("read", "FateDB answered with an invalid read token"));
+    if (this.session.carry(schema.value.readToken, options, sentWatermark) === null) return err(unavailable("read", "FateDB answered with an invalid read token"));
     return ok(schema.value);
   }
 
@@ -273,13 +287,14 @@ class HttpGraphClient implements GraphClient {
     if (typeof source !== "string") return err(invalid({ path: "query", message: "expected a Datalog query string" }));
     const parsedQuery = parseDatalogQuery(source);
     if (!parsedQuery.ok) return err(invalid(parsedQuery.error));
+    const sentWatermark = this.session.currentWatermark();
     const body = this.session.readBody(options);
     if (!body.ok) return body;
 
     const request: QueryRequest = { query: source, ...body.value };
     const result = this.inProcess === null ? await this.queryOverHttp(request, options.signal) : await this.queryInProcess(this.inProcess, request);
     if (!result.ok) return result;
-    if (this.session.carry(result.value.readToken, options) === null) return err(unavailable("read", "FateDB answered with an invalid read token"));
+    if (this.session.carry(result.value.readToken, options, sentWatermark) === null) return err(unavailable("read", "FateDB answered with an invalid read token"));
     return result;
   }
 
@@ -293,13 +308,14 @@ class HttpGraphClient implements GraphClient {
       const parsed = parseDatalogQuery(source);
       if (!parsed.ok) return err(invalid({ path: `queries[${i}].${parsed.error.path}`, message: parsed.error.message }));
     }
+    const sentWatermark = this.session.currentWatermark();
     const body = this.session.readBody(options);
     if (!body.ok) return body;
 
     const request: QueryManyRequest = { queries: sources, ...body.value };
     const result = this.inProcessMany === null ? await this.queryManyOverHttp(request, options.signal) : await this.queryManyInProcess(this.inProcessMany, request);
     if (!result.ok) return result;
-    if (this.session.carry(result.value.readToken, options) === null) return err(unavailable("read", "FateDB answered with an invalid read token"));
+    if (this.session.carry(result.value.readToken, options, sentWatermark) === null) return err(unavailable("read", "FateDB answered with an invalid read token"));
     return result;
   }
 

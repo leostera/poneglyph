@@ -1,0 +1,97 @@
+// Cross-session idempotent replay manifest barrier
+// (packages/fatedb/src/storage/operations.ts: transact lines 138-143).
+//
+// Session A writes `tx` at epoch 2 with `clientRequestToken = T`. Later Session B retries with the
+// same token `T` and identical facts (`result.kind === "replayed" && !result.sameSession`).
+// Because `tx` was tagged with Session A, Session B's `sessionTail` will NOT return `tx`:
+//   - `WAIT_FOR_WATERMARK_ON_CROSS_REPLAY = false`: `transact` returns immediately while
+//     `r2_wm = 1 < 2`, so Session B's immediate subsequent read misses the write it was just told
+//     succeeded!
+//   - `WAIT_FOR_WATERMARK_ON_CROSS_REPLAY = true`: `transact` waits via `manifestAt(2)` before
+//     returning `afterReplay`, guaranteeing Session B's next read sees `tx` in R2.
+
+const WAIT_FOR_WATERMARK_ON_CROSS_REPLAY: Bool;
+
+struct State {
+    tx_epoch: Int,
+    r2_wm: Int,
+    session_b_acked: Bool,
+    session_b_read_done: Bool,
+    session_b_saw_tx: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            tx_epoch: 2,
+            r2_wm: 1,
+            session_b_acked: false,
+            session_b_read_done: false,
+            session_b_saw_tx: false,
+        }
+    }
+
+    action index_advances_to_2(self) -> State {
+        require self.r2_wm == 1;
+        Self {
+            ..self,
+            r2_wm: 2,
+        }
+    }
+
+    action session_b_replay_completes(self) -> State {
+        require !self.session_b_acked;
+        require !WAIT_FOR_WATERMARK_ON_CROSS_REPLAY || self.r2_wm >= self.tx_epoch;
+        Self {
+            ..self,
+            session_b_acked: true,
+        }
+    }
+
+    action session_b_reads(self) -> State {
+        require self.session_b_acked && !self.session_b_read_done;
+        // Session B's sessionTail never contains Session A's tx; only R2 at wm >= tx_epoch does.
+        Self {
+            ..self,
+            session_b_read_done: true,
+            session_b_saw_tx: self.r2_wm >= self.tx_epoch,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.index_advances_to_2(),
+            self.session_b_replay_completes(),
+            self.session_b_reads(),
+            self.stutter(),
+        }
+    }
+
+    fn cross_session_replay_is_readable(self) -> Bool {
+        self.session_b_read_done ==> self.session_b_saw_tx
+    }
+
+    fn shape(self) -> Bool {
+        self.tx_epoch == 2 && (self.r2_wm == 1 || self.r2_wm == 2)
+            && ((WAIT_FOR_WATERMARK_ON_CROSS_REPLAY && self.session_b_acked) ==> self.r2_wm >= 2)
+    }
+}
+
+model fixed {
+    const WAIT_FOR_WATERMARK_ON_CROSS_REPLAY = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::cross_session_replay_is_readable];
+    inductive = [State::cross_session_replay_is_readable, State::shape];
+    deadlock = false;
+}
+
+model cross_replay_without_barrier_loses_ryw {
+    ..fixed;
+    const WAIT_FOR_WATERMARK_ON_CROSS_REPLAY = false;
+    expect = invariant(State::cross_session_replay_is_readable);
+}

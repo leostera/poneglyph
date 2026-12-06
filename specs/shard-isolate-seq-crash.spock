@@ -1,0 +1,115 @@
+// IndexShardDO.isolateMovedBuckets crash-safe sequence allocation during shard splits
+// (packages/fatedb/src/storage/shard.ts).
+//
+// During splitHalf, isolateMovedBuckets allocates `++seq` and PUTs isolated R2 objects before
+// calling `sibling.adopt(...)` and persisting the post-split Meta.
+//   - `PERSIST_SEQ_BEFORE_PUT = false`: if the shard crashes/evicts after R2 PUT (e.g. `adopt`
+//     throws or times out), `load()` restores the old `durable_seq` from SQLite and a subsequent
+//     flush or split reuses the same `(prefix, seq)` R2 key with different bytes, violating R2
+//     segment immutability.
+//   - `PERSIST_SEQ_BEFORE_PUT = true`: reserving `durable_seq` in SQLite before uploading R2
+//     objects guarantees monotonic, never-reused `(prefix, seq)` keys across arbitrary crashes.
+
+const PERSIST_SEQ_BEFORE_PUT: Bool;
+
+struct State {
+    durable_seq: Int,
+    mem_seq: Int,
+    r2_written_seqs: Set<Int>,
+    overwritten_immutable_seg: Bool,
+    splitting: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            durable_seq: 1,
+            mem_seq: 1,
+            r2_written_seqs: {1},
+            overwritten_immutable_seg: false,
+            splitting: false,
+        }
+    }
+
+    action isolate_and_put_r2(self) -> State {
+        require !self.splitting && self.mem_seq < 3;
+        let next_s = self.mem_seq + 1;
+        let next_durable = if PERSIST_SEQ_BEFORE_PUT { next_s } else { self.durable_seq };
+        Self {
+            ..self,
+            durable_seq: next_durable,
+            mem_seq: next_s,
+            overwritten_immutable_seg: self.overwritten_immutable_seg || (next_s in self.r2_written_seqs),
+            r2_written_seqs: self.r2_written_seqs | {next_s},
+            splitting: true,
+        }
+    }
+
+    action finish_split(self) -> State {
+        require self.splitting;
+        Self {
+            ..self,
+            durable_seq: self.mem_seq,
+            splitting: false,
+        }
+    }
+
+    action crash_during_adopt(self) -> State {
+        require self.splitting;
+        Self {
+            ..self,
+            mem_seq: self.durable_seq,
+            splitting: false,
+        }
+    }
+
+    action flush_after_recovery(self) -> State {
+        require !self.splitting && self.mem_seq < 3;
+        let next_s = self.mem_seq + 1;
+        Self {
+            ..self,
+            durable_seq: next_s,
+            mem_seq: next_s,
+            overwritten_immutable_seg: self.overwritten_immutable_seg || (next_s in self.r2_written_seqs),
+            r2_written_seqs: self.r2_written_seqs | {next_s},
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.isolate_and_put_r2(),
+            self.finish_split(),
+            self.crash_during_adopt(),
+            self.flush_after_recovery(),
+            self.stutter(),
+        }
+    }
+
+    fn immutable_segments_never_overwritten(self) -> Bool {
+        !self.overwritten_immutable_seg
+    }
+
+    fn shape(self) -> Bool {
+        self.durable_seq >= 1 && self.durable_seq <= 3
+            && (PERSIST_SEQ_BEFORE_PUT ==> (self.mem_seq == self.durable_seq && (all s in self.r2_written_seqs { s <= self.durable_seq })))
+    }
+}
+
+model fixed {
+    const PERSIST_SEQ_BEFORE_PUT = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::immutable_segments_never_overwritten];
+    inductive = [State::immutable_segments_never_overwritten, State::shape];
+    deadlock = false;
+}
+
+model crash_reuses_r2_seq {
+    ..fixed;
+    const PERSIST_SEQ_BEFORE_PUT = false;
+    expect = invariant(State::immutable_segments_never_overwritten);
+}

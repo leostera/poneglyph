@@ -1,0 +1,114 @@
+// PartitionDO inFlightTokens barrier vs SQLite rollback and storage.sync abort
+// (packages/fatedb/src/storage/partition.ts: append, claim, flush).
+//
+// When a tokenized write is in flight on an old home partition and a concurrent `claim()` arrives
+// from the new home partition:
+//   - `ABORT_ON_SYNC_FAILURE = false`: if `transactionSync` populates `this.work.tokens` in memory
+//     and `storage.sync()` then fails without `ctx.abort()`, `claim()` observes the uncommitted
+//     token and reports `found` for a write that is lost on DO restart.
+//   - `ABORT_ON_SYNC_FAILURE = true`: calling `ctx.abort()` evicts the tainted in-memory state
+//     immediately so settled memory never diverges from durable SQLite.
+
+const ABORT_ON_SYNC_FAILURE: Bool;
+
+struct State {
+    durable_stored: Bool,
+    mem_token_present: Bool,
+    in_flight: Bool,
+    aborted: Bool,
+    claim_reported_uncommitted: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            durable_stored: false,
+            mem_token_present: false,
+            in_flight: true,
+            aborted: false,
+            claim_reported_uncommitted: false,
+        }
+    }
+
+    action sqlite_tx_throws(self) -> State {
+        require self.in_flight && !self.mem_token_present && !self.aborted;
+        Self {
+            ..self,
+            in_flight: false,
+        }
+    }
+
+    action sqlite_tx_succeeds_awaiting_sync(self) -> State {
+        require self.in_flight && !self.mem_token_present && !self.aborted;
+        Self {
+            ..self,
+            mem_token_present: true,
+        }
+    }
+
+    action sync_succeeds(self) -> State {
+        require self.in_flight && self.mem_token_present && !self.aborted;
+        Self {
+            ..self,
+            durable_stored: true,
+            in_flight: false,
+        }
+    }
+
+    action sync_fails(self) -> State {
+        require self.in_flight && self.mem_token_present && !self.aborted;
+        Self {
+            ..self,
+            in_flight: false,
+            aborted: ABORT_ON_SYNC_FAILURE,
+            mem_token_present: if ABORT_ON_SYNC_FAILURE { self.durable_stored } else { true },
+        }
+    }
+
+    action peer_claim_after_settle(self) -> State {
+        require !self.in_flight;
+        Self {
+            ..self,
+            claim_reported_uncommitted: self.mem_token_present && !self.durable_stored,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.sqlite_tx_throws(),
+            self.sqlite_tx_succeeds_awaiting_sync(),
+            self.sync_succeeds(),
+            self.sync_fails(),
+            self.peer_claim_after_settle(),
+            self.stutter(),
+        }
+    }
+
+    fn settled_memory_is_durable(self) -> Bool {
+        !self.claim_reported_uncommitted
+    }
+
+    fn shape(self) -> Bool {
+        ((ABORT_ON_SYNC_FAILURE && !self.in_flight) ==> self.mem_token_present == self.durable_stored)
+            && (self.durable_stored ==> self.mem_token_present)
+    }
+}
+
+model fixed {
+    const ABORT_ON_SYNC_FAILURE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::settled_memory_is_durable];
+    inductive = [State::settled_memory_is_durable, State::shape];
+    deadlock = false;
+}
+
+model phantom_claim_after_sync_failure {
+    ..fixed;
+    const ABORT_ON_SYNC_FAILURE = false;
+    expect = invariant(State::settled_memory_is_durable);
+}

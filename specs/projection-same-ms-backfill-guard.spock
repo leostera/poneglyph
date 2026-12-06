@@ -1,0 +1,118 @@
+// ProjectionDO.stepBackfill monotonic generation guard under workerd frozen Date.now()
+// (packages/fatedb/src/storage/projection.ts).
+//
+// In Cloudflare Workers, `Date.now()` does not advance between I/O calls. If a second
+// `backfill({ since: "current" })` resets `backfillCursor = null` in the same millisecond as the
+// first backfill while `stepBackfill()` is awaiting `scanBackfillPage(...)`:
+//   - `USE_MONOTONIC_BACKFILL_GEN = false`: comparing `current.backfillStartedAt === startStartedAt`
+//     sees identical millisecond timestamps and commits the stale pre-reset cursor!
+//   - `USE_MONOTONIC_BACKFILL_GEN = true`: incrementing a monotonic `generation` on every
+//     `backfill()` distinguishes same-millisecond restarts unconditionally.
+
+const USE_MONOTONIC_BACKFILL_GEN: Bool;
+
+struct State {
+    clock_ms: Int,
+    backfill_started_at: Int,
+    backfill_gen: Int,
+    // 0 = start (null), 1 = page 1, 2 = page 2
+    cursor_page: Int,
+    step_active: Bool,
+    step_captured_started_at: Int,
+    step_captured_gen: Int,
+    restarted_same_ms: Bool,
+    stale_cursor_committed: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            clock_ms: 100,
+            backfill_started_at: 100,
+            backfill_gen: 1,
+            cursor_page: 1,
+            step_active: false,
+            step_captured_started_at: 0,
+            step_captured_gen: 0,
+            restarted_same_ms: false,
+            stale_cursor_committed: false,
+        }
+    }
+
+    action begin_step_page2(self) -> State {
+        require !self.step_active && !self.restarted_same_ms && self.cursor_page == 1;
+        Self {
+            ..self,
+            step_active: true,
+            step_captured_started_at: self.backfill_started_at,
+            step_captured_gen: self.backfill_gen,
+        }
+    }
+
+    // Second backfill({ since: "current" }) arrives in the SAME millisecond (workerd frozen clock).
+    action restart_backfill_same_ms(self) -> State {
+        require self.step_active && !self.restarted_same_ms;
+        Self {
+            ..self,
+            backfill_started_at: self.clock_ms,
+            backfill_gen: self.backfill_gen + 1,
+            cursor_page: 0,
+            restarted_same_ms: true,
+        }
+    }
+
+    action finish_step_page2(self) -> State {
+        require self.step_active;
+        let guard_passes = if USE_MONOTONIC_BACKFILL_GEN {
+            self.backfill_gen == self.step_captured_gen
+        } else {
+            self.backfill_started_at == self.step_captured_started_at
+        };
+        Self {
+            ..self,
+            step_active: false,
+            cursor_page: if guard_passes { 2 } else { self.cursor_page },
+            stale_cursor_committed: self.restarted_same_ms && guard_passes,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.begin_step_page2(),
+            self.restart_backfill_same_ms(),
+            self.finish_step_page2(),
+            self.stutter(),
+        }
+    }
+
+    fn no_stale_backfill_commit(self) -> Bool {
+        !self.stale_cursor_committed
+    }
+
+    fn shape(self) -> Bool {
+        self.clock_ms == 100
+            && self.backfill_started_at == 100
+            && (self.restarted_same_ms ==> self.backfill_gen == 2)
+            && (!self.restarted_same_ms ==> self.backfill_gen == 1)
+            && (self.step_active ==> (self.step_captured_gen == 1 && self.step_captured_started_at == 100))
+    }
+}
+
+model fixed {
+    const USE_MONOTONIC_BACKFILL_GEN = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_stale_backfill_commit];
+    inductive = [State::no_stale_backfill_commit, State::shape];
+    deadlock = false;
+}
+
+model frozen_clock_commits_stale_backfill_cursor {
+    ..fixed;
+    const USE_MONOTONIC_BACKFILL_GEN = false;
+    expect = invariant(State::no_stale_backfill_commit);
+}

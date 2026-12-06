@@ -509,10 +509,16 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     const run = { reported: false };
     this.publish.running = run;
     let putDone = false;
+    let publishedLayout: Layout = layout;
     try {
       await this.syncPublishedFromR2();
-      const watermark = this.graphWatermark(layout);
-      await this.putManifest(layout, watermark);
+      // Re-read this.current after async R2 I/O so concurrent publishGrowth()/split() commits
+      // are never overwritten by a stale manifest (specs/root-alarm-fresh-layout.spock).
+      const freshLayout = this.current;
+      if (freshLayout === null || this.graph === null) return;
+      publishedLayout = freshLayout;
+      const watermark = this.graphWatermark(publishedLayout);
+      await this.putManifest(publishedLayout, watermark);
       putDone = true;
       this.publish.lastManifestAt = Date.now();
       this.publish.manifests++;
@@ -523,8 +529,8 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
       if (this.env.SPOCK_TRACE !== undefined && this.graph !== null) {
         await traceSpock(this.env, this.graph, "root.manifest", {
           watermark: this.publish.published,
-          layoutVersion: layout.version,
-          shards: layout.shards.length,
+          layoutVersion: publishedLayout.version,
+          shards: publishedLayout.shards.length,
           manifests: this.publish.manifests,
         });
       }
@@ -539,12 +545,12 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
       this.counters.maxAlarmMs = Math.max(this.counters.maxAlarmMs, this.counters.lastAlarmMs);
     }
     // Wake every configured projection for this graph; retry via the root alarm if any wake fails.
-    const projectionRetry = await this.notifyProjections(layout);
+    const projectionRetry = await this.notifyProjections(publishedLayout);
     // R2 takes one write a second to a key, so the next manifest waits that long after this one.
     if ((run.reported || projectionRetry) && !this.publish.scheduled) {
       await this.schedule(Math.max(Date.now() + 100, this.publish.lastManifestAt + MANIFEST_GAP_MS));
     }
-    this.notifyPartitions(layout);
+    this.notifyPartitions(publishedLayout);
   }
 
   /**

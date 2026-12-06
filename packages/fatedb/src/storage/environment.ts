@@ -267,6 +267,8 @@ export interface TelemetryRpc extends Rpc.DurableObjectBranded {
     allowedGraphs: readonly string[] | "*";
     now?: number;
   }>): Promise<QueryStatsResponse>;
+  /** Flushes pending in-memory deltas and prunes expired buckets through DurabilityAlarms. */
+  flush(): Promise<void>;
   alarm(): Promise<void>;
 }
 

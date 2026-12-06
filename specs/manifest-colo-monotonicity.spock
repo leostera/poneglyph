@@ -1,0 +1,135 @@
+// Colo Cache monotonicity under concurrent out-of-order R2 manifest reads
+// (packages/fatedb/src/storage/manifest.ts).
+//
+// Two concurrent `readFromR2` calls in one isolate:
+//   - Call 1 starts at order=1, observes R2 watermark=5, stalls before `cache.put`.
+//   - Root publishes watermark=6 to R2.
+//   - Call 2 starts at order=2, observes R2 watermark=6, updates `held` AND writes `wm=6` to Colo Cache.
+//   - Call 1 resumes:
+//     * `GUARD_COLO_PUT = false`: `hold()` rejects Call 1 in isolate memory, but `readFromR2`
+//       unconditionally executes `cache.put(wm=5)`, regressing the shared Colo Cache from 6 -> 5.
+//     * `GUARD_COLO_PUT = true`: `cache.put` only runs when the read is still the newest in `held`
+//       (and never writes a lower watermark than `held`), preserving Colo Cache monotonicity.
+
+const GUARD_COLO_PUT: Bool;
+
+struct State {
+    r2_wm: Int,
+    held_wm: Int,
+    held_order: Int,
+    colo_wm: Int,
+    colo_max_seen: Int,
+    r1_active: Bool,
+    r1_wm: Int,
+    r1_order: Int,
+    r2_done: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            r2_wm: 5,
+            held_wm: 0,
+            held_order: 0,
+            colo_wm: 0,
+            colo_max_seen: 0,
+            r1_active: false,
+            r1_wm: 0,
+            r1_order: 0,
+            r2_done: false,
+        }
+    }
+
+    action start_slow_r1(self) -> State {
+        require !self.r1_active && self.r2_wm == 5 && !self.r2_done;
+        Self {
+            ..self,
+            r1_active: true,
+            r1_wm: self.r2_wm,
+            r1_order: 1,
+        }
+    }
+
+    action publish_wm6(self) -> State {
+        require self.r1_active && self.r2_wm == 5;
+        Self {
+            ..self,
+            r2_wm: 6,
+        }
+    }
+
+    action fast_r2_completes(self) -> State {
+        require self.r1_active && self.r2_wm == 6 && !self.r2_done;
+        let next_colo = 6;
+        Self {
+            ..self,
+            held_wm: 6,
+            held_order: 2,
+            colo_wm: next_colo,
+            colo_max_seen: if next_colo > self.colo_max_seen { next_colo } else { self.colo_max_seen },
+            r2_done: true,
+        }
+    }
+
+    action slow_r1_finishes(self) -> State {
+        require self.r1_active && self.r2_done;
+        let won_hold = self.r1_order > self.held_order;
+        let next_held_wm = if won_hold { self.r1_wm } else { self.held_wm };
+        let next_held_order = if won_hold { self.r1_order } else { self.held_order };
+        let should_put_colo = if GUARD_COLO_PUT {
+            won_hold && self.r1_wm >= self.held_wm
+        } else {
+            true
+        };
+        let next_colo = if should_put_colo { self.r1_wm } else { self.colo_wm };
+        Self {
+            ..self,
+            r1_active: false,
+            held_wm: next_held_wm,
+            held_order: next_held_order,
+            colo_wm: next_colo,
+            colo_max_seen: if next_colo > self.colo_max_seen { next_colo } else { self.colo_max_seen },
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.start_slow_r1(),
+            self.publish_wm6(),
+            self.fast_r2_completes(),
+            self.slow_r1_finishes(),
+            self.stutter(),
+        }
+    }
+
+    fn colo_cache_never_regresses(self) -> Bool {
+        self.colo_wm == self.colo_max_seen
+    }
+
+    fn shape(self) -> Bool {
+        (self.r2_wm == 5 || self.r2_wm == 6)
+            && (self.r1_active ==> (self.r1_wm == 5 && self.r1_order == 1))
+            && (self.r2_done ==> (self.held_order == 2 && self.held_wm == 6 && self.colo_max_seen == 6))
+            && (!self.r2_done ==> (self.held_order == 0 && self.held_wm == 0 && self.colo_max_seen == 0))
+            && self.colo_wm <= self.colo_max_seen
+    }
+}
+
+model fixed {
+    const GUARD_COLO_PUT = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::colo_cache_never_regresses];
+    inductive = [State::colo_cache_never_regresses, State::shape];
+    deadlock = false;
+}
+
+model slow_read_clobbers_colo_cache {
+    ..fixed;
+    const GUARD_COLO_PUT = false;
+    expect = invariant(State::colo_cache_never_regresses);
+}

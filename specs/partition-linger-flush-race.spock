@@ -1,0 +1,117 @@
+// PartitionDO adaptive commitLingerMs timer vs concurrent flush loop drainage
+// (packages/fatedb/src/storage/partition.ts: enqueue & flush).
+//
+// Under high load, `enqueue` schedules a `lingerTimer` instead of calling `flush()` immediately
+// until `pending.length >= 64`. Meanwhile, an earlier `flush()` may finish `storage.sync()` while
+// new items arrived (which returned early because `this.work.flushing` was true):
+//   - `DRAIN_WHILE_LOOP_AND_REARM = true`: `flush()` loops `while (pending.length > 0)` before
+//     clearing `flushing`, so no pending transaction is ever stranded.
+//   - `DRAIN_WHILE_LOOP_AND_REARM = false`: clearing `flushing` after one batch strands items that
+//     arrived mid-sync forever with neither an active flush nor an armed linger timer.
+
+const DRAIN_WHILE_LOOP_AND_REARM: Bool;
+
+struct State {
+    pending: Int,
+    flushing: Bool,
+    in_sync: Bool,
+    linger_armed: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            pending: 0,
+            flushing: false,
+            in_sync: false,
+            linger_armed: false,
+        }
+    }
+
+    action enqueue_linger(self) -> State {
+        require self.pending < 2;
+        let next_pending = self.pending + 1;
+        let next_linger = if self.flushing {
+            self.linger_armed
+        } else if next_pending < 2 {
+            true
+        } else {
+            false
+        };
+        let trigger_flush = !self.flushing && next_pending >= 2;
+        Self {
+            ..self,
+            pending: next_pending,
+            flushing: if trigger_flush { true } else { self.flushing },
+            in_sync: if trigger_flush { true } else { self.in_sync },
+            linger_armed: next_linger,
+        }
+    }
+
+    action linger_timer_fires(self) -> State {
+        require self.linger_armed;
+        let start = !self.flushing && self.pending > 0;
+        Self {
+            ..self,
+            linger_armed: false,
+            flushing: if start { true } else { self.flushing },
+            in_sync: if start { true } else { self.in_sync },
+        }
+    }
+
+    action flush_begin_batch(self) -> State {
+        require self.flushing && self.in_sync && self.pending > 0;
+        Self {
+            ..self,
+            pending: 0,
+        }
+    }
+
+    action flush_complete_sync(self) -> State {
+        require self.flushing && self.in_sync;
+        let keep_draining = DRAIN_WHILE_LOOP_AND_REARM && self.pending > 0;
+        Self {
+            ..self,
+            flushing: keep_draining,
+            in_sync: keep_draining,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.enqueue_linger(),
+            self.linger_timer_fires(),
+            self.flush_begin_batch(),
+            self.flush_complete_sync(),
+            self.stutter(),
+        }
+    }
+
+    fn pending_never_stranded(self) -> Bool {
+        self.pending == 0 || self.flushing || self.linger_armed
+    }
+
+    fn shape(self) -> Bool {
+        self.pending >= 0 && self.pending <= 2
+            && (self.in_sync ==> self.flushing)
+    }
+}
+
+model fixed {
+    const DRAIN_WHILE_LOOP_AND_REARM = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::pending_never_stranded];
+    inductive = [State::pending_never_stranded, State::shape];
+    deadlock = false;
+}
+
+model single_batch_flush_strands_waiters {
+    ..fixed;
+    const DRAIN_WHILE_LOOP_AND_REARM = false;
+    expect = invariant(State::pending_never_stranded);
+}

@@ -1,0 +1,88 @@
+// IndexShardDO.flush() learning a grown partition layout with 0 txs on old partitions
+// (packages/fatedb/src/storage/shard.ts).
+//
+// After partition growth (1 -> 2 partitions), a write lands on new Partition 1 while old Partition 0
+// is idle (`txs = 0`). Shard 0 (still on 1-partition layout) runs `flush()`, polls Partition 0,
+// receives `txs = 0` and `learned = Era 2`:
+//   - `STAY_AWAKE_ON_LAYOUT_LEARN = false`: `flush()` saves `learned` and returns `{ behind: false,
+//     open: false, txs: 0 }`; `alarm()` enters 1-tick idle sleep without ever polling Partition 1!
+//   - `STAY_AWAKE_ON_LAYOUT_LEARN = true`: `flush()` returns `behind: true` whenever `learned !==
+//     meta.layout`, keeping the shard awake to immediately flush Partition 1.
+
+const STAY_AWAKE_ON_LAYOUT_LEARN: Bool;
+
+struct State {
+    shard_partitions: Int, // 1 then 2
+    p1_unindexed_write: Bool,
+    // 0 = sleeping, 1 = armed
+    alarm_state: Int,
+    stranded_p1_write: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            shard_partitions: 1,
+            p1_unindexed_write: true,
+            alarm_state: 1,
+            stranded_p1_write: false,
+        }
+    }
+
+    action alarm_flush_era1(self) -> State {
+        require self.alarm_state == 1 && self.shard_partitions == 1;
+        let next_alarm = if STAY_AWAKE_ON_LAYOUT_LEARN { 1 } else { 0 };
+        Self {
+            ..self,
+            shard_partitions: 2,
+            alarm_state: next_alarm,
+            stranded_p1_write: self.p1_unindexed_write && next_alarm == 0,
+        }
+    }
+
+    action alarm_flush_era2(self) -> State {
+        require self.alarm_state == 1 && self.shard_partitions == 2;
+        Self {
+            ..self,
+            p1_unindexed_write: false,
+            alarm_state: 0,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.alarm_flush_era1(),
+            self.alarm_flush_era2(),
+            self.stutter(),
+        }
+    }
+
+    fn new_partition_write_never_stranded(self) -> Bool {
+        !self.stranded_p1_write
+            && (self.alarm_state == 0 ==> !self.p1_unindexed_write)
+    }
+
+    fn shape(self) -> Bool {
+        (self.shard_partitions == 1 || self.shard_partitions == 2)
+            && (self.alarm_state == 0 || self.alarm_state == 1)
+    }
+}
+
+model fixed {
+    const STAY_AWAKE_ON_LAYOUT_LEARN = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::new_partition_write_never_stranded];
+    inductive = [State::new_partition_write_never_stranded, State::shape];
+    deadlock = false;
+}
+
+model shard_sleeps_after_learning_growth {
+    ..fixed;
+    const STAY_AWAKE_ON_LAYOUT_LEARN = false;
+    expect = invariant(State::new_partition_write_never_stranded);
+}

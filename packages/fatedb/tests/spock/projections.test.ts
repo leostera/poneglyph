@@ -44,7 +44,7 @@ async function drainProjection(
   const stub = projectionStub(testEnv, graph, projection);
   const runNext = async (remaining: number): Promise<void> => {
     if (remaining <= 0) return;
-    clock.advance(500);
+    clock.advance(1_100);
     const ran = await runDurableObjectAlarm(stub);
     if (!ran) return;
     const st = await stub.status({ graph, projection });
@@ -317,10 +317,9 @@ describe("spock conformance: projections", () => {
         const r2 = Reflect.get(envObj, "PROJECTION_R2_0");
         const origPut = Reflect.get(r2, "put");
         Reflect.set(r2, "put", () => Promise.reject(new Error("r2 sink down")));
+        clock.advance(1_100);
         await p.alarm();
-        clock.advance(500);
-        await p.alarm();
-        clock.advance(500);
+        clock.advance(1_100);
         await p.alarm();
         Reflect.set(r2, "put", origPut);
       });
@@ -376,8 +375,9 @@ describe("spock conformance: projections", () => {
         const r2 = Reflect.get(envObj, "PROJECTION_R2_0");
         const origPut = Reflect.get(r2, "put");
         Reflect.set(r2, "put", () => Promise.reject(new Error("r2 sink down")));
+        clock.advance(1_100);
         await p.alarm();
-        clock.advance(500);
+        clock.advance(1_100);
         await p.alarm();
         Reflect.set(r2, "put", origPut);
       });

@@ -1,0 +1,101 @@
+// Multi-partition readView partial-trim restart & completeness
+// (packages/fatedb/src/storage/operations.ts: readView).
+//
+// A session wrote w0 on Partition 0 (epoch 2) and w1 on Partition 1 (epoch 2). The reader initially
+// reads stale manifest wm=1, then calls `Promise.all([p0.sessionTail(1), p1.sessionTail(1)])`.
+// Meanwhile the graph indexed wm=2 and ONLY Partition 1 trimmed its rows (`p1.floor = 2`), while
+// Partition 0 still holds w0 (`p0.floor = 0`):
+//   - `RESTART_ON_ANY_FLOOR_ABOVE_WM = false`: checking `every` instead of `some` accepts the
+//     partial tail `{w0}` at wm=1 and silently omits w1!
+//   - `RESTART_ON_ANY_FLOOR_ABOVE_WM = true`: `tails.some(t => t.floor > watermark)` forces a
+//     fresh R2 manifest reload (`wm=2`), where both w0 and w1 are present in R2.
+
+const RESTART_ON_ANY_FLOOR_ABOVE_WM: Bool;
+
+struct State {
+    r2_wm: Int,        // starts at 2 (holds {w0, w1})
+    p0_has_w0: Bool,   // true
+    p0_floor: Int,     // 0
+    p1_has_w1: Bool,   // false (trimmed!)
+    p1_floor: Int,     // 2
+    reader_wm: Int,    // starts at 1 (stale isolate cache)
+    answered: Bool,
+    saw_w0: Bool,
+    saw_w1: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            r2_wm: 2,
+            p0_has_w0: true,
+            p0_floor: 0,
+            p1_has_w1: false,
+            p1_floor: 2,
+            reader_wm: 1,
+            answered: false,
+            saw_w0: false,
+            saw_w1: false,
+        }
+    }
+
+    action attempt_read(self) -> State {
+        require !self.answered;
+        let p0_trimmed = self.p0_floor > self.reader_wm;
+        let p1_trimmed = self.p1_floor > self.reader_wm;
+        let must_restart = if RESTART_ON_ANY_FLOOR_ABOVE_WM {
+            p0_trimmed || p1_trimmed
+        } else {
+            p0_trimmed && p1_trimmed
+        };
+        if must_restart {
+            // Reload fresh manifest from R2 (wm = 2).
+            Self {
+                ..self,
+                reader_wm: self.r2_wm,
+            }
+        } else {
+            Self {
+                ..self,
+                answered: true,
+                saw_w0: self.reader_wm >= 2 || self.p0_has_w0,
+                saw_w1: self.reader_wm >= 2 || self.p1_has_w1,
+            }
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.attempt_read(),
+            self.stutter(),
+        }
+    }
+
+    fn both_writes_visible(self) -> Bool {
+        self.answered ==> (self.saw_w0 && self.saw_w1)
+    }
+
+    fn shape(self) -> Bool {
+        self.r2_wm == 2 && self.p0_has_w0 && self.p0_floor == 0 && !self.p1_has_w1 && self.p1_floor == 2
+            && (self.reader_wm == 1 || self.reader_wm == 2)
+    }
+}
+
+model fixed {
+    const RESTART_ON_ANY_FLOOR_ABOVE_WM = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::both_writes_visible];
+    inductive = [State::both_writes_visible, State::shape];
+    deadlock = false;
+}
+
+model partial_trim_misses_partition1_write {
+    ..fixed;
+    const RESTART_ON_ANY_FLOOR_ABOVE_WM = false;
+    expect = invariant(State::both_writes_visible);
+}

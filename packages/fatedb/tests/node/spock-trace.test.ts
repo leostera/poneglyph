@@ -595,6 +595,7 @@ traceDescribe("spock trace runtime conformance", () => {
     const sources = await Promise.all([
       ...testFiles.map((file) => readFile(file, "utf8")),
       readFile(resolve(repoRoot, "packages/fatedb/tests/node/spock-trace.test.ts"), "utf8"),
+      readFile(resolve(repoRoot, "packages/fatedb/tests/node/spock-regressions-node.test.ts"), "utf8"),
       readFile(resolve(repoRoot, "packages/fatedb/tests/storage/spock-conformance.test.ts"), "utf8"),
     ]);
     const combined = sources.join("\n");

@@ -1,0 +1,151 @@
+// Client SDK ReadSession watermark tracking across concurrent calls vs graph recreation
+// (packages/fatedb/src/client.ts, packages/fatedb/src/domain/read-token.ts, keys.ts).
+//
+// Server `afterRead` sets `token.watermark` to the graph's current watermark even when lower than
+// the request token's watermark ("a graph that went back, as a deleted and recreated one does").
+//   - `FOLLOW_RECREATED_GRAPH = false`: `ReadSession.carry` calls `mergeReadTokens` with
+//     unconditional `Math.max(held.watermark, answer.watermark)`, pinning the client at the dead
+//     graph's watermark forever and bypassing manifest caches on every future read.
+//   - `FOLLOW_RECREATED_GRAPH = true`: if an answer whose request carried `sent_wm >= client_wm`
+//     returns `answer_wm < sent_wm`, the server observed a recreated graph rollback and the client
+//     follows `answer_wm`; genuinely concurrent earlier responses (`sent_wm < client_wm`) never
+//     regress `client_wm`.
+
+const FOLLOW_RECREATED_GRAPH: Bool;
+
+struct State {
+    graph_wm: Int,
+    recreated: Bool,
+    client_wm: Int,
+    slow_in_flight: Bool,
+    slow_sent_wm: Int,
+    slow_observed_wm: Int,
+    post_recreate_completed: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            graph_wm: 5,
+            recreated: false,
+            client_wm: 5,
+            slow_in_flight: false,
+            slow_sent_wm: 0,
+            slow_observed_wm: 0,
+            post_recreate_completed: false,
+        }
+    }
+
+    action start_slow_read(self) -> State {
+        require !self.recreated && !self.slow_in_flight && self.graph_wm == 5;
+        Self {
+            ..self,
+            slow_in_flight: true,
+            slow_sent_wm: self.client_wm,
+            slow_observed_wm: self.graph_wm,
+        }
+    }
+
+    action advance_to_10(self) -> State {
+        require !self.recreated && self.graph_wm == 5;
+        Self {
+            ..self,
+            graph_wm: 10,
+            client_wm: 10,
+        }
+    }
+
+    action finish_slow_read(self) -> State {
+        require self.slow_in_flight && !self.recreated;
+        let next_wm = if FOLLOW_RECREATED_GRAPH && self.slow_sent_wm >= self.client_wm && self.slow_observed_wm < self.slow_sent_wm {
+            self.slow_observed_wm
+        } else if self.slow_observed_wm > self.client_wm {
+            self.slow_observed_wm
+        } else {
+            self.client_wm
+        };
+        Self {
+            ..self,
+            slow_in_flight: false,
+            client_wm: next_wm,
+        }
+    }
+
+    action recreate_graph(self) -> State {
+        require !self.recreated && !self.slow_in_flight && self.graph_wm == 10 && self.client_wm == 10;
+        Self {
+            ..self,
+            graph_wm: 1,
+            recreated: true,
+        }
+    }
+
+    action read_after_recreate(self) -> State {
+        require self.recreated && !self.post_recreate_completed;
+        let sent_wm = self.client_wm;
+        let answer_wm = self.graph_wm;
+        let next_wm = if FOLLOW_RECREATED_GRAPH && sent_wm >= self.client_wm && answer_wm < sent_wm {
+            answer_wm
+        } else if answer_wm > self.client_wm {
+            answer_wm
+        } else {
+            self.client_wm
+        };
+        Self {
+            ..self,
+            client_wm: next_wm,
+            post_recreate_completed: true,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.start_slow_read(),
+            self.advance_to_10(),
+            self.finish_slow_read(),
+            self.recreate_graph(),
+            self.read_after_recreate(),
+            self.stutter(),
+        }
+    }
+
+    fn monotonic_without_recreate(self) -> Bool {
+        !self.recreated ==> self.client_wm == self.graph_wm
+    }
+
+    fn follows_recreated_graph(self) -> Bool {
+        self.post_recreate_completed ==> self.client_wm == self.graph_wm
+    }
+
+    fn shape(self) -> Bool {
+        (self.slow_in_flight ==> (!self.recreated && self.slow_sent_wm == 5 && self.slow_observed_wm == 5))
+            && (!self.recreated ==> (self.graph_wm == 5 || self.graph_wm == 10) && !self.post_recreate_completed)
+            && (self.recreated ==> (self.graph_wm == 1 && !self.slow_in_flight && (self.client_wm == 10 || self.client_wm == 1)))
+    }
+}
+
+model fixed {
+    const FOLLOW_RECREATED_GRAPH = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::monotonic_without_recreate,
+        State::follows_recreated_graph,
+    ];
+    inductive = [
+        State::monotonic_without_recreate,
+        State::follows_recreated_graph,
+        State::shape,
+    ];
+    deadlock = false;
+}
+
+model pins_dead_watermark_forever {
+    ..fixed;
+    const FOLLOW_RECREATED_GRAPH = false;
+    expect = invariant(State::follows_recreated_graph);
+}

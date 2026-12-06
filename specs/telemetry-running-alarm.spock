@@ -1,0 +1,114 @@
+// TelemetryDO.ingest alarm re-arming while alarm() is executing in workerd
+// (packages/fatedb/src/server/telemetry-do.ts).
+//
+// In workerd, while `alarm()` is executing at timestamp `T <= now`, `storage.getAlarm()` still
+// returns `T`. When `alarm()` finishes flushing pending cells and yields on `await setAlarm(...)`
+// (or exits), a concurrent `ingest()` stages new pending deltas in memory:
+//   - `TRACK_RUNNING_ALARM = false`: `ingest()` sees `currentAlarm <= now < target`, skips
+//     `setAlarm`, and `alarm()` exits without arming a 15 s persist alarm — leaving pending
+//     telemetry stranded in volatile memory.
+//   - `TRACK_RUNNING_ALARM = true`: `TelemetryDO` tracks `alarmRunning` and re-checks `hasPending()`
+//     before returning from `alarm()`, guaranteeing a 15 s persist alarm whenever pending is non-empty.
+
+const TRACK_RUNNING_ALARM: Bool;
+
+struct State {
+    // 0 = none, 1 = persist_15s, 2 = prune_15m, 3 = running_at_T_le_now
+    alarm_state: Int,
+    pending: Bool,
+    sql_non_empty: Bool,
+    alarm_finished_with_unarmed_pending: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            alarm_state: 1,
+            pending: true,
+            sql_non_empty: false,
+            alarm_finished_with_unarmed_pending: false,
+        }
+    }
+
+    action alarm_flush_and_prune_to_empty(self) -> State {
+        require self.alarm_state == 1;
+        Self {
+            ..self,
+            alarm_state: 3,
+            pending: false,
+            sql_non_empty: false,
+        }
+    }
+
+    action alarm_flush_keep_rows(self) -> State {
+        require self.alarm_state == 1;
+        Self {
+            ..self,
+            alarm_state: 3,
+            pending: false,
+            sql_non_empty: true,
+        }
+    }
+
+    action concurrent_ingest_during_alarm(self) -> State {
+        require self.alarm_state == 3 && !self.pending;
+        Self {
+            ..self,
+            pending: true,
+        }
+    }
+
+    action alarm_exit(self) -> State {
+        require self.alarm_state == 3;
+        let next_alarm = if TRACK_RUNNING_ALARM && self.pending {
+            1
+        } else if self.sql_non_empty {
+            2
+        } else {
+            0
+        };
+        Self {
+            ..self,
+            alarm_state: next_alarm,
+            alarm_finished_with_unarmed_pending: self.pending && next_alarm != 1,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.alarm_flush_and_prune_to_empty(),
+            self.alarm_flush_keep_rows(),
+            self.concurrent_ingest_during_alarm(),
+            self.alarm_exit(),
+            self.stutter(),
+        }
+    }
+
+    fn pending_always_has_persist_alarm(self) -> Bool {
+        !self.alarm_finished_with_unarmed_pending
+            && ((self.alarm_state != 3 && self.pending) ==> self.alarm_state == 1)
+    }
+
+    fn shape(self) -> Bool {
+        self.alarm_state >= 0 && self.alarm_state <= 3
+    }
+}
+
+model fixed {
+    const TRACK_RUNNING_ALARM = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::pending_always_has_persist_alarm];
+    inductive = [State::pending_always_has_persist_alarm, State::shape];
+    deadlock = false;
+}
+
+model stranded_pending_telemetry {
+    ..fixed;
+    const TRACK_RUNNING_ALARM = false;
+    expect = invariant(State::pending_always_has_persist_alarm);
+}

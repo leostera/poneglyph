@@ -30,15 +30,17 @@ export function consoleConfig(input: unknown): ConsoleConfig | null {
 }
 
 type Jwk = JsonWebKey & { kid?: string };
-const keySets = new Map<string, { keys: Map<string, CryptoKey>; at: number }>();
+const keySets = new Map<string, { keys: Map<string, CryptoKey>; at: number; order: number }>();
+let jwksFetchOrder = 0;
 
-/** The team's signing keys, cached for a few minutes; fetched again for a key id not seen yet. */
+/** The team's signing keys, cached for a few minutes; monotonic ordering prevents an older fetch from overwriting rotated keys (specs/access-jwks-rotation-race.spock). */
 async function signingKey(teamDomain: string, kid: string, fetcher: typeof fetch): Promise<CryptoKey | undefined> {
   const cached = keySets.get(teamDomain);
   if (cached && Date.now() - cached.at < KEYS_TTL_MS && cached.keys.has(kid)) return cached.keys.get(kid);
   if (cached && Date.now() - cached.at < 10_000) return cached.keys.get(kid);
+  const order = ++jwksFetchOrder;
   const response = await fetcher(`https://${teamDomain}/cdn-cgi/access/certs`);
-  if (!response.ok) return cached?.keys.get(kid);
+  if (!response.ok) return keySets.get(teamDomain)?.keys.get(kid);
   const rawBody: unknown = await response.json();
   const rawKeys = isObjectRecord(rawBody) && Array.isArray(rawBody["keys"]) ? rawBody["keys"] : [];
   const keys = new Map<string, CryptoKey>();
@@ -46,8 +48,12 @@ async function signingKey(teamDomain: string, kid: string, fetcher: typeof fetch
     if (!isObjectRecord(jwk) || jwk["kty"] !== "RSA" || typeof jwk["kid"] !== "string" || typeof jwk["n"] !== "string" || typeof jwk["e"] !== "string") continue;
     keys.set(jwk["kid"], await crypto.subtle.importKey("jwk", { kty: "RSA", n: jwk["n"], e: jwk["e"], alg: "RS256", ext: true }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]));
   }
-  keySets.set(teamDomain, { keys, at: Date.now() });
-  return keys.get(kid);
+  const latest = keySets.get(teamDomain);
+  if (latest === undefined || order > latest.order) {
+    keySets.set(teamDomain, { keys, at: Date.now(), order });
+    return keys.get(kid);
+  }
+  return latest.keys.get(kid) ?? keys.get(kid);
 }
 
 function base64url(input: string): Uint8Array<ArrayBuffer> {

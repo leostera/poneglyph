@@ -1,0 +1,125 @@
+// Cloudflare Access JWKS signing-key cache rotation & monotonic ordering
+// (packages/fatedb/src/server/access.ts).
+//
+// When Cloudflare Access rotates signing keys (`kid = 1` -> `kid = 2`), concurrent requests on an
+// isolate may trigger JWKS cert fetches:
+//   - `COALESCE_AND_ORDER_JWKS = false`: Fetch 1 starts before rotation (`keys = {1}`), Access
+//     rotates to `{1, 2}`, Fetch 2 completes (`keySets = {1, 2}`), then slow Fetch 1 completes and
+//     overwrites `keySets` with `{1}` and `at = now`! Inside the 10 s cooldown, valid requests
+//     signed with `kid = 2` fail with 401!
+//   - `COALESCE_AND_ORDER_JWKS = true`: monotonic `order` guard ensures an earlier JWKS fetch
+//     never overwrites a later fetch's key set.
+
+const COALESCE_AND_ORDER_JWKS: Bool;
+
+struct State {
+    upstream_kids: Set<Int>,
+    cached_kids: Set<Int>,
+    cached_order: Int,
+    f1_active: Bool,
+    f1_snapshot: Set<Int>,
+    f1_order: Int,
+    f2_done: Bool,
+    valid_kid2_rejected: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            upstream_kids: {1},
+            cached_kids: {},
+            cached_order: 0,
+            f1_active: false,
+            f1_snapshot: {},
+            f1_order: 0,
+            f2_done: false,
+            valid_kid2_rejected: false,
+        }
+    }
+
+    action f1_starts_pre_rotation(self) -> State {
+        require !self.f1_active && !self.f2_done && self.upstream_kids == {1};
+        Self {
+            ..self,
+            f1_active: true,
+            f1_snapshot: self.upstream_kids,
+            f1_order: 1,
+        }
+    }
+
+    action access_rotates_kid2(self) -> State {
+        require self.f1_active && !(2 in self.upstream_kids);
+        Self {
+            ..self,
+            upstream_kids: {1, 2},
+        }
+    }
+
+    action f2_fetches_rotated_keys(self) -> State {
+        require self.f1_active && (2 in self.upstream_kids) && !self.f2_done;
+        Self {
+            ..self,
+            cached_kids: self.upstream_kids,
+            cached_order: 2,
+            f2_done: true,
+        }
+    }
+
+    action f1_finishes_late(self) -> State {
+        require self.f1_active && self.f2_done;
+        let accept = if COALESCE_AND_ORDER_JWKS { self.f1_order > self.cached_order } else { true };
+        Self {
+            ..self,
+            f1_active: false,
+            cached_kids: if accept { self.f1_snapshot } else { self.cached_kids },
+            cached_order: if accept { self.f1_order } else { self.cached_order },
+        }
+    }
+
+    action verify_kid2_request(self) -> State {
+        require self.f2_done && !self.f1_active;
+        Self {
+            ..self,
+            valid_kid2_rejected: !(2 in self.cached_kids),
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.f1_starts_pre_rotation(),
+            self.access_rotates_kid2(),
+            self.f2_fetches_rotated_keys(),
+            self.f1_finishes_late(),
+            self.verify_kid2_request(),
+            self.stutter(),
+        }
+    }
+
+    fn rotated_kid_never_locked_out(self) -> Bool {
+        !self.valid_kid2_rejected
+    }
+
+    fn shape(self) -> Bool {
+        (self.f1_active ==> self.f1_order == 1)
+            && ((COALESCE_AND_ORDER_JWKS && self.f2_done) ==> (self.cached_order == 2 && (2 in self.cached_kids)))
+    }
+}
+
+model fixed {
+    const COALESCE_AND_ORDER_JWKS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::rotated_kid_never_locked_out];
+    inductive = [State::rotated_kid_never_locked_out, State::shape];
+    deadlock = false;
+}
+
+model slow_jwks_fetch_locks_out_rotated_key {
+    ..fixed;
+    const COALESCE_AND_ORDER_JWKS = false;
+    expect = invariant(State::rotated_kid_never_locked_out);
+}

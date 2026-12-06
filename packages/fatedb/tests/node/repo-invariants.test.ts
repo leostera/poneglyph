@@ -71,7 +71,7 @@ describe("repository invariants", () => {
     }
   });
 
-  test("published fatedb package limits runtime dependencies to the Agents SDK MCP stack", async () => {
+  test("published fatedb package limits runtime dependencies to the Agents SDK MCP stack and durability", async () => {
     const pkg: unknown = JSON.parse(await readFile(resolve(REPO_ROOT, "packages/fatedb/package.json"), "utf8"));
     expect(isRecord(pkg)).toBe(true);
     if (!isRecord(pkg)) return;
@@ -79,7 +79,7 @@ describe("repository invariants", () => {
     expect(isRecord(deps)).toBe(true);
     if (!isRecord(deps)) return;
     const names = Object.keys(deps).sort((a, b) => a.localeCompare(b));
-    expect(names).toEqual(["@modelcontextprotocol/server", "agents", "zod"]);
+    expect(names).toEqual(["@modelcontextprotocol/server", "agents", "durability", "zod"]);
   });
 
   test("sites/fatedb.leostera.dev stays a static landing page with zero bindings and zero fatedb dependency", async () => {
@@ -103,6 +103,7 @@ describe("repository invariants", () => {
     const disallowed = trackedFiles().filter((file) => {
       if (!file.endsWith(".md")) return false;
       if (file.startsWith("docs/rfds/")) return false;
+      if (/^sites\/[^/]+\/public\/[^/]+\.md$/.test(file)) return false;
       if (/\/results\//.test(file)) return false;
       return !allowed.has(basename(file));
     });

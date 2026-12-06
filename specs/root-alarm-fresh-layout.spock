@@ -1,0 +1,101 @@
+// GraphRootDO.alarm fresh layout read after awaiting syncPublishedFromR2
+// (packages/fatedb/src/storage/root.ts).
+//
+// In GraphRootDO.alarm(), `syncPublishedFromR2()` awaits R2 I/O while `publishGrowth()` (kicked off
+// in waitUntil right before the await) or `split()` can concurrently update `this.current`.
+//   - `REREAD_LAYOUT_AFTER_SYNC = false`: alarm() snapshots `const layout = this.current` before
+//     `await syncPublishedFromR2()`, then writes `putManifest(layout, ...)` with stale partition
+//     or shard counts after `this.current` already advanced.
+//   - `REREAD_LAYOUT_AFTER_SYNC = true`: alarm() reads `this.current` right before computing
+//     `graphWatermark` and `putManifest`.
+
+const REREAD_LAYOUT_AFTER_SYNC: Bool;
+
+struct State {
+    current_version: Int,
+    r2_manifest_version: Int,
+    // 0 = idle, 1 = syncing_r2, 2 = done
+    alarm_phase: Int,
+    captured_version: Int,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            current_version: 1,
+            r2_manifest_version: 1,
+            alarm_phase: 0,
+            captured_version: 1,
+        }
+    }
+
+    action alarm_start_sync(self) -> State {
+        require self.alarm_phase == 0;
+        Self {
+            ..self,
+            alarm_phase: 1,
+            captured_version: self.current_version,
+        }
+    }
+
+    action concurrent_growth_commits(self) -> State {
+        require self.current_version == 1 && self.alarm_phase < 2;
+        Self {
+            ..self,
+            current_version: 2,
+        }
+    }
+
+    action alarm_put_manifest(self) -> State {
+        require self.alarm_phase == 1;
+        let used_version = if REREAD_LAYOUT_AFTER_SYNC {
+            self.current_version
+        } else {
+            self.captured_version
+        };
+        Self {
+            ..self,
+            r2_manifest_version: used_version,
+            alarm_phase: 2,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.alarm_start_sync(),
+            self.concurrent_growth_commits(),
+            self.alarm_put_manifest(),
+            self.stutter(),
+        }
+    }
+
+    fn manifest_matches_committed_layout(self) -> Bool {
+        self.alarm_phase == 2 ==> self.r2_manifest_version == self.current_version
+    }
+
+    fn shape(self) -> Bool {
+        self.current_version >= 1 && self.current_version <= 2
+            && self.alarm_phase >= 0 && self.alarm_phase <= 2
+            && self.captured_version >= 1 && self.captured_version <= self.current_version
+            && self.r2_manifest_version >= 1 && self.r2_manifest_version <= self.current_version
+    }
+}
+
+model fixed {
+    const REREAD_LAYOUT_AFTER_SYNC = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::manifest_matches_committed_layout];
+    inductive = [State::manifest_matches_committed_layout, State::shape];
+    deadlock = false;
+}
+
+model stale_captured_layout_overwrites_manifest {
+    ..fixed;
+    const REREAD_LAYOUT_AFTER_SYNC = false;
+    expect = invariant(State::manifest_matches_committed_layout);
+}

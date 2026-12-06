@@ -13,6 +13,7 @@
 //     facts: [] }` as a tombstone when all facts are retracted.
 
 import { DurableObject } from "cloudflare:workers";
+import { DurabilityAlarms, DurabilityScheduler } from "durability";
 import type { BuiltinClause, DatalogQuery, FactClause, Term } from "../datalog/ast.js";
 import { evaluateDatalog } from "../datalog/evaluator.js";
 import { parseDatalogQuery } from "../datalog/parser.js";
@@ -132,16 +133,32 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
   private meta: ProjectionMeta | null = null;
   private readonly cursors = new Map<number, PartitionCursor>();
   /**
-   * The currently executing alarm, if any (specs/projection-alarm.spock). While an alarm runs in
-   * workerd, `getAlarm()` still reports its old timestamp, so concurrent `wake()` / `start()` /
-   * `replayFromStart()` calls mark `woken = true` and let `alarm()` reschedule strictly in the future.
+   * Shared durability scheduler + named `tick` alarm (specs/projection-alarm.spock):
+   * owns the physical alarm, handles running-alarm replacements natively, and reconciles
+   * eviction fallbacks + 14-minute wall-time handoff.
    */
+  private readonly scheduler: DurabilityScheduler;
+  private readonly alarms: DurabilityAlarms<"tick">;
+  /** Tracks whether a concurrent wake/start/backfill scheduled an immediate tick during the active run. */
   private runningAlarm: { woken: boolean } | null = null;
   /** Monotonic generation incremented when cursors are reset so an in-flight scan never overwrites them. */
   private generation = 0;
+  /** Monotonic counter incremented on every backfill start so same-ms workerd restarts cannot collide (specs/projection-same-ms-backfill-guard.spock). */
+  private backfillGen = 0;
 
   constructor(ctx: DurableObjectState, env: StorageEnv) {
     super(ctx, env);
+    this.scheduler = new DurabilityScheduler({
+      context: this.ctx,
+      alarmMinDelayMs: 1_000,
+    });
+    this.alarms = new DurabilityAlarms({
+      scheduler: this.scheduler,
+      channel: "projection",
+      handlers: {
+        tick: async () => this.runTick(),
+      },
+    });
     void ctx.blockConcurrencyWhile(async () => this.load());
   }
 
@@ -344,15 +361,11 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     return this.storeMeta(initial);
   }
 
-  private async ensureAlarmSoon(at = Date.now()): Promise<void> {
+  private async ensureAlarmSoon(at = Date.now() + IDLE_ALARM_GAP_MS): Promise<void> {
     if (this.runningAlarm !== null) {
       this.runningAlarm.woken = true;
-      return;
     }
-    const existing = await this.ctx.storage.getAlarm();
-    if (existing === null || existing > at) {
-      await this.ctx.storage.setAlarm(at);
-    }
+    await this.alarms.tick(Math.max(at, Date.now() + IDLE_ALARM_GAP_MS));
   }
 
   /** Called by GraphRootDO after publishing a manifest. Idempotent and safe under retries. */
@@ -402,7 +415,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       });
       this.meta = next;
     }
-    await this.ctx.storage.deleteAlarm();
+    await this.alarms.tick.cancel();
     if (this.env.SPOCK_TRACE !== undefined) {
       await traceSpock(this.env, input.graph, "projection.control", { projection: input.projection, op: "stop", status: this.requireMeta().status, generation: this.generation });
     }
@@ -482,6 +495,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       this.writeMeta(next);
       this.recordEvent({ at: now, kind: "backfill_started", reason: "backfill", watermark, detail: "current state" });
     });
+    this.backfillGen++;
     if (stillAnchor) {
       this.generation++;
       for (const c of snapped) this.cursors.set(c.partition, c);
@@ -553,7 +567,9 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
           c.partition, c.lastSeq, c.lastTs, c.lastOffset, c.lastChunkKey,
         );
       }
-      this.sql.exec("DELETE FROM pending_batches WHERE reason = 'live'");
+      // Clear all pending batches (both live and stale backfill) on log replay so pre-replay
+      // backfill batches cannot deliver after the reset (specs/projection-replay-clears-backfill-batches.spock).
+      this.sql.exec("DELETE FROM pending_batches");
       if (latest.status === "error") {
         this.sql.exec("UPDATE pending_batches SET attempts = 0, next_attempt_at = ?", now);
       }
@@ -561,6 +577,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       this.recordEvent({ at: now, kind: "backfill_started", reason: "replay", watermark: next.cursorWatermark, detail });
     });
     this.generation++;
+    this.backfillGen++;
     this.cursors.clear();
     for (const c of newCursors) this.cursors.set(c.partition, c);
     this.meta = next;
@@ -768,7 +785,11 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     };
   }
 
-  override async alarm(): Promise<void> {
+  override alarm(info?: AlarmInvocationInfo): Promise<void> {
+    return this.scheduler.alarm(info);
+  }
+
+  private async runTick(): Promise<void> {
     const meta = this.meta;
     if (meta === null || meta.status !== "running") return;
     const config = this.configFor(meta.graph, meta.name);
@@ -797,7 +818,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       console.error(JSON.stringify({ event: "projection.alarm_failed", graph: meta.graph, projection: meta.name, error: msg }));
       this.storeMeta({ ...this.requireMeta(), lastError: msg });
       this.runningAlarm = null;
-      await this.ctx.storage.setAlarm(Date.now() + Math.max(1_000, config.retry.initialBackoffMs));
+      await this.alarms.tick(Date.now() + Math.max(1_000, config.retry.initialBackoffMs));
       return;
     } finally {
       this.runningAlarm = null;
@@ -808,10 +829,10 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     const nextPending = this.sql.exec<{ at: number | null }>("SELECT MIN(next_attempt_at) AS at FROM pending_batches").one().at;
     let alarmSet = false;
     if (run.woken || moreWork || finalMeta.backfillStatus === "running" || finalMeta.knownWatermark > finalMeta.cursorWatermark) {
-      await this.ctx.storage.setAlarm(Date.now() + IDLE_ALARM_GAP_MS);
+      await this.alarms.tick(Date.now() + IDLE_ALARM_GAP_MS);
       alarmSet = true;
     } else if (nextPending !== null) {
-      await this.ctx.storage.setAlarm(Math.max(Date.now() + 50, nextPending));
+      await this.alarms.tick(Math.max(Date.now() + IDLE_ALARM_GAP_MS, nextPending));
       alarmSet = true;
     }
     if (this.env.SPOCK_TRACE !== undefined) {
@@ -859,6 +880,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
       // Ask PartitionDO first so we only issue R2 Class A LIST calls when rows past cursor.lastSeq
       // were actually archived to R2 chunks (specs/projection-delivery.spock).
       let page = await partitionStub(this.env, graph, p).logRows({ after: cursor.lastSeq, limit: ROWS_PER_PARTITION_TICK });
+      let hitFutureChunk = false;
       if (page.archived > cursor.lastSeq) {
         const chunkRes = await readLogChunksAfter(this.env.INDEX, graph, p, cursor.lastChunkKey, CHUNKS_PER_PARTITION_TICK);
         for (const { key, chunk } of chunkRes.chunks) {
@@ -867,10 +889,17 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
             changed = true;
             continue;
           }
+          // Stop before advancing past an archived chunk containing future-epoch txs so those
+          // transactions are never permanently skipped (specs/projection-chunk-straddle.spock).
+          const chunkMaxEpoch = maxEpochOf(chunk.txs);
+          if (chunkMaxEpoch > targetWatermark) {
+            hitFutureChunk = true;
+            if (minEpochOf(chunk.txs) <= targetWatermark) heldByStraddlingRow = true;
+            break;
+          }
           let maxTs = cursor.lastTs;
           let maxOffset = cursor.lastOffset;
           for (const tx of chunk.txs) {
-            if (epochOf(tx.key.ts) > targetWatermark) continue;
             if (!isAfterKey(tx.key, cursor.lastTs, cursor.lastOffset)) continue;
             collectedTxs.push(tx);
             if (isAfterKey(tx.key, maxTs, maxOffset)) {
@@ -886,6 +915,10 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
             lastChunkKey: key,
           };
           changed = true;
+        }
+        if (hitFutureChunk) {
+          if (changed) updatedCursors.set(p, cursor);
+          continue;
         }
         if (chunkRes.more) {
           moreWork = true;
@@ -981,19 +1014,20 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     const initial = this.requireMeta();
     const startCursor = initial.backfillCursor;
     const startStartedAt = initial.backfillStartedAt;
+    const startBackfillGen = this.backfillGen;
     const graph = initial.graph;
     const manifest = await readManifest(this.env, graph, true);
     const now = Date.now();
     if (manifest === null || manifest.watermark === 0) {
       const current = this.requireMeta();
-      if (current.backfillStatus !== "running" || current.backfillStartedAt !== startStartedAt) return false;
+      if (this.backfillGen !== startBackfillGen || current.backfillStatus !== "running" || current.backfillStartedAt !== startStartedAt) return false;
       this.storeMeta({ ...current, backfillStatus: "completed", backfillFinishedAt: now });
       return false;
     }
 
     const page = await scanBackfillPage(this.env, manifest, config.select, startCursor, config.batch.maxEntities);
     const current = this.requireMeta();
-    if (current.backfillStatus !== "running" || current.backfillStartedAt !== startStartedAt) return false;
+    if (this.backfillGen !== startBackfillGen || current.backfillStatus !== "running" || current.backfillStartedAt !== startStartedAt) return false;
     const lastEntity = page.entities[page.entities.length - 1];
     const nextMeta: ProjectionMeta = {
       ...current,
@@ -1045,6 +1079,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
     for (const row of due) {
       const beforeDelivery = this.requireMeta();
       if (beforeDelivery.status !== "running") return;
+      const generationAtStart = this.generation;
       const entities = parseStringArray(row.entities);
       const delivery: ProjectionDelivery = {
         projection: config.name,
@@ -1061,6 +1096,9 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
         } else {
           await deliverToR2(this.env, config.sink, delivery);
         }
+        // Abort committing stale delivery accounting if replayFromStart() or backfill reset
+        // this projection while the sink RPC was in flight (specs/projection-delivery-generation.spock).
+        if (this.generation !== generationAtStart) return;
         const doneAt = Date.now();
         const fresh = this.requireMeta();
         const nextMeta: ProjectionMeta = {
@@ -1087,6 +1125,7 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
         });
         this.meta = nextMeta;
       } catch (error) {
+        if (this.generation !== generationAtStart) return;
         const message = error instanceof Error ? error.message : String(error);
         const attempts = row.attempts + 1;
         const failedAt = Date.now();
@@ -1157,9 +1196,10 @@ export class ProjectionDO extends DurableObject<StorageEnv> implements Projectio
           });
           this.meta = nextMeta;
         } else {
+          // Never overwrite an explicit operator stop() into error (specs/projection-delivery-generation.spock).
           const nextMeta: ProjectionMeta = {
             ...fresh,
-            status: "error",
+            status: fresh.status === "stopped" ? "stopped" : "error",
             failedDeliveries: fresh.failedDeliveries + 1,
             lastError: message,
           };

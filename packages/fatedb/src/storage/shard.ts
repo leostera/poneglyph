@@ -72,6 +72,8 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
   private partitionLoad: Load | null = null;
   /** The root's layout, once it shows this shard split. */
   private splitDue: Layout | null = null;
+  /** Tracks an executing alarm so concurrent start() wakes are never dropped under workerd getAlarm() semantics (specs/shard-running-alarm-wake.spock). */
+  private runningAlarm: { woken: boolean } | null = null;
 
   constructor(ctx: DurableObjectState, env: StorageEnv) {
     super(ctx, env);
@@ -167,6 +169,9 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
       : flushMs <= 2_000
         ? Math.min(WAKE_FLUSH_MS, flushMs)
         : flushMs;
+    if (this.runningAlarm !== null) {
+      this.runningAlarm.woken = true;
+    }
     const alarm = await this.ctx.storage.getAlarm();
     if (alarm === null || alarm > now + delay) await this.ctx.storage.setAlarm(now + delay);
   }
@@ -239,8 +244,10 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
       const pairs = await Promise.all([...sharedRefs.values()].map(async (ref): Promise<readonly [string, IndexedFact[]]> => [ref.name, await readEavFacts(this.env.INDEX, ref)]));
       for (const [name, facts] of pairs) decoded.set(name, facts);
     }
+    // Reserve every isolated segment seq durably before uploading to R2 so a crash/eviction during
+    // adopt() can never reuse an immutable `(prefix, seq)` R2 key (specs/shard-isolate-seq-crash.spock).
+    const planned: { bucket: number; slot: number; seq: number; facts: IndexedFact[] }[] = [];
     let seq = meta.seq;
-    const writes: Promise<readonly [number, number, SegmentRef]>[] = [];
     const moved: [number, SegmentRef[]][] = movedEntries.map(([bucket, refs]) => {
       const out: SegmentRef[] = [];
       for (const ref of refs) {
@@ -252,14 +259,21 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
         if (bucketFacts.length === 0) continue;
         const slot = out.length;
         out.push(ref);
-        const s = ++seq;
-        writes.push(this.put(meta, bucket, ref.maxEpoch, s, "flush", bucketFacts).then((isolated): readonly [number, number, SegmentRef] => [bucket, slot, isolated]));
+        planned.push({ bucket, slot, seq: ++seq, facts: bucketFacts });
       }
       return [bucket, out];
     });
-    if (writes.length > 0) {
+    if (planned.length > 0) {
+      this.storeMeta({ ...meta, seq });
       const byBucket = new Map(moved);
-      for (const [bucket, slot, isolated] of await Promise.all(writes)) {
+      const uploaded = await Promise.all(
+        planned.map(async (item): Promise<readonly [number, number, SegmentRef]> => {
+          const origRef = byBucket.get(item.bucket)?.[item.slot];
+          const isolated = await this.put(meta, item.bucket, origRef?.maxEpoch ?? meta.watermark, item.seq, "flush", item.facts);
+          return [item.bucket, item.slot, isolated];
+        }),
+      );
+      for (const [bucket, slot, isolated] of uploaded) {
         const list = byBucket.get(bucket);
         if (list !== undefined) list[slot] = isolated;
       }
@@ -321,6 +335,8 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
 
   override async alarm(): Promise<void> {
     const started = Date.now();
+    const run = { woken: false };
+    this.runningAlarm = run;
     let behind = false;
     let open = false;
     let txs = 0;
@@ -338,14 +354,16 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
       this.errors.push(`${new Date().toISOString()} ${String(error)}`);
       if (this.errors.length > 20) this.errors.shift();
       console.error(JSON.stringify({ event: "shard.flush_failed", shard: this.meta?.prefix, error: String(error) }));
+    } finally {
+      this.runningAlarm = null;
     }
     const now = Date.now();
     const needsSync = this.reportPending || this.hasUnconfirmedRetired()
       || (this.meta !== null && this.graphWatermark < this.meta.watermark);
-    // 1-tick idle stop (specs/shard-idle-wake.spock): once a tick finds zero unindexed txs,
-    // no open epoch, no failure, and the root has confirmed our watermark & retired segments,
-    // sleep immediately (or directly until the next retired-segment GC deadline).
-    if (!failed && !behind && !open && txs === 0 && !needsSync && this.splitDue === null) {
+    // 1-tick idle stop (specs/shard-idle-wake.spock, specs/shard-running-alarm-wake.spock): once a
+    // tick finds zero unindexed txs, no open epoch, no failure, no concurrent wake, and the root
+    // has confirmed our watermark & retired segments, sleep immediately (or directly until GC).
+    if (!failed && !behind && !open && txs === 0 && !needsSync && !run.woken && this.splitDue === null) {
       const nextRetire = this.nextRetiredDeleteAt();
       if (nextRetire !== null) {
         await this.ctx.storage.setAlarm(Math.max(now + 50, nextRetire));
@@ -363,13 +381,15 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     }
     const flushMs = settings(this.env).flushMs;
     const baseNext = Math.max(now + 50, started + flushMs);
-    const nextAt = behind
-      ? now + 50
-      : open
-        ? now + 100
-        : needsSync
-          ? Math.min(baseNext, now + CONFIRM_SYNC_CAP_MS)
-          : baseNext;
+    const nextAt = run.woken
+      ? now + IMMEDIATE_WAKE_MS
+      : behind
+        ? now + 50
+        : open
+          ? now + 100
+          : needsSync
+            ? Math.min(baseNext, now + CONFIRM_SYNC_CAP_MS)
+            : baseNext;
     await this.ctx.storage.setAlarm(nextAt);
     if (this.env.SPOCK_TRACE !== undefined && this.meta !== null) {
       await traceSpock(this.env, this.meta.graph, "shard.alarm", {
@@ -431,15 +451,18 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
     // Partition 0 tells a shard of a layout it does not read yet, and held its watermark below it: read it from the next flush.
     const learned = handoffs.reduce<PartitionLayout>((l, h) => newer(l, h.layout), meta.layout);
     const txs = handoffs.reduce((n, h) => n + h.txs, 0);
+    const layoutLearned = learned !== meta.layout;
     if (txs === 0 || next <= meta.watermark) {
-      if (learned !== meta.layout) this.storeMeta({ ...meta, layout: learned });
+      if (layoutLearned) this.storeMeta({ ...meta, layout: learned });
       const needsReport = this.reportPending
         || this.hasUnconfirmedRetired()
         || this.graphWatermark < meta.watermark
         || (this.partitionLoad !== null && this.partitionLoad.calls > 0);
       if (needsReport) await this.report();
       if (this.hasRetired()) await this.deleteRetired();
-      return { behind, open, txs: 0 };
+      // Stay awake if we just learned a grown partition layout so new partitions are polled
+      // immediately rather than sleeping (specs/shard-growth-layout-wake.spock).
+      return { behind: behind || layoutLearned, open, txs: 0 };
     }
 
     const facts = handoffs.flatMap((h) => h.facts.map(fromWire)).filter((f) => epochOf(f.ts) <= next);
@@ -461,6 +484,9 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
       const encoded = encodeSegment(facts, next);
       if (encoded.bytes.byteLength <= PACKED_FLUSH_BYTES) {
         const s = ++seq;
+        // Durably reserve `seq` before uploading to R2 so a crash mid-flush never reuses an
+        // immutable R2 segment key (specs/shard-flush-compact-seq-crash.spock).
+        this.storeMeta({ ...this.requireMeta(), seq });
         const name = `graphs/${meta.graph}/segments/l0/${String(next).padStart(14, "0")}-${meta.prefix}-${s}-flush.seg`;
         await this.env.INDEX.put(name, encoded.bytes);
         const ref: SegmentRef = { name, ...encoded.ref };
@@ -472,8 +498,9 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
       }
     }
     if (!packed) {
-      await Promise.all([...byBucket].map(async ([b, list]) => {
-        const s = ++seq;
+      const entries = [...byBucket].map(([b, list]) => ({ b, list, s: ++seq }));
+      if (entries.length > 0) this.storeMeta({ ...this.requireMeta(), seq });
+      await Promise.all(entries.map(async ({ b, list, s }) => {
         const ref = await this.put(meta, b, next, s, "flush", list);
         buckets.set(b, [...(buckets.get(b) ?? []), ref]);
         added.push({ bucket: b, ref, seq: s, position: s });
@@ -542,7 +569,13 @@ export class IndexShardDO extends DurableObject<StorageEnv> implements ShardRpc 
       // Only a run reaching back to the first segment may drop retractions: otherwise an older
       // segment may hold the fact they retract.
       const merged = (run.start === 0 ? resolveActive(all) : lastWrites(all)).sort(compareFacts);
-      ref = merged.length === 0 ? null : await this.put(meta, bucket, meta.watermark, s, "compacted", merged);
+      if (merged.length > 0) {
+        // Reserve `seq` durably before writing the compacted segment to R2 (specs/shard-flush-compact-seq-crash.spock).
+        this.storeMeta({ ...this.requireMeta(), seq: s });
+        ref = await this.put(meta, bucket, meta.watermark, s, "compacted", merged);
+      } else {
+        ref = null;
+      }
     } finally {
       merging = false;
     }
