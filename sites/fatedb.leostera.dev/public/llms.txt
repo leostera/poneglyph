@@ -1,0 +1,38 @@
+# FateDB
+
+FateDB (`fatedb@0.10.0`) is a self-hosted semantic graph database for Cloudflare Workers, built on Durable Objects and R2.
+
+## Core properties
+- Real graph database with a declarative Datalog query language (multi-hop joins, typed values, append-only facts with provenance, read-your-own-writes, no schema migrations).
+- Built-in replayable projections: watch graph changes and push entities to Worker RPC sinks (Queues, search, webhooks) or R2 JSON datasets with backfill, retries, and DLQ.
+- Self-hosted and private: deploys into your own Cloudflare account with Worker-to-Worker RPC, per-graph `read`/`write` grants, built-in Console, and `/mcp` behind Cloudflare Access.
+- Pay-as-you-go: zero idle clusters, scales automatically with usage on Durable Objects + R2.
+- Formally verified with 23 Spock specs (28 Z3 inductive proofs) and closed-loop workerd trace conformance.
+
+## Quickstart
+```bash
+npx fatedb create my-db
+cd my-db
+npm install
+npm run deploy
+```
+
+Bind in your app's `cloudflare.config.ts`:
+```ts
+FATEDB: bindings.worker({ worker: "my-db", props: { clientId: "my-app" } })
+```
+
+Write and query from a Worker:
+```ts
+using graph = await env.FATEDB.getGraph({ graphId: "memory" });
+await graph.transact([
+  { entity: "agent:s1", field: "mem:learned", value: { type: "text", value: "prefer Datalog" }, source: "agent:planner" },
+]);
+const res = await graph.query('mem:learned(Session, Fact)');
+```
+
+## Links
+- Site: https://fatedb.leostera.dev
+- npm: https://www.npmjs.com/package/fatedb
+- GitHub: https://github.com/leostera/fatedb
+- RFDs: https://github.com/leostera/fatedb/tree/main/docs/rfds

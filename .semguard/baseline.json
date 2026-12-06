@@ -51,31 +51,6 @@
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
         "Text": "https://github.com/leostera/fatedb"
-      },
-      "count": 2
-    },
-    {
-      "rule": "typescript/no-hardcoded-urls",
-      "bindings": {
-        "Text": "https://github.com/leostera/fatedb/blob/main/docs/walkthrough.md"
-      }
-    },
-    {
-      "rule": "typescript/no-hardcoded-urls",
-      "bindings": {
-        "Text": "https://github.com/leostera/fatedb/tree/main/docs/rfds"
-      }
-    },
-    {
-      "rule": "typescript/no-hardcoded-urls",
-      "bindings": {
-        "Text": "https://github.com/leostera/fatedb/tree/main/examples/client-quickstart"
-      }
-    },
-    {
-      "rule": "typescript/no-hardcoded-urls",
-      "bindings": {
-        "Text": "https://github.com/leostera/fatedb/tree/main/packages/fatedb"
       }
     },
     {
@@ -88,18 +63,6 @@
     {
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
-        "Text": "https://onepiece.fatedb.dev"
-      }
-    },
-    {
-      "rule": "typescript/no-hardcoded-urls",
-      "bindings": {
-        "Text": "https://onepiece.fatedb.dev/mcp"
-      }
-    },
-    {
-      "rule": "typescript/no-hardcoded-urls",
-      "bindings": {
         "Text": "https://todo-hub.internal/broadcast"
       }
     },
@@ -108,11 +71,6 @@
       "bindings": {
         "Text": "https://todo-hub.internal/connect"
       }
-    },
-    {
-      "rule": "typescript/no-non-null-assertion",
-      "bindings": {},
-      "count": 4
     },
     {
       "rule": "typescript/no-sleep-in-tests",

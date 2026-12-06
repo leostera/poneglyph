@@ -1,0 +1,7 @@
+{
+  "github": "https://github.com/leostera/fatedb",
+  "npm": "https://www.npmjs.com/package/fatedb",
+  "rfds": "https://github.com/leostera/fatedb/tree/main/docs/rfds",
+  "spock": "https://spock.leostera.dev",
+  "semguard": "https://semguard.leostera.dev"
+}

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1d1b2c"/>
+      <stop offset="100%" stop-color="#101018"/>
+    </linearGradient>
+    <linearGradient id="arc" x1="26" y1="26" x2="104" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c4abff"/>
+      <stop offset="55%" stop-color="#8b68ff"/>
+      <stop offset="100%" stop-color="#6040d8"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="44%" r="52%">
+      <stop offset="0%" stop-color="#9d7bff" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#9d7bff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <rect x="1.5" y="1.5" width="125" height="125" rx="26.5" stroke="#363252" stroke-width="3"/>
+  <rect width="128" height="128" rx="28" fill="url(#glow)"/>
+  <!-- Knowledge graph edges (woven thread of fate) -->
+  <path d="M36 42 C56 32, 76 34, 92 46" stroke="url(#arc)" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M36 42 C40 66, 52 80, 64 92" stroke="#7c5cff" stroke-width="5" stroke-linecap="round" stroke-opacity="0.88"/>
+  <path d="M92 46 C86 68, 76 80, 64 92" stroke="#b39aff" stroke-width="5" stroke-linecap="round" stroke-opacity="0.9"/>
+  <path d="M36 42 L64 62 L92 46" stroke="#d5c4ff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.72"/>
+  <path d="M64 62 L64 92" stroke="#c4abff" stroke-width="4.5" stroke-linecap="round"/>
+  <!-- Graph nodes -->
+  <circle cx="36" cy="42" r="9.5" fill="#171625" stroke="#c4abff" stroke-width="4.5"/>
+  <circle cx="92" cy="46" r="9.5" fill="#171625" stroke="#9d7bff" stroke-width="4.5"/>
+  <circle cx="64" cy="62" r="10.5" fill="#9d7bff" stroke="#f2f1f8" stroke-width="3.5"/>
+  <circle cx="64" cy="92" r="8.5" fill="#171625" stroke="#8b68ff" stroke-width="4.5"/>
+</svg>

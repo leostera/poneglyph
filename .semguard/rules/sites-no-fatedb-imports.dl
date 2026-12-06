@@ -1,4 +1,4 @@
-% The static landing site (`sites/fatedb.dev/`) has no bindings and must never import `fatedb` or `cloudflare:workers`.
+% The static landing site (`sites/fatedb.leostera.dev/`) has no bindings and must never import `fatedb` or `cloudflare:workers`.
 %
 % Keep the public landing page decoupled from the database package and Worker runtime internals.
 
@@ -8,5 +8,5 @@ forbidden_site_target(Target) :- ts:import(_, _, Target, _, _), startsWith(Targe
 forbidden_site_target(Target) :- ts:import(_, _, Target, _, _), Target = "cloudflare:workers".
 
 ts:import(File, _, Target, _, Line),
-startsWith(File, "sites/fatedb.dev/"),
+startsWith(File, "sites/"),
 forbidden_site_target(Target)

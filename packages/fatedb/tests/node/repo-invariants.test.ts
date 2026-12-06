@@ -2,7 +2,7 @@
 //   - Single root `bun.lock` (no nested lockfiles anywhere).
 //   - Workspace consumers depend on `fatedb` via `"workspace:*"`, never `file:` or `.tgz`.
 //   - Default `test`/`check` scripts stay offline (never invoke `deploy` or `smoke`).
-//   - `sites/fatedb.dev` stays a static landing page (no bindings, no `fatedb` dependency).
+//   - `sites/fatedb.leostera.dev` stays a static landing page (no bindings, no `fatedb` dependency).
 //   - Published `fatedb` runtime dependencies remain strictly limited to the Agents SDK MCP stack.
 //   - Markdown placement: outside `docs/rfds/` and benchmark `results/`, only standard repo docs
 //     (`README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `HACKING.md`, `LICENSE.md`) exist.
@@ -82,10 +82,10 @@ describe("repository invariants", () => {
     expect(names).toEqual(["@modelcontextprotocol/server", "agents", "zod"]);
   });
 
-  test("sites/fatedb.dev stays a static landing page with zero bindings and zero fatedb dependency", async () => {
+  test("sites/fatedb.leostera.dev stays a static landing page with zero bindings and zero fatedb dependency", async () => {
     const [pkgRaw, cfgRaw] = await Promise.all([
-      readFile(resolve(REPO_ROOT, "sites/fatedb.dev/package.json"), "utf8"),
-      readFile(resolve(REPO_ROOT, "sites/fatedb.dev/cloudflare.config.ts"), "utf8"),
+      readFile(resolve(REPO_ROOT, "sites/fatedb.leostera.dev/package.json"), "utf8"),
+      readFile(resolve(REPO_ROOT, "sites/fatedb.leostera.dev/cloudflare.config.ts"), "utf8"),
     ]);
     const pkg: unknown = JSON.parse(pkgRaw);
     expect(isRecord(pkg)).toBe(true);

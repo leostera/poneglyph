@@ -1,0 +1,239 @@
+import { INSTALLS, LINKS, PILLARS, USE_CASES, VERIFICATION, VERSION, WALKTHROUGH } from "./content.ts";
+
+export function esc(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+/** Lightweight, zero-dependency syntax painter for TS/Datalog/shell snippets. */
+export function paintCode(source: string): string {
+  return source
+    .split("\n")
+    .map((line) => paintLine(line))
+    .join("\n");
+}
+
+function paintLine(line: string): string {
+  const trimmed = line.trimStart();
+  if (trimmed.startsWith("//") || trimmed.startsWith("#")) {
+    return `<span class="tok-com">${esc(line)}</span>`;
+  }
+  if (trimmed.startsWith("$ ")) {
+    const idx = line.indexOf("$ ");
+    return `${esc(line.slice(0, idx))}<span class="tok-prompt">$</span> <span class="tok-cmd">${esc(line.slice(idx + 2))}</span>`;
+  }
+
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    const ch = line.charAt(i);
+    // Inline comment
+    if (ch === "/" && line.charAt(i + 1) === "/") {
+      out += `<span class="tok-com">${esc(line.slice(i))}</span>`;
+      break;
+    }
+    // Quoted strings
+    if (ch === '"' || ch === "'" || ch === "`") {
+      let j = i + 1;
+      while (j < line.length && line.charAt(j) !== ch) {
+        if (line.charAt(j) === "\\") j += 2;
+        else j += 1;
+      }
+      const end = j < line.length ? j + 1 : line.length;
+      out += `<span class="tok-str">${esc(line.slice(i, end))}</span>`;
+      i = end;
+      continue;
+    }
+    // Identifiers, keywords, Datalog predicates (ns:field), and capitalized Datalog variables
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i + 1;
+      while (j < line.length && /[A-Za-z0-9_:-]/.test(line.charAt(j))) j += 1;
+      const word = line.slice(i, j);
+      if (word.includes(":") && !word.endsWith(":")) {
+        out += `<span class="tok-pred">${esc(word)}</span>`;
+      } else if (KEYWORDS.has(word)) {
+        out += `<span class="tok-kw">${esc(word)}</span>`;
+      } else if (/^[A-Z][A-Za-z0-9_]*$/.test(word)) {
+        out += `<span class="tok-var">${esc(word)}</span>`;
+      } else {
+        out += esc(word);
+      }
+      i = j;
+      continue;
+    }
+    // Numbers
+    if (/[0-9]/.test(ch)) {
+      let j = i + 1;
+      while (j < line.length && /[0-9._]/.test(line.charAt(j))) j += 1;
+      out += `<span class="tok-num">${esc(line.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+    out += esc(ch);
+    i += 1;
+  }
+  return out;
+}
+
+const KEYWORDS = new Set([
+  "await",
+  "const",
+  "default",
+  "export",
+  "import",
+  "from",
+  "using",
+  "return",
+  "true",
+  "false",
+]);
+
+export function renderBody(): string {
+  const firstInstall = INSTALLS[0] ?? { id: "npx", label: "npx", cmd: "npx fatedb create my-db" };
+  const installTabs = INSTALLS.map(
+    (item, i) =>
+      `<button type="button" class="install-tab" data-install-cmd="${esc(item.cmd)}" aria-pressed="${String(i === 0)}">${esc(item.label)}</button>`,
+  ).join("");
+
+  const walkTabs = WALKTHROUGH.map(
+    (step, i) =>
+      `<button type="button" role="tab" id="walk-tab-${step.id}" aria-controls="walk-panel-${step.id}" aria-selected="${String(i === 0)}" tabindex="${i === 0 ? "0" : "-1"}"><span class="n">${i + 1}</span><span><b>${esc(step.name)}</b><small>${esc(step.caption)}</small></span></button>`,
+  ).join("\n          ");
+
+  const walkPanels = WALKTHROUGH.map(
+    (step, i) =>
+      `<figure class="panel" role="tabpanel" id="walk-panel-${step.id}" aria-labelledby="walk-tab-${step.id}"${i === 0 ? "" : " hidden"}>
+            <div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>${esc(step.title)}</span></div>
+            <pre><code>${paintCode(step.code)}</code></pre>
+          </figure>`,
+  ).join("\n          ");
+
+  const pillarsHtml = PILLARS.map(
+    (p) => `        <li class="pillar">
+          <span class="pillar-num" aria-hidden="true">${esc(p.num)}</span>
+          <div class="pillar-body">
+            <h3>${esc(p.title)}</h3>
+            <p class="pillar-lead">${esc(p.lead)}</p>
+            <p>${esc(p.detail)}</p>
+          </div>
+        </li>`,
+  ).join("\n");
+
+  const useCaseTabs = USE_CASES.map(
+    (uc, i) =>
+      `<button type="button" role="tab" class="uc-tab" id="uc-tab-${uc.id}" aria-controls="uc-panel-${uc.id}" aria-selected="${String(i === 0)}" tabindex="${i === 0 ? "0" : "-1"}">${esc(uc.label)}</button>`,
+  ).join("\n          ");
+
+  const useCasePanels = USE_CASES.map(
+    (uc, i) => `        <article class="uc-panel" role="tabpanel" id="uc-panel-${uc.id}" aria-labelledby="uc-tab-${uc.id}"${i === 0 ? "" : " hidden"}>
+          <div class="uc-copy">
+            <h3>${esc(uc.title)}</h3>
+            <p>${esc(uc.summary)}</p>
+            <p class="uc-why">${esc(uc.why)}</p>
+          </div>
+          <figure class="panel">
+            <div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>${esc(uc.titleBar)}</span></div>
+            <pre><code>${paintCode(uc.code)}</code></pre>
+          </figure>
+        </article>`,
+  ).join("\n");
+
+  return `<div class="page">
+  <header class="hero">
+    <img class="mark" src="/fatedb.svg" width="84" height="84" alt="" />
+    <h1 id="title">fatedb</h1>
+    <p class="tagline">a semantic graph database for your cloudflare account</p>
+    <p class="description">
+      Build knowledge graphs at Cloudflare scale with a real Datalog query language,
+      replayable projections to Workers, Queues, and R2, full self-hosted privacy,
+      and pay-as-you-go pricing.
+    </p>
+    <div class="actions">
+      <div class="install" aria-label="Create a FateDB instance">
+        <div class="install-tabs" role="group" aria-label="Package runner">${installTabs}</div>
+        <div class="install-cmd-wrap">
+          <code class="install-cmd">${esc(firstInstall.cmd)}</code>
+          <button type="button" class="install-copy" data-copy="${esc(firstInstall.cmd)}" data-toast="Command copied">Copy</button>
+          <p class="copy-toast" role="status" hidden></p>
+        </div>
+      </div>
+      <nav class="meta-links" aria-label="Project links">
+        <span>v${esc(VERSION)}</span>
+        <span aria-hidden="true">·</span>
+        <a href="${esc(LINKS.github)}">GitHub</a>
+        <span aria-hidden="true">·</span>
+        <a href="${esc(LINKS.npm)}">npm</a>
+        <span aria-hidden="true">·</span>
+        <a href="${esc(LINKS.rfds)}">RFDs</a>
+        <span aria-hidden="true">·</span>
+        <a href="/llms.txt">llms.txt</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="section" aria-labelledby="walkthrough-heading">
+      <h2 id="walkthrough-heading">A knowledge graph you own</h2>
+      <p class="section-intro">
+        Assert facts, traverse connections in Datalog, stream changes into Workers or R2 datasets,
+        and deploy the entire stack into your own Cloudflare account.
+      </p>
+      <div class="turn" data-tablist>
+        <div class="steps" role="tablist" aria-orientation="vertical" aria-label="Walkthrough steps">
+          ${walkTabs}
+        </div>
+        <div class="screen">
+          ${walkPanels}
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="why-heading">
+      <h2 id="why-heading">Why FateDB</h2>
+      <ol class="pillars">
+${pillarsHtml}
+      </ol>
+    </section>
+
+    <section class="section" aria-labelledby="use-cases-heading">
+      <h2 id="use-cases-heading">What you can build with it</h2>
+      <p class="section-intro">
+        Anywhere relationships evolve faster than rigid tables — and downstream systems need to react as the graph changes.
+      </p>
+      <div class="uc-wrap" data-tablist>
+        <div class="uc-tabs" role="tablist" aria-label="Use cases">
+          ${useCaseTabs}
+        </div>
+${useCasePanels}
+      </div>
+    </section>
+
+    <section class="section verify" aria-labelledby="verify-heading">
+      <h2 id="verify-heading">Verified before it ships</h2>
+      <p class="section-intro">
+        Distributed storage bugs hide in crashes, retries, splits, and cache windows.
+        FateDB models its core protocols in <a href="${esc(LINKS.spock)}">Spock</a>, proves them inductively with Z3,
+        and checks live workerd execution traces against every model on every build.
+      </p>
+      <ul class="stats">
+        <li><b>${VERIFICATION.specs}</b><span>Spock specs</span><small>protocols &amp; GC</small></li>
+        <li><b>${VERIFICATION.models}</b><span>checked models</span><small>incl. bug counterexamples</small></li>
+        <li><b>${VERIFICATION.proofs}</b><span>Z3 proofs</span><small>inductive invariants</small></li>
+        <li><b>${VERIFICATION.conformance}</b><span>trace conformance</span><small>closed-loop workerd</small></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>
+      MIT licensed · Built on Cloudflare Workers, Durable Objects &amp; R2 ·
+      <a href="${esc(LINKS.github)}">leostera/fatedb</a> ·
+      <a href="${esc(LINKS.spock)}">spock</a> ·
+      <a href="${esc(LINKS.semguard)}">semguard</a>
+    </p>
+  </footer>
+</div>`;
+}
