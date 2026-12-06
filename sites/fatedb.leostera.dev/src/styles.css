@@ -1168,6 +1168,19 @@ h1 {
   margin: 0;
 }
 
+.footer a {
+  color: var(--ink-2);
+  text-decoration: none;
+  transition: color 120ms ease;
+}
+
+.footer a:hover,
+.footer a:focus-visible {
+  color: var(--accent-soft);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* Responsive */
 @media (max-width: 900px) {
   .chapter-split,

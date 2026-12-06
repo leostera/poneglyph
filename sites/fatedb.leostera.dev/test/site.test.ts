@@ -49,7 +49,7 @@ describe("fatedb.leostera.dev", () => {
     expect(ONBOARD_PROMPT).toContain("/setup.md");
     expect(html).toContain(esc(ONBOARD_PROMPT));
     expect(html).toContain(CREATE_CMD);
-    expect(html).toContain("built with &lt;3 by @leostera at @cloudflare");
+    expect(html).toContain('built with &lt;3 by <a href="https://x.com/leostera" target="_blank" rel="noopener noreferrer">@leostera</a> at <a href="https://x.com/cloudflare" target="_blank" rel="noopener noreferrer">@cloudflare</a>');
     expect(html).not.toContain("Verified before it ships");
 
     for (const node of HERO_NODES) {

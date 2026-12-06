@@ -659,7 +659,7 @@ ${useCasePanels}
   </main>
 
   <footer class="footer">
-    <p>built with &lt;3 by @leostera at @cloudflare</p>
+    <p>built with &lt;3 by <a href="https://x.com/leostera" target="_blank" rel="noopener noreferrer">@leostera</a> at <a href="https://x.com/cloudflare" target="_blank" rel="noopener noreferrer">@cloudflare</a></p>
   </footer>
 </div>`;
 }
