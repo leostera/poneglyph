@@ -1,0 +1,63 @@
+// Datalog map-value canonical matching & AVE join equivalence
+// (packages/fatedb/src/datalog/value.ts: matchText / toSerdeValue).
+//
+// Two facts carry equal map values written with different key insertion orders (`{a:1,b:2}` and
+// `{b:2,a:1}`):
+//   - `CANONICAL_MAP_MATCH = false`: `matchText` preserves raw object insertion order, so the two
+//     equal maps fail to unify in a Datalog join even though LWW considers them identical tuples!
+//   - `CANONICAL_MAP_MATCH = true`: `matchText` and `toSerdeValue` sort map keys recursively,
+//     matching `canonicalValue()` so equal maps always unify.
+
+const CANONICAL_MAP_MATCH: Bool;
+
+struct State {
+    joined: Bool,
+    equal_maps_matched: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            joined: false,
+            equal_maps_matched: false,
+        }
+    }
+
+    action run_map_join(self) -> State {
+        require !self.joined;
+        Self {
+            joined: true,
+            equal_maps_matched: CANONICAL_MAP_MATCH,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.run_map_join(),
+            self.stutter(),
+        }
+    }
+
+    fn equal_maps_always_unify(self) -> Bool {
+        self.joined ==> self.equal_maps_matched
+    }
+}
+
+model fixed {
+    const CANONICAL_MAP_MATCH = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::equal_maps_always_unify];
+    inductive = [State::equal_maps_always_unify];
+    deadlock = false;
+}
+
+model raw_insertion_order_misses_map_join {
+    ..fixed;
+    const CANONICAL_MAP_MATCH = false;
+    expect = invariant(State::equal_maps_always_unify);
+}

@@ -1,0 +1,86 @@
+// Projection R2 sink tombstone monotonicity against slower older backfill batches
+// (packages/fatedb/src/storage/projection.ts: deliverR2).
+//
+// An entity is live at watermark 2 and retracted (tombstone `facts: []`) at watermark 5.
+// Live delivery writes the tombstone (`watermark = 5`) to R2 before a slower backfill batch for
+// watermark 2 attempts to write the older live document:
+//   - `GUARD_R2_TOMBSTONE = false`: the older backfill overwrites the tombstone, resurrecting the
+//     deleted entity in R2!
+//   - `GUARD_R2_TOMBSTONE = true`: `deliverR2` skips writing when `existing.watermark >= batch.watermark`,
+//     keeping the tombstone intact.
+
+const GUARD_R2_TOMBSTONE: Bool;
+
+struct State {
+    r2_wm: Int,
+    r2_deleted: Bool,
+    tombstone_written: Bool,
+    backfill_ran: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            r2_wm: 0,
+            r2_deleted: false,
+            tombstone_written: false,
+            backfill_ran: false,
+        }
+    }
+
+    action write_live_tombstone_wm5(self) -> State {
+        require !self.tombstone_written;
+        Self {
+            ..self,
+            r2_wm: 5,
+            r2_deleted: true,
+            tombstone_written: true,
+        }
+    }
+
+    action write_backfill_live_wm2(self) -> State {
+        require !self.backfill_ran;
+        let overwrite = !GUARD_R2_TOMBSTONE || self.r2_wm < 2;
+        Self {
+            ..self,
+            r2_wm: if overwrite { 2 } else { self.r2_wm },
+            r2_deleted: if overwrite { false } else { self.r2_deleted },
+            backfill_ran: true,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.write_live_tombstone_wm5(),
+            self.write_backfill_live_wm2(),
+            self.stutter(),
+        }
+    }
+
+    fn tombstone_never_resurrected(self) -> Bool {
+        self.tombstone_written ==> (self.r2_deleted && self.r2_wm >= 5)
+    }
+
+    fn shape(self) -> Bool {
+        self.r2_wm == 0 || self.r2_wm == 2 || self.r2_wm == 5
+    }
+}
+
+model fixed {
+    const GUARD_R2_TOMBSTONE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::tombstone_never_resurrected];
+    inductive = [State::tombstone_never_resurrected, State::shape];
+    deadlock = false;
+}
+
+model stale_backfill_resurrects_tombstone {
+    ..fixed;
+    const GUARD_R2_TOMBSTONE = false;
+    expect = invariant(State::tombstone_never_resurrected);
+}

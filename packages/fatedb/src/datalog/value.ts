@@ -83,8 +83,16 @@ function matchText(value: FactValue): string {
     case "list":
       return JSON.stringify(value.value.map(toSerdeValue));
     case "map":
-      return JSON.stringify(Object.fromEntries(Object.entries(value.value).map(([key, item]) => [key, toSerdeValue(item)])));
+      return JSON.stringify(canonicalMapEntries(value.value));
   }
+}
+
+function canonicalMapEntries(entries: Readonly<Record<string, FactValue>>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(entries)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, item]) => [key, toSerdeValue(item)]),
+  );
 }
 
 /** The item of a fact value that matched `match`: a list's first such item, or the value itself. */
@@ -116,6 +124,10 @@ function toSerdeValue(value: FactValue): unknown {
   switch (value.type) {
     case "null":
       return { type: "null" };
+    case "list":
+      return { type: "list", value: value.value.map(toSerdeValue) };
+    case "map":
+      return { type: "map", value: canonicalMapEntries(value.value) };
     default:
       return { type: value.type, value: value.value };
   }

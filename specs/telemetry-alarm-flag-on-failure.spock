@@ -1,0 +1,95 @@
+// TelemetryDO alarm-scheduled flag recovery after a transient alarm scheduling failure
+// (packages/fatedb/src/server/telemetry-do.ts).
+//
+// On `ingest()`, if `this.alarms.persist(...)` throws a transient storage error:
+//   - `SET_FLAG_AFTER_SCHEDULE = false`: setting `persistScheduled = true` before `await` leaves
+//     the flag stuck `true` after failure, so later `ingest()` calls never reschedule persistence!
+//   - `SET_FLAG_AFTER_SCHEDULE = true`: setting `persistScheduled = true` only after `await`
+//     succeeds ensures the next `ingest()` schedules the persist alarm cleanly.
+
+const SET_FLAG_AFTER_SCHEDULE: Bool;
+
+struct State {
+    storage_healthy: Bool,
+    flag_set: Bool,
+    alarm_armed: Bool,
+    second_ingest_done: Bool,
+    pending_stranded: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            storage_healthy: false,
+            flag_set: false,
+            alarm_armed: false,
+            second_ingest_done: false,
+            pending_stranded: false,
+        }
+    }
+
+    action first_ingest_fails_schedule(self) -> State {
+        require !self.storage_healthy && !self.flag_set && !self.second_ingest_done;
+        Self {
+            ..self,
+            flag_set: !SET_FLAG_AFTER_SCHEDULE,
+            alarm_armed: false,
+        }
+    }
+
+    action storage_recovers(self) -> State {
+        require !self.storage_healthy;
+        Self {
+            ..self,
+            storage_healthy: true,
+        }
+    }
+
+    action second_ingest_when_healthy(self) -> State {
+        require self.storage_healthy && !self.second_ingest_done;
+        let armed = self.alarm_armed || !self.flag_set;
+        Self {
+            ..self,
+            flag_set: true,
+            alarm_armed: armed,
+            second_ingest_done: true,
+            pending_stranded: !armed,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.first_ingest_fails_schedule(),
+            self.storage_recovers(),
+            self.second_ingest_when_healthy(),
+            self.stutter(),
+        }
+    }
+
+    fn healthy_ingest_always_arms_alarm(self) -> Bool {
+        !self.pending_stranded
+    }
+
+    fn shape(self) -> Bool {
+        SET_FLAG_AFTER_SCHEDULE ==> (self.flag_set ==> self.alarm_armed)
+    }
+}
+
+model fixed {
+    const SET_FLAG_AFTER_SCHEDULE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::healthy_ingest_always_arms_alarm];
+    inductive = [State::healthy_ingest_always_arms_alarm, State::shape];
+    deadlock = false;
+}
+
+model stuck_flag_strands_telemetry {
+    ..fixed;
+    const SET_FLAG_AFTER_SCHEDULE = false;
+    expect = invariant(State::healthy_ingest_always_arms_alarm);
+}

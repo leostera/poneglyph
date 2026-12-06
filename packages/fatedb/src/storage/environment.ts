@@ -259,12 +259,14 @@ export interface TelemetryRpc extends Rpc.DurableObjectBranded {
     by: ObservabilityDimension | null;
     filters: ObservabilityFilters;
     allowedGraphs: readonly string[] | "*";
+    deniedGraphs?: readonly string[];
     now?: number;
   }>): Promise<TrafficResponse>;
   queryQueries(input: Readonly<{
     range: ObservabilityRange;
     filters: ObservabilityFilters;
     allowedGraphs: readonly string[] | "*";
+    deniedGraphs?: readonly string[];
     now?: number;
   }>): Promise<QueryStatsResponse>;
   /** Flushes pending in-memory deltas and prunes expired buckets through DurabilityAlarms. */

@@ -1,0 +1,90 @@
+// Concurrent session read-token merge commutativity & partition-set preservation
+// (packages/fatedb/src/domain/read-token.ts: mergeReadTokens).
+//
+// Two concurrent writes in the same session hit Partition 0 (ts = 10) and Partition 1 (ts = 12).
+// Their responses arrive in either order:
+//   - `UNION_PARTITIONS = false`: last-response-wins overwrites `partitions` with only `[0]` when
+//     the slower Partition-0 response arrives second, losing read-your-writes for Partition 1!
+//   - `UNION_PARTITIONS = true`: `mergeReadTokens` takes `max(after)` and union of `partitions`,
+//     preserving both Partition 0 and Partition 1 regardless of arrival order.
+
+const UNION_PARTITIONS: Bool;
+
+struct State {
+    resp0_arrived: Bool,
+    resp1_arrived: Bool,
+    has_p0: Bool,
+    has_p1: Bool,
+    after: Int,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            resp0_arrived: false,
+            resp1_arrived: false,
+            has_p0: false,
+            has_p1: false,
+            after: 0,
+        }
+    }
+
+    action receive_p1_response(self) -> State {
+        require !self.resp1_arrived;
+        Self {
+            ..self,
+            resp1_arrived: true,
+            has_p0: if UNION_PARTITIONS { self.has_p0 } else { false },
+            has_p1: true,
+            after: if self.after > 12 { self.after } else { 12 },
+        }
+    }
+
+    action receive_p0_response(self) -> State {
+        require !self.resp0_arrived;
+        Self {
+            ..self,
+            resp0_arrived: true,
+            has_p0: true,
+            has_p1: if UNION_PARTITIONS { self.has_p1 } else { false },
+            after: if self.after > 10 { self.after } else { 10 },
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.receive_p1_response(),
+            self.receive_p0_response(),
+            self.stutter(),
+        }
+    }
+
+    fn both_responses_keep_both_partitions(self) -> Bool {
+        (self.resp0_arrived && self.resp1_arrived) ==> (self.has_p0 && self.has_p1 && self.after == 12)
+    }
+
+    fn shape(self) -> Bool {
+        (self.after == 0 || self.after == 10 || self.after == 12)
+            && (self.resp1_arrived ==> self.after == 12)
+            && (UNION_PARTITIONS ==> (self.resp0_arrived == self.has_p0 && self.resp1_arrived == self.has_p1))
+    }
+}
+
+model fixed {
+    const UNION_PARTITIONS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::both_responses_keep_both_partitions];
+    inductive = [State::both_responses_keep_both_partitions, State::shape];
+    deadlock = false;
+}
+
+model overwrite_drops_earlier_partition {
+    ..fixed;
+    const UNION_PARTITIONS = false;
+    expect = invariant(State::both_responses_keep_both_partitions);
+}

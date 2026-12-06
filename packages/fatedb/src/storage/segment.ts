@@ -102,14 +102,16 @@ export function aveEntriesOf(f: IndexedFact): AveEntry[] {
   return [...counts.values()].map(({ dv, count }) => ({ dv, count, fact: f }));
 }
 
-// Truncated bounds stay bounds: a prefix of the first key is not above it, and a prefix followed by
-// U+FFFF is not below the last key (unless the cut-off part holds U+FFFF, so then it is kept whole).
+// Truncated bounds stay bounds and preserve monotonicity: a prefix of the first key is not above
+// it, and a prefix followed by U+FFFF is not below the last key (unless the cut-off character at
+// index BOUND_CHARS is itself U+FFFF, in which case keeping the full key stays >= every shorter
+// or non-U+FFFF-at-BOUND_CHARS predecessor; specs/segment-hibound-monotonicity.spock).
 function loBound(key: string): string {
   return key.length <= BOUND_CHARS ? key : key.slice(0, BOUND_CHARS);
 }
 
 function hiBound(key: string): string {
-  return key.length <= BOUND_CHARS || key.slice(BOUND_CHARS).includes("\uffff") ? key : `${key.slice(0, BOUND_CHARS)}\uffff`;
+  return key.length <= BOUND_CHARS || key.charCodeAt(BOUND_CHARS) === 0xffff ? key : `${key.slice(0, BOUND_CHARS)}\uffff`;
 }
 
 /** Whether a block whose keys lie in [lo, hi] may hold a key starting with `prefix`. */
@@ -268,7 +270,9 @@ export function encodeSegment(facts: readonly IndexedFact[], watermark: number):
   };
   const eavBlocks = blocks(eav, (row) => toWire(row.f));
   const aveBlocks = blocks(ave, (row) => [DV_KINDS.indexOf(row.e.dv.type), row.e.dv.value, row.e.count, toWire(row.e.fact)]);
-  let minEpoch = Infinity, maxEpoch = -Infinity;
+  // Default empty segments to finite watermark bounds so JSON serialization round-trips (specs/segment-empty-epoch-bounds.spock).
+  let minEpoch = facts.length === 0 ? watermark : Infinity;
+  let maxEpoch = facts.length === 0 ? watermark : -Infinity;
   for (const f of facts) {
     const e = epochOf(f.ts);
     if (e < minEpoch) minEpoch = e;

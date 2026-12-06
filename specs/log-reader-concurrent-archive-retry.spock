@@ -1,0 +1,106 @@
+// Partition log reader restarting cleanly when SQL rows are archived mid-scan
+// (packages/fatedb/src/storage/log.ts: readPartitionLog).
+//
+// While `readPartitionLog` is reading SQL pages after chunk 1 (`last = 10`), the partition
+// archives rows `11..20` to R2 and deletes them from SQLite (`archived = 20`, first SQL row = 21):
+//   - `RETRY_ON_ARCHIVE = false`: seeing `next = 21 != after + 1` throws a false gap error instead
+//     of re-reading from chunks!
+//   - `RETRY_ON_ARCHIVE = true`: because `page.archived > after`, the reader restarts from R2
+//     chunks and reads all rows `1..25` continuously with zero gaps and zero duplicates.
+
+const RETRY_ON_ARCHIVE: Bool;
+
+struct State {
+    archived_mid_scan: Bool,
+    // 0 = start, 1 = read_chunk1, 2 = hit_archived_gap, 3 = done_complete, 4 = false_error
+    phase: Int,
+    read_all_contiguous: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            archived_mid_scan: false,
+            phase: 0,
+            read_all_contiguous: false,
+        }
+    }
+
+    action read_initial_chunk(self) -> State {
+        require self.phase == 0;
+        Self {
+            ..self,
+            phase: 1,
+        }
+    }
+
+    action partition_archives_rows(self) -> State {
+        require self.phase == 1 && !self.archived_mid_scan;
+        Self {
+            ..self,
+            archived_mid_scan: true,
+        }
+    }
+
+    action scan_sql_page(self) -> State {
+        require self.phase == 1;
+        if self.archived_mid_scan {
+            Self {
+                ..self,
+                phase: if RETRY_ON_ARCHIVE { 2 } else { 4 },
+            }
+        } else {
+            Self {
+                ..self,
+                phase: 3,
+                read_all_contiguous: true,
+            }
+        }
+    }
+
+    action restart_from_chunks(self) -> State {
+        require self.phase == 2;
+        Self {
+            ..self,
+            phase: 3,
+            read_all_contiguous: true,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.read_initial_chunk(),
+            self.partition_archives_rows(),
+            self.scan_sql_page(),
+            self.restart_from_chunks(),
+            self.stutter(),
+        }
+    }
+
+    fn archive_never_causes_false_gap(self) -> Bool {
+        self.phase != 4
+    }
+
+    fn shape(self) -> Bool {
+        self.phase >= 0 && self.phase <= 4
+    }
+}
+
+model fixed {
+    const RETRY_ON_ARCHIVE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::archive_never_causes_false_gap];
+    inductive = [State::archive_never_causes_false_gap, State::shape];
+    deadlock = false;
+}
+
+model archive_throws_false_gap {
+    ..fixed;
+    const RETRY_ON_ARCHIVE = false;
+    expect = invariant(State::archive_never_causes_false_gap);
+}

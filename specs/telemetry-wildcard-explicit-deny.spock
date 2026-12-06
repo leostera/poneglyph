@@ -1,0 +1,66 @@
+// Telemetry observability authorization with wildcard `"*"` + explicit per-graph denial
+// (packages/fatedb/src/server/admin.ts & server/telemetry-do.ts).
+//
+// A client has `{"*": ["read", "write"], "secret": []}`. Traffic and query-shape telemetry exist
+// for both `"public"` and `"secret"`:
+//   - `ENFORCE_DENIED_GRAPHS = false`: `readableGraphsFor` returns `"*"`, leaking `"secret"`'s
+//     traffic metrics and raw Datalog query examples!
+//   - `ENFORCE_DENIED_GRAPHS = true`: `deniedGraphs: ["secret"]` is passed to `TelemetryDO` and
+//     `allowGraph` filters out `"secret"` from both persisted SQL and staged in-memory cells.
+
+const ENFORCE_DENIED_GRAPHS: Bool;
+
+struct State {
+    queried: Bool,
+    public_visible: Bool,
+    secret_leaked: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            queried: false,
+            public_visible: false,
+            secret_leaked: false,
+        }
+    }
+
+    action query_observability(self) -> State {
+        require !self.queried;
+        Self {
+            queried: true,
+            public_visible: true,
+            secret_leaked: !ENFORCE_DENIED_GRAPHS,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.query_observability(),
+            self.stutter(),
+        }
+    }
+
+    fn explicitly_denied_graph_never_leaks(self) -> Bool {
+        !self.secret_leaked
+    }
+}
+
+model fixed {
+    const ENFORCE_DENIED_GRAPHS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::explicitly_denied_graph_never_leaks];
+    inductive = [State::explicitly_denied_graph_never_leaks];
+    deadlock = false;
+}
+
+model wildcard_telemetry_leaks_denied_graph {
+    ..fixed;
+    const ENFORCE_DENIED_GRAPHS = false;
+    expect = invariant(State::explicitly_denied_graph_never_leaks);
+}

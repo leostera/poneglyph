@@ -1,0 +1,62 @@
+// Empty segment header finite epoch encoding
+// (packages/fatedb/src/storage/segment.ts: encodeSegment / parseHeader).
+//
+// Encoding an empty fact slice (`facts.length == 0`):
+//   - `FINITE_EMPTY_EPOCHS = false`: `minEpoch = Infinity`, `maxEpoch = -Infinity` serialize to
+//     JSON `null`, causing `parseHeader` to fail on round-trip!
+//   - `FINITE_EMPTY_EPOCHS = true`: empty segments default `minEpoch = watermark`,
+//     `maxEpoch = watermark`, preserving JSON round-trip validity.
+
+const FINITE_EMPTY_EPOCHS: Bool;
+
+struct State {
+    encoded: Bool,
+    header_valid: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            encoded: false,
+            header_valid: true,
+        }
+    }
+
+    action encode_empty_segment(self) -> State {
+        require !self.encoded;
+        Self {
+            encoded: true,
+            header_valid: FINITE_EMPTY_EPOCHS,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.encode_empty_segment(),
+            self.stutter(),
+        }
+    }
+
+    fn encoded_header_round_trips(self) -> Bool {
+        self.header_valid
+    }
+}
+
+model fixed {
+    const FINITE_EMPTY_EPOCHS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::encoded_header_round_trips];
+    inductive = [State::encoded_header_round_trips];
+    deadlock = false;
+}
+
+model infinity_epochs_break_header_parse {
+    ..fixed;
+    const FINITE_EMPTY_EPOCHS = false;
+    expect = invariant(State::encoded_header_round_trips);
+}

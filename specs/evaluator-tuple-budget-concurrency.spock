@@ -1,0 +1,118 @@
+// SegmentFactSource concurrent tuple-budget reservation & finally-block release
+// (packages/fatedb/src/storage/source.ts: SegmentFactSource.read).
+//
+// Two concurrent scans each reserve `surely = 60` tuples against budget `MAX = 100`:
+//   - `RESERVE_AND_RELEASE = false`: without reserving `this.reading` before awaiting R2 block
+//     reads, both scans pass the check (`0 + 60 <= 100`) and read 120 tuples over budget!
+//   - `RESERVE_AND_RELEASE = true`: the first scan reserves `reading += 60` (and releases it in
+//     `finally`), so the second concurrent scan sees `60 + 60 > 100` and rejects immediately before
+//     reading R2 blocks.
+
+const RESERVE_AND_RELEASE: Bool;
+
+struct State {
+    // 0 = idle, 1 = reading_blocks, 2 = rejected, 3 = done
+    s1: Int,
+    s2: Int,
+    reading: Int,
+    tuples_read: Int,
+    exceeded_budget: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            s1: 0,
+            s2: 0,
+            reading: 0,
+            tuples_read: 0,
+            exceeded_budget: false,
+        }
+    }
+
+    action s1_start(self) -> State {
+        require self.s1 == 0;
+        let est = if RESERVE_AND_RELEASE { self.tuples_read + self.reading + 60 } else { self.tuples_read + 60 };
+        if est > 100 {
+            Self { ..self, s1: 2 }
+        } else {
+            Self { ..self, s1: 1, reading: if RESERVE_AND_RELEASE { self.reading + 60 } else { self.reading } }
+        }
+    }
+
+    action s2_start(self) -> State {
+        require self.s2 == 0;
+        let est = if RESERVE_AND_RELEASE { self.tuples_read + self.reading + 60 } else { self.tuples_read + 60 };
+        if est > 100 {
+            Self { ..self, s2: 2 }
+        } else {
+            Self { ..self, s2: 1, reading: if RESERVE_AND_RELEASE { self.reading + 60 } else { self.reading } }
+        }
+    }
+
+    action s1_finish(self) -> State {
+        require self.s1 == 1;
+        let next_read = self.tuples_read + 60;
+        Self {
+            ..self,
+            s1: 3,
+            reading: if RESERVE_AND_RELEASE { self.reading - 60 } else { self.reading },
+            tuples_read: next_read,
+            exceeded_budget: self.exceeded_budget || next_read > 100,
+        }
+    }
+
+    action s2_finish(self) -> State {
+        require self.s2 == 1;
+        let next_read = self.tuples_read + 60;
+        Self {
+            ..self,
+            s2: 3,
+            reading: if RESERVE_AND_RELEASE { self.reading - 60 } else { self.reading },
+            tuples_read: next_read,
+            exceeded_budget: self.exceeded_budget || next_read > 100,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.s1_start(),
+            self.s2_start(),
+            self.s1_finish(),
+            self.s2_finish(),
+            self.stutter(),
+        }
+    }
+
+    fn budget_respected(self) -> Bool {
+        !self.exceeded_budget
+    }
+
+    fn shape(self) -> Bool {
+        self.s1 >= 0 && self.s1 <= 3 && self.s2 >= 0 && self.s2 <= 3
+            && (RESERVE_AND_RELEASE ==> (
+                self.reading == (if self.s1 == 1 { 60 } else { 0 }) + (if self.s2 == 1 { 60 } else { 0 })
+                && self.tuples_read == (if self.s1 == 3 { 60 } else { 0 }) + (if self.s2 == 3 { 60 } else { 0 })
+                && self.tuples_read + self.reading <= 100
+            ))
+    }
+}
+
+model fixed {
+    const RESERVE_AND_RELEASE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::budget_respected];
+    inductive = [State::budget_respected, State::shape];
+    deadlock = false;
+}
+
+model unreserved_concurrent_scans_exceed_budget {
+    ..fixed;
+    const RESERVE_AND_RELEASE = false;
+    expect = invariant(State::budget_respected);
+}

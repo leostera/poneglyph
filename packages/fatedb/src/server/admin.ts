@@ -15,6 +15,7 @@ import type {
   ObservabilityDimension, ObservabilityFilters, ObservabilityRange, QueryStatsResponse, TrafficResponse,
 } from "../telemetry/model.js";
 import { epochEndMs } from "../storage/keys.js";
+import { canonicalValue } from "../storage/facts.js";
 import type { FlushStat } from "../storage/shard.js";
 import { projectionStub, telemetryStub, type StorageEnv } from "../storage/environment.js";
 import { flushTelemetry } from "./telemetry.js";
@@ -362,7 +363,7 @@ export async function describeTerm(env: AdminEnv, clientId: string, graphId: str
     for (const row of facts.rows) {
       const value = row[key];
       if (value === undefined) continue;
-      const k = JSON.stringify(value), entry = seen.get(k);
+      const k = canonicalValue(value), entry = seen.get(k);
       if (entry === undefined) seen.set(k, { value, n: 1 });
       else entry.n++;
     }
@@ -571,17 +572,25 @@ export async function discardProjectionDeadLetters(
   });
 }
 
-function readableGraphsFor(env: AdminEnv, clientId: string): readonly string[] | "*" {
+function readableGraphsFor(env: AdminEnv, clientId: string): Readonly<{ allowed: readonly string[] | "*"; denied: readonly string[] }> {
   const clientGrants = parseGrants(env.GRAPH_GRANTS).get(clientId);
-  if (clientGrants === undefined) return [];
+  if (clientGrants === undefined) return { allowed: [], denied: [] };
   const wildcard = clientGrants.get(ALL_GRAPHS);
-  if (wildcard !== undefined && wildcard.includes("read")) return "*";
+  if (wildcard !== undefined && wildcard.includes("read")) {
+    // Honor explicit per-graph denials (e.g. `"secret": []`) even under wildcard `"*"`
+    // (specs/telemetry-wildcard-explicit-deny.spock).
+    const denied: string[] = [];
+    for (const [graph, perms] of clientGrants) {
+      if (graph !== ALL_GRAPHS && !perms.includes("read")) denied.push(graph);
+    }
+    return { allowed: "*", denied };
+  }
   const allowed: string[] = [];
   for (const [graph, perms] of clientGrants) {
     if (graph !== ALL_GRAPHS && perms.includes("read")) allowed.push(graph);
   }
   if (allowed.length > 0) allowed.push("_instance");
-  return allowed;
+  return { allowed, denied: [] };
 }
 
 /** Traffic rollups for the graphs this client may read, or null when telemetry is not bound. */
@@ -595,7 +604,8 @@ export async function trafficStats(
   const stub = telemetryStub(env);
   if (stub === null) return null;
   await flushTelemetry(env);
-  return stub.queryTraffic({ range, by, filters, allowedGraphs: readableGraphsFor(env, clientId) });
+  const { allowed, denied } = readableGraphsFor(env, clientId);
+  return stub.queryTraffic({ range, by, filters, allowedGraphs: allowed, ...(denied.length === 0 ? {} : { deniedGraphs: denied }) });
 }
 
 /** Query-shape rollups for the graphs this client may read, or null when telemetry is not bound. */
@@ -608,5 +618,6 @@ export async function queryShapeStats(
   const stub = telemetryStub(env);
   if (stub === null) return null;
   await flushTelemetry(env);
-  return stub.queryQueries({ range, filters, allowedGraphs: readableGraphsFor(env, clientId) });
+  const { allowed, denied } = readableGraphsFor(env, clientId);
+  return stub.queryQueries({ range, filters, allowedGraphs: allowed, ...(denied.length === 0 ? {} : { deniedGraphs: denied }) });
 }

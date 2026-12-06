@@ -1,0 +1,72 @@
+// Segment block upper-bound monotonicity & binary search completeness
+// (packages/fatedb/src/storage/segment.ts: hiBound & blocksFor).
+//
+// Block 0 ends with `a*120 + "a"`, Block 1 ends with `a*120 + "d\uffff"`, Block 2 contains
+// `a*120 + "e"`:
+//   - `MONOTONIC_HI_BOUND = false`: `key.slice(120).includes("\uffff")` makes `hi(Block 0) =
+//     a*120 + "\uffff" > a*120 + "d\uffff" = hi(Block 1)`, breaking monotonicity so `blocksFor()`
+//     stops at Block 1 (`hi1 < prefix`) and silently drops Block 2!
+//   - `MONOTONIC_HI_BOUND = true`: `key.charCodeAt(120) === 0xffff` preserves `hi0 <= hi1 <= hi2`,
+//     so `blocksFor()` returns Block 2 and finds `a*120 + "e"`.
+
+const MONOTONIC_HI_BOUND: Bool;
+
+struct State {
+    // 0 = idle, 1 = searched
+    phase: Int,
+    hi0_gt_hi1: Bool,
+    block2_found: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            phase: 0,
+            hi0_gt_hi1: false,
+            block2_found: false,
+        }
+    }
+
+    action search_block2_prefix(self) -> State {
+        require self.phase == 0;
+        Self {
+            phase: 1,
+            hi0_gt_hi1: !MONOTONIC_HI_BOUND,
+            block2_found: MONOTONIC_HI_BOUND,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.search_block2_prefix(),
+            self.stutter(),
+        }
+    }
+
+    fn blocks_for_finds_matching_block(self) -> Bool {
+        self.phase == 1 ==> (!self.hi0_gt_hi1 && self.block2_found)
+    }
+
+    fn shape(self) -> Bool {
+        self.phase == 0 || self.phase == 1
+    }
+}
+
+model fixed {
+    const MONOTONIC_HI_BOUND = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::blocks_for_finds_matching_block];
+    inductive = [State::blocks_for_finds_matching_block, State::shape];
+    deadlock = false;
+}
+
+model non_monotonic_hibound_drops_block {
+    ..fixed;
+    const MONOTONIC_HI_BOUND = false;
+    expect = invariant(State::blocks_for_finds_matching_block);
+}

@@ -1,0 +1,61 @@
+// Console schema `inverseFunctional` shared-value detection for map values
+// (packages/fatedb/src/server/admin.ts: describeTerm).
+//
+// Two entities hold equal map values with different key orders on an `inverseFunctional` field:
+//   - `USE_CANONICAL_VALUE = false`: keying on `JSON.stringify(value)` treats `{a:1,b:2}` and
+//     `{b:2,a:1}` as distinct, silently missing the inverse-functional violation!
+//   - `USE_CANONICAL_VALUE = true`: keying on `canonicalValue(value)` detects the shared value.
+
+const USE_CANONICAL_VALUE: Bool;
+
+struct State {
+    checked: Bool,
+    violation_detected: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            checked: false,
+            violation_detected: false,
+        }
+    }
+
+    action check_inverse_functional(self) -> State {
+        require !self.checked;
+        Self {
+            checked: true,
+            violation_detected: USE_CANONICAL_VALUE,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.check_inverse_functional(),
+            self.stutter(),
+        }
+    }
+
+    fn shared_equal_maps_detected(self) -> Bool {
+        self.checked ==> self.violation_detected
+    }
+}
+
+model fixed {
+    const USE_CANONICAL_VALUE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::shared_equal_maps_detected];
+    inductive = [State::shared_equal_maps_detected];
+    deadlock = false;
+}
+
+model raw_json_misses_shared_map {
+    ..fixed;
+    const USE_CANONICAL_VALUE = false;
+    expect = invariant(State::shared_equal_maps_detected);
+}

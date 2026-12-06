@@ -101,7 +101,8 @@ function mergeClients(existing: readonly string[], incoming: readonly string[]):
   return [...seen];
 }
 
-function allowGraph(graph: string, allowed: readonly string[] | "*"): boolean {
+function allowGraph(graph: string, allowed: readonly string[] | "*", denied?: readonly string[]): boolean {
+  if (denied !== undefined && denied.includes(graph)) return false;
   return allowed === "*" || allowed.includes(graph);
 }
 
@@ -189,13 +190,14 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
       this.flushPending();
     }
     // Delegate alarm lifecycle to DurabilityAlarms (specs/telemetry-running-alarm.spock):
-    // if `persist` is already running, scheduling a replacement executes after it settles.
+    // set scheduled flags only after awaiting alarm registration so transient errors never strand
+    // pending deltas (specs/telemetry-alarm-flag-on-failure.spock).
     if (this.hasPending() && !this.persistScheduled) {
-      this.persistScheduled = true;
       await this.alarms.persist(Date.now() + PERSIST_EVERY_MS);
+      this.persistScheduled = true;
     } else if (!this.pruneScheduled) {
-      this.pruneScheduled = true;
       await this.alarms.prune(Date.now() + PRUNE_EVERY_MS);
+      this.pruneScheduled = true;
     }
   }
 
@@ -204,6 +206,7 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
     by: ObservabilityDimension | null;
     filters: ObservabilityFilters;
     allowedGraphs: readonly string[] | "*";
+    deniedGraphs?: readonly string[];
     now?: number;
   }>): Promise<TrafficResponse> {
     const now = input.now ?? Date.now();
@@ -216,7 +219,7 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
 
     const cells: TrafficCellDelta[] = [];
     for (const row of rows) {
-      if (!allowGraph(row.graph, input.allowedGraphs)) continue;
+      if (!allowGraph(row.graph, input.allowedGraphs, input.deniedGraphs)) continue;
       if (!isObservabilityOutcome(row.outcome)) continue;
       cells.push({
         at: row.bucket,
@@ -231,7 +234,7 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
     }
     for (const pending of this.pendingTraffic.values()) {
       if (pending.tier !== tier || pending.bucket < from || pending.bucket >= to) continue;
-      if (!allowGraph(pending.graph, input.allowedGraphs)) continue;
+      if (!allowGraph(pending.graph, input.allowedGraphs, input.deniedGraphs)) continue;
       cells.push({
         at: pending.bucket,
         graph: pending.graph,
@@ -250,6 +253,7 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
     range: ObservabilityRange;
     filters: ObservabilityFilters;
     allowedGraphs: readonly string[] | "*";
+    deniedGraphs?: readonly string[];
     now?: number;
   }>): Promise<QueryStatsResponse> {
     const now = input.now ?? Date.now();
@@ -262,7 +266,7 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
 
     const cells: QueryShapeDelta[] = [];
     for (const row of rows) {
-      if (!allowGraph(row.graph, input.allowedGraphs)) continue;
+      if (!allowGraph(row.graph, input.allowedGraphs, input.deniedGraphs)) continue;
       cells.push({
         at: row.bucket,
         id: row.shape_id,
@@ -280,7 +284,7 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
     }
     for (const pending of this.pendingQueries.values()) {
       if (pending.tier !== tier || pending.bucket < from || pending.bucket >= to) continue;
-      if (!allowGraph(pending.graph, input.allowedGraphs)) continue;
+      if (!allowGraph(pending.graph, input.allowedGraphs, input.deniedGraphs)) continue;
       cells.push({
         at: pending.bucket,
         id: pending.id,
@@ -317,12 +321,12 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
     this.persistScheduled = false;
     if (this.hasPending()) this.flushPending();
     if (this.hasPending()) {
-      this.persistScheduled = true;
       await this.alarms.persist(Date.now() + PERSIST_EVERY_MS);
+      this.persistScheduled = true;
     }
     if (!this.pruneScheduled && this.hasStoredRows()) {
-      this.pruneScheduled = true;
       await this.alarms.prune(Date.now() + PRUNE_EVERY_MS);
+      this.pruneScheduled = true;
     }
   }
 
@@ -336,8 +340,8 @@ export class TelemetryDO extends DurableObject<StorageEnv> implements TelemetryR
       this.sql.exec("DELETE FROM query_cells WHERE (tier = ? AND bucket < ?) OR (tier = ? AND bucket < ?)", FINE_TIER, fineCutoff, COARSE_TIER, coarseCutoff);
     });
     if (this.hasStoredRows()) {
-      this.pruneScheduled = true;
       await this.alarms.prune(Date.now() + PRUNE_EVERY_MS);
+      this.pruneScheduled = true;
     }
   }
 

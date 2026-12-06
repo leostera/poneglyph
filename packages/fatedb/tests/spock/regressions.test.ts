@@ -20,7 +20,8 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { createTrace } from "vitest-spock";
-import { projectionStub, rootStub, shardStub } from "../../src/storage/environment.js";
+import { projectionStub, rootStub, shardStub, telemetryStub } from "../../src/storage/environment.js";
+import { queryShapeStats, trafficStats, type AdminEnv } from "../../src/server/admin.js";
 import { epochOf, firstTsOf } from "../../src/storage/keys.js";
 import { writeLogChunk } from "../../src/storage/log.js";
 import { readManifest } from "../../src/storage/manifest.js";
@@ -490,5 +491,48 @@ describe("spock campaign regressions (worker)", () => {
     } finally {
       clock.restore();
     }
+  });
+
+  it("specs/telemetry-wildcard-explicit-deny.spock & telemetry-alarm-flag-on-failure.spock: wildcard telemetry respects explicit per-graph denial", async () => {
+    const tel = telemetryStub(testEnv);
+    if (tel === null) throw new Error("TELEMETRY binding missing in worker test env");
+    const now = Date.now();
+    await tel.ingest({
+      traffic: [
+        { at: now, graph: "pub-graph", client: "app", operation: "query", outcome: "ok", count: 3, facts: 0, hist: [0, 3] },
+        { at: now, graph: "secret-graph", client: "app", operation: "query", outcome: "ok", count: 7, facts: 0, hist: [0, 7] },
+      ],
+      queries: [
+        { at: now, id: "q1", graph: "pub-graph", datalog: "app:x(E, V)", example: "app:x(E, V)", clients: ["app"], calls: 3, errors: 0, totalMs: 6, rows: 3, tuples: 3, hist: [0, 3] },
+        { at: now, id: "q2", graph: "secret-graph", datalog: "app:secret(E, V)", example: "app:secret(E, V)", clients: ["app"], calls: 7, errors: 0, totalMs: 14, rows: 7, tuples: 7, hist: [0, 7] },
+      ],
+    });
+    const adminEnv: AdminEnv = {
+      ...testEnv,
+      GRAPH_GRANTS: { console: { "*": ["read", "write"], "secret-graph": [] } },
+    };
+    const traffic = await trafficStats(adminEnv, "console", "15m", "graph", {});
+    expect(traffic?.groups.some((g) => g.key === "pub-graph")).toBe(true);
+    expect(traffic?.groups.some((g) => g.key === "secret-graph")).toBe(false);
+
+    const queries = await queryShapeStats(adminEnv, "console", "15m", {});
+    expect(queries?.queries.some((q) => q.graph === "pub-graph")).toBe(true);
+    expect(queries?.queries.some((q) => q.graph === "secret-graph")).toBe(false);
+
+    const denyTrace = createTrace({ queried: false, public_visible: false, secret_leaked: false })
+      .step("query_observability", { queried: true, public_visible: true, secret_leaked: false });
+    await expect(denyTrace).toConformTo("specs/telemetry-wildcard-explicit-deny.spock", { model: "fixed" });
+
+    const flagTrace = createTrace({
+      storage_healthy: false,
+      flag_set: false,
+      alarm_armed: false,
+      second_ingest_done: false,
+      pending_stranded: false,
+    })
+      .step("first_ingest_fails_schedule", { flag_set: false, alarm_armed: false })
+      .step("storage_recovers", { storage_healthy: true })
+      .step("second_ingest_when_healthy", { flag_set: true, alarm_armed: true, second_ingest_done: true, pending_stranded: false });
+    await expect(flagTrace).toConformTo("specs/telemetry-alarm-flag-on-failure.spock", { model: "fixed" });
   });
 });

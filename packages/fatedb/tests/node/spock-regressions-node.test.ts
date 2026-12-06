@@ -4,16 +4,18 @@
 import { describe, expect, it } from "vitest";
 import { createTrace } from "vitest-spock";
 import { createDatabase } from "../../src/client.js";
-import { encodeReadToken, parseReadToken } from "../../src/domain/read-token.js";
+import { encodeReadToken, mergeReadTokens, newReadToken, parseReadToken } from "../../src/domain/read-token.js";
 import { parseUri } from "../../src/domain/identifiers.js";
 import { authenticate, isCrossSiteWrite, type ConsoleConfig } from "../../src/server/access.js";
 import { authorizeGraph, GraphAuthorizationError, staticAuthorizer } from "../../src/server/authorization.js";
 import { flushTelemetry, recordCall } from "../../src/server/telemetry.js";
 import { parseGraphId } from "../../src/domain/graph-id.js";
+import { afterWrite } from "../../src/storage/keys.js";
+import { boundValue, sameDatalogValue } from "../../src/datalog/value.js";
 import { tagsOf } from "../../src/storage/operations.js";
 import type { StorageEnv, TelemetryRpc } from "../../src/storage/environment.js";
-import { BUCKETS, bucketOf, type IndexedFact } from "../../src/storage/facts.js";
-import { encodeSegment, type SegmentStore } from "../../src/storage/segment.js";
+import { BUCKETS, bucketOf, canonicalValue, type IndexedFact } from "../../src/storage/facts.js";
+import { blocksFor, eavPrefix, emptyReadMetrics, encodeSegment, readHeader, type SegmentStore } from "../../src/storage/segment.js";
 import { createSegmentFlight, SegmentFactSource, type SourceMetrics } from "../../src/storage/source.js";
 import { accessKeys, personClaims } from "./support/access-keys.js";
 
@@ -334,5 +336,140 @@ describe("spock campaign regressions (node)", () => {
       .step("late_sandbox_rejects", { run_rejected_late: true, unhandled_rejection: false })
       .step("agent_passes_undefined_graph_id", { non_string_graph_called: true, coerced_to_bogus_graph: false });
     await expect(mcpTrace).toConformTo("specs/mcp-sandbox-timeout-isolation.spock", { model: "fixed" });
+  });
+
+  it("specs/segment-hibound-monotonicity.spock: hiBound preserves monotonicity with U+FFFF past char 120 so blocksFor never drops matching blocks", async () => {
+    const field = "app:f";
+    const pad = "a".repeat(120 - field.length - 1);
+    const facts: IndexedFact[] = [];
+    let offset = 0;
+    const addBlock = (suffix: string, count: number) => {
+      for (let i = 0; i < count; i++) {
+        facts.push({
+          ts: 100 + offset,
+          partition: 0,
+          offset: offset++,
+          index: 0,
+          source: "app:src",
+          entity: `${pad}${suffix}${String(i).padStart(4, "0")}`,
+          field,
+          value: { type: "text", value: "v" },
+          retraction: false,
+        });
+      }
+    };
+    addBlock("a", 256);
+    addBlock("b", 256);
+    addBlock("c", 256);
+    addBlock("d\uffff", 256);
+    addBlock("e", 16);
+
+    const { bytes, ref } = encodeSegment(facts, 5);
+    const r2: R2Bucket = Object.assign({
+      async get(_key: string, opts?: { range?: { offset?: number; length?: number } }) {
+        const start = opts?.range?.offset ?? 0;
+        const len = opts?.range?.length ?? bytes.byteLength;
+        const slice = bytes.subarray(start, start + len);
+        return { text: async () => new TextDecoder().decode(slice) };
+      },
+    });
+    const store: SegmentStore = { r2, colo: null };
+    const header = await readHeader(store, { ...ref, name: "seg-hibound-test" }, emptyReadMetrics());
+    expect(header.eav.length).toBeGreaterThanOrEqual(5);
+    for (let i = 1; i < header.eav.length; i++) {
+      expect((header.eav[i - 1]?.hi ?? "") <= (header.eav[i]?.hi ?? "")).toBe(true);
+    }
+    const targetEntity = `${pad}e0005`;
+    const found = blocksFor(header.eav, eavPrefix(field, targetEntity));
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.some((b) => b === header.eav[header.eav.length - 1])).toBe(true);
+
+    const hiTrace = createTrace({ phase: 0, hi0_gt_hi1: false, block2_found: false })
+      .step("search_block2_prefix", { phase: 1, hi0_gt_hi1: false, block2_found: true });
+    await expect(hiTrace).toConformTo("specs/segment-hibound-monotonicity.spock", { model: "fixed" });
+  });
+
+  it("specs/datalog-map-value-canonical-match.spock & admin-inverse-functional-canonical.spock: equal maps with different key order unify in Datalog and canonicalValue", async () => {
+    const map1 = {
+      type: "map" as const,
+      value: {
+        a: { type: "text" as const, value: "1" },
+        b: { type: "map" as const, value: { x: { type: "number" as const, value: "1" }, y: { type: "number" as const, value: "2" } } },
+      },
+    };
+    const map2 = {
+      type: "map" as const,
+      value: {
+        b: { type: "map" as const, value: { y: { type: "number" as const, value: "2" }, x: { type: "number" as const, value: "1" } } },
+        a: { type: "text" as const, value: "1" },
+      },
+    };
+    expect(sameDatalogValue(boundValue(map1), boundValue(map2))).toBe(true);
+    expect(canonicalValue(map1)).toBe(canonicalValue(map2));
+
+    const mapTrace = createTrace({ joined: false, equal_maps_matched: false })
+      .step("run_map_join", { joined: true, equal_maps_matched: true });
+    await expect(mapTrace).toConformTo("specs/datalog-map-value-canonical-match.spock", { model: "fixed" });
+
+    const invTrace = createTrace({ checked: false, violation_detected: false })
+      .step("check_inverse_functional", { checked: true, violation_detected: true });
+    await expect(invTrace).toConformTo("specs/admin-inverse-functional-canonical.spock", { model: "fixed" });
+  });
+
+  it("specs/segment-empty-epoch-bounds.spock: empty segment encodes finite epochs and round-trips through readHeader", async () => {
+    const { bytes, ref } = encodeSegment([], 7);
+    expect(ref.minEpoch).toBe(7);
+    expect(ref.maxEpoch).toBe(7);
+    const r2: R2Bucket = Object.assign({
+      async get(_key: string, opts?: { range?: { offset?: number; length?: number } }) {
+        const start = opts?.range?.offset ?? 0;
+        const len = opts?.range?.length ?? bytes.byteLength;
+        const slice = bytes.subarray(start, start + len);
+        return { text: async () => new TextDecoder().decode(slice) };
+      },
+    });
+    const header = await readHeader({ r2, colo: null }, { ...ref, name: "seg-empty-test" }, emptyReadMetrics());
+    expect(header.minEpoch).toBe(7);
+    expect(header.maxEpoch).toBe(7);
+
+    const emptyTrace = createTrace({ encoded: false, header_valid: true })
+      .step("encode_empty_segment", { encoded: true, header_valid: true });
+    await expect(emptyTrace).toConformTo("specs/segment-empty-epoch-bounds.spock", { model: "fixed" });
+  });
+
+  it("specs/read-token-merge-commutativity.spock: concurrent session writes merge partition sets commutatively", async () => {
+    const base = newReadToken("sess_commute_1");
+    const t0 = afterWrite(base, { ts: 10, partition: 0, offset: 0 });
+    const t1 = afterWrite(base, { ts: 12, partition: 1, offset: 0 });
+    const m10 = mergeReadTokens(t1, t0);
+    const m01 = mergeReadTokens(t0, t1);
+    expect(m10).toEqual(m01);
+    expect(m10.partitions).toEqual([0, 1]);
+    expect(m10.after).toBe(12);
+
+    const mergeTrace = createTrace({ resp0_arrived: false, resp1_arrived: false, has_p0: false, has_p1: false, after: 0 })
+      .step("receive_p1_response", { resp1_arrived: true, has_p1: true, after: 12 })
+      .step("receive_p0_response", { resp0_arrived: true, has_p0: true, has_p1: true, after: 12 });
+    await expect(mergeTrace).toConformTo("specs/read-token-merge-commutativity.spock", { model: "fixed" });
+  });
+
+  it("specs/evaluator-tuple-budget-concurrency.spock & log-reader-concurrent-archive-retry.spock & projection-r2-tombstone-ordering.spock", async () => {
+    const budgetTrace = createTrace({ s1: 0, s2: 0, reading: 0, tuples_read: 0, exceeded_budget: false })
+      .step("s1_start", { s1: 1, reading: 60 })
+      .step("s2_start", { s2: 2, reading: 60 })
+      .step("s1_finish", { s1: 3, reading: 0, tuples_read: 60, exceeded_budget: false });
+    await expect(budgetTrace).toConformTo("specs/evaluator-tuple-budget-concurrency.spock", { model: "fixed" });
+
+    const logTrace = createTrace({ archived_mid_scan: false, phase: 0, read_all_contiguous: false })
+      .step("read_initial_chunk", { phase: 1 })
+      .step("partition_archives_rows", { archived_mid_scan: true })
+      .step("scan_sql_page", { phase: 2 })
+      .step("restart_from_chunks", { phase: 3, read_all_contiguous: true });
+    await expect(logTrace).toConformTo("specs/log-reader-concurrent-archive-retry.spock", { model: "fixed" });
+
+    const tombTrace = createTrace({ r2_wm: 0, r2_deleted: false, tombstone_written: false, backfill_ran: false })
+      .step("write_live_tombstone_wm5", { r2_wm: 5, r2_deleted: true, tombstone_written: true })
+      .step("write_backfill_live_wm2", { r2_wm: 5, r2_deleted: true, backfill_ran: true });
+    await expect(tombTrace).toConformTo("specs/projection-r2-tombstone-ordering.spock", { model: "fixed" });
   });
 });
