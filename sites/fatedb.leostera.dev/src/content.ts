@@ -36,7 +36,7 @@ export const HERO_NODES: readonly HeroGraphNode[] = [
     label: "agent:planner",
     kind: "Agent",
     x: 150,
-    y: 120,
+    y: 112,
     facts: [
       '(agent:planner, agent:role, "release-assistant", src:system)',
       '(agent:planner, mem:prefers, "cloudflare-workers", src:session-42)',
@@ -47,13 +47,13 @@ export const HERO_NODES: readonly HeroGraphNode[] = [
     id: "repo",
     label: "repo:fatedb",
     kind: "Repository",
-    x: 490,
-    y: 112,
+    x: 495,
+    y: 104,
     accent: true,
     facts: [
       '(repo:fatedb, repo:owner, person:leostera, src:github)',
       '(repo:fatedb, repo:runtime, "cloudflare-workers", src:manifest)',
-      '(repo:fatedb, code:module, mod:storage, src:analyzer)',
+      '(repo:fatedb, code:module, mod:queries, src:analyzer)',
     ],
   },
   {
@@ -61,7 +61,7 @@ export const HERO_NODES: readonly HeroGraphNode[] = [
     label: "person:leostera",
     kind: "Person",
     x: 845,
-    y: 108,
+    y: 104,
     facts: [
       '(person:leostera, person:org, "cloudflare", src:directory)',
       '(person:leostera, person:maintains, repo:fatedb, src:github)',
@@ -71,23 +71,23 @@ export const HERO_NODES: readonly HeroGraphNode[] = [
     id: "session",
     label: "mem:session-42",
     kind: "Memory",
-    x: 220,
-    y: 288,
+    x: 215,
+    y: 268,
     facts: [
       '(mem:session-42, mem:agent, agent:planner, src:runtime)',
       '(mem:session-42, mem:asserted, "zero idle bill", src:agent:planner)',
-      '(mem:session-42, mem:references, mod:storage, src:agent:planner)',
+      '(mem:session-42, mem:references, mod:queries, src:agent:planner)',
     ],
   },
   {
-    id: "storage",
-    label: "mod:storage",
+    id: "queries",
+    label: "mod:queries",
     kind: "Module",
-    x: 560,
-    y: 274,
+    x: 555,
+    y: 262,
     facts: [
-      '(mod:storage, storage:engine, "DO + R2 segments", src:analyzer)',
-      '(mod:storage, code:feeds, proj:queue-sink, src:config)',
+      '(mod:queries, module:lang, "datalog", src:analyzer)',
+      '(mod:queries, code:feeds, proj:queue-sink, src:config)',
     ],
   },
   {
@@ -95,9 +95,9 @@ export const HERO_NODES: readonly HeroGraphNode[] = [
     label: "proj:queue-sink",
     kind: "Projection",
     x: 865,
-    y: 268,
+    y: 258,
     facts: [
-      '(proj:queue-sink, sink:kind, "worker-rpc -> queues", src:config)',
+      '(proj:queue-sink, sink:target, "workers + queues", src:config)',
       '(proj:queue-sink, sink:backfill, "enabled", src:config)',
     ],
   },
@@ -107,9 +107,9 @@ export const HERO_EDGES: readonly HeroGraphEdge[] = [
   { from: "agent", to: "repo", label: "watches", curve: -24 },
   { from: "repo", to: "owner", label: "owner", curve: -18 },
   { from: "agent", to: "session", label: "recorded", curve: -16 },
-  { from: "session", to: "storage", label: "references", curve: 22 },
-  { from: "repo", to: "storage", label: "contains", curve: 32 },
-  { from: "storage", to: "projection", label: "projects-to", curve: 18 },
+  { from: "session", to: "queries", label: "references", curve: 22 },
+  { from: "repo", to: "queries", label: "contains", curve: 26 },
+  { from: "queries", to: "projection", label: "projects-to", curve: 18 },
   { from: "owner", to: "projection", label: "deploys", curve: 22 },
 ];
 
@@ -119,10 +119,9 @@ export const INFRA_CODE = {
 Created my-db: the FateDB instance "my-db".
 
 $ cd my-db && npm install && npm run deploy
-  Durable Objects: PartitionDO, IndexShardDO, GraphRootDO, ProjectionDO
-  R2 Bucket:       my-db-index
-  Console & MCP:   https://db.internal.example.com (/mcp)
-  Deployed my-db in 6.3s`,
+  Instance:      my-db (private Worker RPC)
+  Console & MCP: https://db.example.com (/mcp)
+  Deployed in 6.3s`,
 } as const;
 
 export const INFRA_GRANTS_CODE = {
@@ -130,18 +129,16 @@ export const INFRA_GRANTS_CODE = {
   code: `worker: fatedb({
   name: "my-db",
   entrypoint,
-  // Private Worker RPC grants per app & graph
   grants: {
     "agent-runtime": { memory: ["read", "write"] },
     "catalog-api":   { catalog: ["read"] },
     "console":       { "*": ["read", "write"] },
   },
-  // Built-in console & /mcp behind Access
   console: {
-    hostname: "db.internal.example.com",
+    hostname: "db.example.com",
     access: {
       teamDomain: "my-team.cloudflareaccess.com",
-      aud: "your-cloudflare-access-aud-tag",
+      aud: "your-access-aud-tag",
     },
   },
 })`,
@@ -150,35 +147,43 @@ export const INFRA_GRANTS_CODE = {
 export const INFRA_SUBS: readonly SubFeature[] = [
   {
     title: "Pay-as-you-go, zero idle cost",
-    body: "Runs natively on Workers, Durable Objects, and R2 inside your own Cloudflare account. If nobody queries or writes, you pay pennies for R2 storage.",
+    body: "Runs natively inside your own Cloudflare account. If nobody is querying or writing, you aren't paying for idle clusters.",
   },
   {
     title: "Built-in MCP & control plane",
-    body: "Every deployed instance ships with a private web console and /mcp server behind Cloudflare Access — zero extra infrastructure to wire up.",
+    body: "Every instance ships with a private web console and /mcp server behind Cloudflare Access — zero extra services to wire up.",
   },
   {
     title: "Scales to billions of facts",
-    body: "Partitioned write logs, auto-splitting index shards, and immutable R2 segments grow on demand — with single-digit ms cached reads (maxStalenessMs) and batched queryMany.",
+    body: "Grows automatically as your graph expands, with single-digit ms cached reads, batched page queries, and parallel writes.",
   },
 ];
 
 export const GRAPH_CODE = {
   title: "app/src/index.ts",
-  code: `using graph = await env.FATEDB.getGraph({ graphId: "knowledge" });
+  code: `using graph = await env.FATEDB.getGraph({
+  graphId: "knowledge",
+});
 
-// Assert connected, typed facts with provenance — no migrations
+// Assert immutable, typed facts with provenance
 await graph.transact([
   {
-    entity: "film:spirited-away", field: "media:title",
-    value: { type: "text", value: "Spirited Away" }, source: "ingest:tmdb",
+    entity: "film:spirited-away",
+    field: "media:title",
+    value: { type: "text", value: "Spirited Away" },
+    source: "ingest:tmdb",
   },
   {
-    entity: "film:spirited-away", field: "media:director",
-    value: { type: "reference", value: "person:miyazaki" }, source: "ingest:tmdb",
+    entity: "film:spirited-away",
+    field: "media:director",
+    value: { type: "reference", value: "person:miyazaki" },
+    source: "ingest:tmdb",
   },
   {
-    entity: "person:miyazaki", field: "person:name",
-    value: { type: "text", value: "Hayao Miyazaki" }, source: "ingest:tmdb",
+    entity: "person:miyazaki",
+    field: "person:name",
+    value: { type: "text", value: "Hayao Miyazaki" },
+    source: "ingest:tmdb",
   },
 ]);
 
@@ -190,58 +195,95 @@ const res = await graph.query(\`
 \`);`,
 } as const;
 
+export type InferredField = Readonly<{
+  field: string;
+  valueType: string;
+  example: string;
+}>;
+
+export const INFERRED_SCHEMA: readonly InferredField[] = [
+  { field: "media:title", valueType: "text", example: '"Spirited Away"' },
+  { field: "media:director", valueType: "reference", example: "person:miyazaki" },
+  { field: "person:name", valueType: "text", example: '"Hayao Miyazaki"' },
+];
+
+export const UPFRONT_SCHEMA_CODE = `// Declare classes, fields, and value types upfront
+await graph.transact([
+  {
+    entity: "media:kind:film",
+    field: "schema:kind",
+    value: { type: "reference", value: "schema:kind:class" },
+    source: "schema:media",
+  },
+  {
+    entity: "media:director",
+    field: "schema:domain",
+    value: { type: "reference", value: "media:kind:film" },
+    source: "schema:media",
+  },
+  {
+    entity: "media:director",
+    field: "schema:range",
+    value: { type: "reference", value: "media:kind:person" },
+    source: "schema:media",
+  },
+]);`;
+
 export const GRAPH_SUBS: readonly SubFeature[] = [
   {
-    title: "Flexible semantic schemas",
-    body: "Assert new fields and entity types on the fly with zero migrations. Observe schemas live from your facts or declare schema:* metadata whenever you want structure.",
+    title: "Inferred or defined upfront",
+    body: "Start writing facts immediately with zero migrations and inspect the observed schema live — or declare explicit classes, domains, and ranges upfront using schema:* facts.",
   },
   {
     title: "Immutable fact history",
-    body: "Every fact is append-only with explicit provenance and timestamps. Retract outdated facts without erasing audit history.",
+    body: "Nothing is overwritten in place. Every fact records who asserted it and when, so retractions preserve full history.",
   },
   {
     title: "Read your own writes",
-    body: "Queries read edge-cached R2 segments at a published watermark and seamlessly merge the caller's newest writes via readToken.",
+    body: "Callers always see the facts they just wrote, keeping interactive apps and multi-step agent loops consistent.",
   },
 ];
 
 export const PROJECTION_CODE = {
   title: "my-db/cloudflare.config.ts",
-  code: `export default defineConfig({
-  worker: fatedb({
-    name: "my-db",
-    entrypoint,
-    grants: { "catalog-app": { "*": ["read", "write"] } },
-    projections: {
-      // Push changed entities to a Worker that enqueues Cloudflare Queues
-      "index-queue": {
-        graph: "catalog",
-        select: { fields: ["media:title", "media:genre", "media:rights"] },
-        sink: { kind: "worker", worker: "catalog-indexer", entrypoint: "CatalogSink" },
-      },
-      // Materialize a clean JSON entity dataset directly in R2
-      "catalog-dataset": {
-        graph: "catalog",
-        select: {},
-        sink: { kind: "r2", bucket: "catalog-exports", prefix: "entities/" },
-      },
+  code: `projections: {
+  // Stream changes to a Worker or Queue
+  "index-queue": {
+    graph: "catalog",
+    select: {
+      fields: ["media:title", "media:rights"],
     },
-  }),
-});`,
+    sink: {
+      kind: "worker",
+      worker: "catalog-indexer",
+      entrypoint: "CatalogSink",
+    },
+  },
+  // Export clean JSON datasets to R2
+  "catalog-dataset": {
+    graph: "catalog",
+    select: {},
+    sink: {
+      kind: "r2",
+      bucket: "catalog-exports",
+      prefix: "entities/",
+    },
+  },
+}`,
 } as const;
 
 export const PROJECTION_SUBS: readonly SubFeature[] = [
   {
-    title: "Real-time Worker & Queue fan-out",
-    body: "Deliver changed entity batches straight to your own Worker entrypoint to publish to Cloudflare Queues, refresh search indexes, or trigger workflows.",
+    title: "Real-time Workers & Queues",
+    body: "Push changed entities straight into your own Cloudflare Workers to enqueue jobs, update search indexes, or trigger workflows.",
   },
   {
     title: "Materialized R2 datasets",
-    body: "Export clean, watermark-consistent entity JSON snapshots straight into an R2 bucket for analytics, Iceberg pipelines, or static edge caches.",
+    body: "Keep clean entity JSON snapshots updated in R2 for analytics, ML training sets, or static edge caches.",
   },
   {
     title: "Backfill, retries & DLQ",
-    body: "Replay historical changes across time windows whenever you add a new consumer, with exponential backoff and dead-letter handling built in.",
+    body: "Add a new consumer anytime and replay historical changes across time windows, with retries and dead-letter handling built in.",
   },
 ];
 
@@ -257,28 +299,35 @@ export const SCREENS: readonly ControlPlaneScreen[] = [
   {
     id: "playground",
     label: "Datalog playground",
-    caption: "Run declarative Datalog queries interactively, inspect returned rows, and see manifest, tail, and segment timings.",
+    caption: "Run declarative Datalog queries interactively, inspect returned rows, and save recurring queries.",
     src: "/screens/playground.png",
-    alt: "FateDB Console Datalog query playground returning 1,000 rows in 49 ms across 319 segments",
+    alt: "FateDB Console Datalog query playground returning 1,000 rows in 49 ms",
   },
   {
     id: "agents",
     label: "Agents (MCP)",
-    caption: "Every instance ships /mcp behind Cloudflare Access so Claude Code, Codex, pi, and OpenCode inspect schemas and query graphs directly.",
+    caption: "Connect Claude Code, Codex, pi, and OpenCode directly to your private instance over /mcp.",
     src: "/screens/agents.png",
     alt: "FateDB Console MCP agent onboarding screen showing claude mcp add command and typed sandbox API",
   },
   {
     id: "graphs",
     label: "Graphs",
-    caption: "Inspect every graph in your instance — partition and shard layout, indexed fact counts, R2 segments, and live index lag.",
+    caption: "Monitor every graph in your instance, live fact counts, and index health in one place.",
     src: "/screens/graphs.png",
-    alt: "FateDB Console graphs overview listing graphs, partition and shard layout, fact counts, and index lag",
+    alt: "FateDB Console graphs overview listing graphs, fact counts, and status",
+  },
+  {
+    id: "schema",
+    label: "Schema",
+    caption: "Explore classes, fields, and value types inferred from facts or declared upfront.",
+    src: "/screens/schema.png",
+    alt: "FateDB Console schema browser showing entity classes, fields, and value types",
   },
   {
     id: "observability",
     label: "Observability",
-    caption: "Watch requests per second, p50 and p99 latency, facts written per second, and per-graph traffic right inside the console.",
+    caption: "Watch requests per second, p50 and p99 latency, and writes per second per graph or client.",
     src: "/screens/observability.png",
     alt: "FateDB Console observability dashboard showing requests per second and p99 latency charts",
   },
@@ -287,15 +336,15 @@ export const SCREENS: readonly ControlPlaneScreen[] = [
 export const CONTROL_SUBS: readonly SubFeature[] = [
   {
     title: "Interactive Datalog playground",
-    body: "Test queries against one graph or all of them, inspect exact segment and tail timings, and save recurring queries for your team.",
+    body: "Query one graph or all of them live in your browser, inspect returned entities, and share saved queries with your team.",
   },
   {
     title: "Zero-setup /mcp for agents",
-    body: "Agents connect to a typed sandbox over Cloudflare Access, read your observed schema, and traverse your knowledge graph without glue code.",
+    body: "Agents connect behind Cloudflare Access, discover your schema automatically, and query your knowledge graph with zero glue code.",
   },
   {
     title: "Private in your account",
-    body: "Your control plane runs inside your own Worker behind your Access policy. No hosted third-party dashboard ever touches your data.",
+    body: "Your control plane runs inside your own Cloudflare account behind your Access policy. No third-party dashboard ever touches your data.",
   },
 ];
 
@@ -321,24 +370,23 @@ export const USE_CASES: readonly UseCase[] = [
     code: `// Record what an agent learned with explicit provenance
 await graph.transact([
   {
-    entity: "user:leostera", field: "pref:deploy-target",
-    value: { type: "text", value: "cloudflare-workers" }, source: "agent:session-42",
+    entity: "user:leostera",
+    field: "pref:deploy-target",
+    value: { type: "text", value: "cloudflare-workers" },
+    source: "agent:session-42",
   },
   {
-    entity: "repo:fatedb", field: "repo:owner",
-    value: { type: "reference", value: "user:leostera" }, source: "agent:session-42",
-  },
-  {
-    entity: "repo:fatedb", field: "repo:gate",
-    value: { type: "text", value: "semguard check" }, source: "agent:session-42",
+    entity: "repo:fatedb",
+    field: "repo:owner",
+    value: { type: "reference", value: "user:leostera" },
+    source: "agent:session-42",
   },
 ]);
 
-// Recall every constraint relevant to a repo in one Datalog query
+// Recall every constraint relevant to a repo in one query
 const constraints = await graph.query(\`
   repo:owner("repo:fatedb", Owner),
-  pref:deploy-target(Owner, Target),
-  repo:gate("repo:fatedb", Gate)
+  pref:deploy-target(Owner, Target)
 \`);`,
   },
   {
@@ -349,7 +397,7 @@ const constraints = await graph.query(\`
       "Model titles, episodes, cast, crew, studios, rights windows, and media assets as a living knowledge graph (like Cinex). Add new metadata attributes on the fly without schema migrations, and project updates straight into R2 datasets or transcode/search Queues.",
     why: "Zero-migration metadata + R2 dataset exports + Queue fan-out",
     titleBar: "media-catalog.datalog",
-    code: `// Join titles, cast, availability, and asset encodings across hops
+    code: `// Join titles, cast, availability, and encodings
 const results = await graph.query(\`
   media:series(Episode, "series:grand-line"),
   media:cast(Episode, Actor),
@@ -358,9 +406,9 @@ const results = await graph.query(\`
   asset:codec(Asset, "av1")
 \`);
 
-// Batch a full detail page in one pinned watermark (zero redundant R2 reads)
+// Load a full detail page in a single batched call
 const page = await graph.queryMany([
-  'media:title("film:01", Title), media:year("film:01", Year)',
+  'media:title("film:01", Title)',
   'media:cast("film:01", P), person:name(P, Name)',
   'media:asset("film:01", A), asset:url(A, Url)',
 ], { maxStalenessMs: 60_000 });`,
@@ -373,7 +421,7 @@ const page = await graph.queryMany([
       "Store repositories, modules, symbols, import graphs, team ownership, and static analysis findings as queryable facts. Trace transitive blast radius in Datalog and project new architectural violations into CI comments or incident queues.",
     why: "Transitive dependency queries + historical diffs + Worker projections",
     titleBar: "code-graph.datalog",
-    code: `// Find every public entrypoint transitively importing a forbidden module
+    code: `// Find every entrypoint transitively importing a module
 const violations = await graph.query(\`
   code:entrypoint(Entry, "client-sdk"),
   code:imports(Entry, Mod),
@@ -382,8 +430,8 @@ const violations = await graph.query(\`
   code:owner(Entry, Team)
 \`);
 
-// Attach a projection to stream new violations into a triage Queue
+// Project new findings straight into a triage Queue
 // select: { where: 'finding:severity(E, "error")' }
-// sink:   { kind: "worker", worker: "ci-notifier", entrypoint: "FindingSink" }`,
+// sink:   { kind: "worker", worker: "ci-notifier" }`,
   },
 ];

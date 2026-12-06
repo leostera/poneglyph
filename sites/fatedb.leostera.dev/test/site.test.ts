@@ -41,7 +41,7 @@ describe("fatedb.leostera.dev", () => {
 
     const chapters = [
       "Built for Agentic Scale on Cloudflare",
-      "Start with facts, not migrations. Query across hops in Datalog.",
+      "Start with facts, or define a schema upfront. Query in Datalog.",
       "React to every graph change. Build real-time data systems.",
       "Built for both your team and your agents.",
       "What you can build with it.",
@@ -52,6 +52,13 @@ describe("fatedb.leostera.dev", () => {
       expect(idx, `expected chapter "${heading}"`).toBeGreaterThan(prev);
       prev = idx;
     }
+
+    // Keep storage implementation details off the public product landing page
+    expect(html.toLowerCase()).not.toContain("watermark");
+    expect(html.toLowerCase()).not.toContain("sealed r2");
+    expect(html).not.toContain("PartitionDO");
+    expect(html).not.toContain("ProjectionDO");
+    expect(html).not.toContain("DO + R2");
 
     for (const uc of USE_CASES) {
       expect(html).toContain(esc(uc.title));

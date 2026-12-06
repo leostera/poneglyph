@@ -6,6 +6,7 @@ import {
   GRAPH_SUBS,
   HERO_EDGES,
   HERO_NODES,
+  INFERRED_SCHEMA,
   INFRA_CODE,
   INFRA_GRANTS_CODE,
   INFRA_SUBS,
@@ -14,6 +15,7 @@ import {
   PROJECTION_CODE,
   PROJECTION_SUBS,
   SCREENS,
+  UPFRONT_SCHEMA_CODE,
   USE_CASES,
   type HeroGraphNode,
   type SubFeature,
@@ -138,7 +140,7 @@ function renderHeroGraph(): string {
     const mx = (a.x + b.x) / 2;
     const my = (a.y + b.y) / 2 + (edge.curve ?? 0);
     const isSteep = Math.abs(b.x - a.x) < 120;
-    const lx = Math.round(0.25 * a.x + 0.5 * mx + 0.25 * b.x) + (isSteep ? 34 : 0);
+    const lx = Math.round(0.25 * a.x + 0.5 * mx + 0.25 * b.x) + (isSteep ? 36 : 0);
     const ly = Math.round(0.25 * a.y + 0.5 * my + 0.25 * b.y) - (isSteep ? 0 : 8);
     return `      <g class="g-edge" data-from="${esc(edge.from)}" data-to="${esc(edge.to)}">
         <path d="M ${a.x} ${a.y} Q ${mx} ${my} ${b.x} ${b.y}" />
@@ -167,13 +169,9 @@ function renderHeroGraph(): string {
       </div>`;
   }).join("\n");
 
-  return `<figure class="hero-stage" aria-label="Interactive FateDB knowledge graph preview">
+  return `<figure class="hero-stage" aria-label="Interactive FateDB knowledge graph">
       <div class="graph-canvas">
-        <div class="graph-bar" aria-hidden="true">
-          <span class="graph-bar-left"><i class="diagram-dot"></i><span>knowledge graph · click any entity to inspect its immutable facts</span></span>
-          <span class="graph-bar-right">DO + R2 · Datalog · Projections</span>
-        </div>
-        <svg class="graph-svg" viewBox="0 0 1000 370" role="img" aria-label="Connected entities across agents, repositories, memory, modules, and projections">
+        <svg class="graph-svg" viewBox="0 0 1000 352" role="img" aria-label="Connected entities across agents, repositories, memory, modules, and projections">
           <defs>
             <pattern id="g-grid" width="32" height="32" patternUnits="userSpaceOnUse">
               <circle cx="1" cy="1" r="1" fill="#2a2840" />
@@ -183,8 +181,8 @@ function renderHeroGraph(): string {
               <stop offset="100%" stop-color="#9d7bff" stop-opacity="0" />
             </radialGradient>
           </defs>
-          <rect width="1000" height="370" fill="url(#g-grid)" />
-          <rect width="1000" height="370" fill="url(#g-glow)" />
+          <rect width="1000" height="352" fill="url(#g-grid)" />
+          <rect width="1000" height="352" fill="url(#g-glow)" />
 ${edgeSvg}
 ${nodeSvg}
         </svg>
@@ -195,38 +193,130 @@ ${factPanels}
     </figure>`;
 }
 
-function renderProjectionDiagram(): string {
-  return `<div class="diagram" aria-label="Projection pipeline: Graph watermark to ProjectionDO selector to Worker RPC Queues or R2 JSON datasets">
-      <div class="diagram-head">
-        <span class="diagram-dot"></span>
-        <span>Real-time watermark pipeline</span>
-      </div>
-      <div class="flow">
-        <div class="flow-node">
-          <span class="flow-tag">Source</span>
-          <strong>Graph Watermark</strong>
-          <small>Sealed R2 segments · immutable fact log</small>
-        </div>
-        <div class="flow-arrow" aria-hidden="true">↓</div>
-        <div class="flow-node flow-node-accent">
-          <span class="flow-tag">ProjectionDO</span>
-          <strong>Select &amp; Batch Changed Entities</strong>
-          <small>entityKind · fields · Datalog where · backfill · retries · DLQ</small>
-        </div>
-        <div class="flow-arrow" aria-hidden="true">↓</div>
-        <div class="flow-split">
-          <div class="flow-node">
-            <span class="flow-tag">Worker RPC Sink</span>
-            <strong>Queues &amp; Workers</strong>
-            <small>Fan out to Cloudflare Queues, search, webhooks</small>
-          </div>
-          <div class="flow-node">
-            <span class="flow-tag">R2 Sink</span>
-            <strong>Datasets in R2</strong>
-            <small>entities/{ns}/{kind}/{id}.json materialized</small>
-          </div>
+function renderSchemaPanel(): string {
+  const rows = INFERRED_SCHEMA.map(
+    (item) => `        <tr>
+          <td><code class="tok-pred">${esc(item.field)}</code></td>
+          <td><span class="type-pill">${esc(item.valueType)}</span></td>
+          <td><code class="schema-ex">${esc(item.example)}</code></td>
+        </tr>`,
+  ).join("\n");
+
+  return `<div class="schema-card" data-tablist>
+      <div class="schema-bar">
+        <div class="schema-tabs" role="tablist" aria-label="Schema modes">
+          <button type="button" role="tab" class="schema-tab" id="sc-tab-inferred" aria-controls="sc-panel-inferred" aria-selected="true" tabindex="0">Inferred live</button>
+          <button type="button" role="tab" class="schema-tab" id="sc-tab-upfront" aria-controls="sc-panel-upfront" aria-selected="false" tabindex="-1">Defined upfront</button>
         </div>
       </div>
+      <div class="schema-pane" role="tabpanel" id="sc-panel-inferred" aria-labelledby="sc-tab-inferred">
+        <p class="schema-note">Observed automatically from the facts you write — zero upfront DDL.</p>
+        <table class="schema-table">
+          <thead>
+            <tr><th>Field</th><th>Type</th><th>Seen value</th></tr>
+          </thead>
+          <tbody>
+${rows}
+          </tbody>
+        </table>
+        <div class="schema-result">
+          <span class="schema-result-label">Datalog result</span>
+          <pre><code>[{
+  Film:   "film:spirited-away",
+  Person: "person:miyazaki",
+  Title:  "Spirited Away"
+}]</code></pre>
+        </div>
+      </div>
+      <div class="schema-pane" role="tabpanel" id="sc-panel-upfront" aria-labelledby="sc-tab-upfront" hidden>
+        <p class="schema-note">Want explicit structure? Schemas are just facts too — declare classes, domains, and ranges upfront.</p>
+        <pre class="schema-code"><code>${paintCode(UPFRONT_SCHEMA_CODE)}</code></pre>
+      </div>
+    </div>`;
+}
+
+function renderAnimatedProjectionGraph(): string {
+  return `<div class="proj-canvas" aria-label="Animated projection flow: new facts stream through projections to Cloudflare Workers, Queues, R2 datasets, and downstream apps">
+      <svg class="proj-svg" viewBox="0 0 540 420" role="img" aria-label="New facts flow from the graph through projections to Workers, Queues, R2 datasets, and custom systems">
+        <defs>
+          <pattern id="p-grid" width="28" height="28" patternUnits="userSpaceOnUse">
+            <circle cx="1" cy="1" r="1" fill="#28263d" />
+          </pattern>
+          <radialGradient id="p-glow" cx="50%" cy="46%" r="54%">
+            <stop offset="0%" stop-color="#9d7bff" stop-opacity="0.2" />
+            <stop offset="100%" stop-color="#9d7bff" stop-opacity="0" />
+          </radialGradient>
+        </defs>
+        <rect width="540" height="420" fill="url(#p-grid)" />
+        <rect width="540" height="420" fill="url(#p-glow)" />
+
+        <!-- Base static tracks -->
+        <path class="p-track" d="M 154 84 C 188 84, 192 178, 212 194" />
+        <path class="p-track" d="M 154 202 C 182 202, 190 202, 212 202" />
+        <path class="p-track" d="M 154 320 C 188 320, 192 226, 212 210" />
+
+        <path class="p-track" d="M 358 188 C 384 166, 384 68, 408 68" />
+        <path class="p-track" d="M 358 198 C 384 192, 386 158, 408 158" />
+        <path class="p-track" d="M 358 208 C 384 214, 386 248, 408 248" />
+        <path class="p-track" d="M 358 218 C 384 240, 384 338, 408 338" />
+
+        <!-- Animated traveling fact pulses -->
+        <path class="p-pulse p-d1" d="M 154 84 C 188 84, 192 178, 212 194" />
+        <path class="p-pulse p-d2" d="M 154 202 C 182 202, 190 202, 212 202" />
+        <path class="p-pulse p-d3" d="M 154 320 C 188 320, 192 226, 212 210" />
+
+        <path class="p-pulse p-out p-d1" d="M 358 188 C 384 166, 384 68, 408 68" />
+        <path class="p-pulse p-out p-d2" d="M 358 198 C 384 192, 386 158, 408 158" />
+        <path class="p-pulse p-out p-d3" d="M 358 208 C 384 214, 386 248, 408 248" />
+        <path class="p-pulse p-out p-d4" d="M 358 218 C 384 240, 384 338, 408 338" />
+
+        <!-- Incoming facts -->
+        <g class="p-node">
+          <rect x="18" y="58" width="136" height="52" rx="11" />
+          <text class="p-kind" x="32" y="77">NEW FACT</text>
+          <text class="p-label" x="32" y="96">media:title</text>
+        </g>
+        <g class="p-node">
+          <rect x="18" y="176" width="136" height="52" rx="11" />
+          <text class="p-kind" x="32" y="195">NEW FACT</text>
+          <text class="p-label" x="32" y="214">media:rights</text>
+        </g>
+        <g class="p-node">
+          <rect x="18" y="294" width="136" height="52" rx="11" />
+          <text class="p-kind" x="32" y="313">RETRACTION</text>
+          <text class="p-label" x="32" y="332">media:draft</text>
+        </g>
+
+        <!-- Center projection hub -->
+        <g class="p-hub">
+          <rect x="210" y="156" width="150" height="92" rx="16" />
+          <text class="p-kind" x="285" y="182" text-anchor="middle">PROJECTIONS</text>
+          <text class="p-hub-title" x="285" y="205" text-anchor="middle">Filter &amp; Fan Out</text>
+          <text class="p-sub" x="285" y="226" text-anchor="middle">backfill · retries · DLQ</text>
+        </g>
+
+        <!-- Downstream targets (evenly spaced) -->
+        <g class="p-dest">
+          <rect x="408" y="40" width="116" height="56" rx="11" />
+          <text class="p-label" x="466" y="65" text-anchor="middle">Workers</text>
+          <text class="p-sub" x="466" y="83" text-anchor="middle">Search &amp; hooks</text>
+        </g>
+        <g class="p-dest">
+          <rect x="408" y="130" width="116" height="56" rx="11" />
+          <text class="p-label" x="466" y="155" text-anchor="middle">Queues</text>
+          <text class="p-sub" x="466" y="173" text-anchor="middle">Async jobs</text>
+        </g>
+        <g class="p-dest">
+          <rect x="408" y="220" width="116" height="56" rx="11" />
+          <text class="p-label" x="466" y="245" text-anchor="middle">R2 Datasets</text>
+          <text class="p-sub" x="466" y="263" text-anchor="middle">JSON exports</text>
+        </g>
+        <g class="p-dest">
+          <rect x="408" y="310" width="116" height="56" rx="11" />
+          <text class="p-label" x="466" y="335" text-anchor="middle">Your Apps</text>
+          <text class="p-sub" x="466" y="353" text-anchor="middle">Live views</text>
+        </g>
+      </svg>
     </div>`;
 }
 
@@ -280,7 +370,7 @@ export function renderBody(): string {
     <p class="description">
       Power your next agent memory system, media catalog, or code analysis tool.
       A private graph of immutable facts in your own Cloudflare account — scaling
-      from zero to billions of facts on Durable Objects and R2.
+      from zero to billions of facts.
     </p>
     <div class="actions">
       <div class="onboard-action">
@@ -313,7 +403,7 @@ export function renderBody(): string {
         <p class="eyebrow"><span class="eyebrow-num">01</span> Cloudflare-native &amp; agent-scale</p>
         <h2 id="ch-infra">Built for Agentic Scale on Cloudflare</h2>
         <p class="chapter-lead">
-          One command deploys storage, private Worker-to-Worker RPC, a web control plane, and an /mcp server
+          One command deploys your private graph database, web control plane, and /mcp server
           straight into your own Cloudflare account — with zero idle bill.
         </p>
       </div>
@@ -326,21 +416,16 @@ ${renderSubGrid(INFRA_SUBS)}
 
     <section class="chapter" aria-labelledby="ch-graph">
       <div class="chapter-head">
-        <p class="eyebrow"><span class="eyebrow-num">02</span> Immutable facts &amp; Datalog</p>
-        <h2 id="ch-graph">Start with facts, not migrations. Query across hops in Datalog.</h2>
+        <p class="eyebrow"><span class="eyebrow-num">02</span> Immutable facts, schemas &amp; Datalog</p>
+        <h2 id="ch-graph">Start with facts, or define a schema upfront. Query in Datalog.</h2>
         <p class="chapter-lead">
-          Once FateDB is running, you never flatten your domain into rigid tables again.
-          Assert typed facts with provenance, let schemas emerge automatically, and join relationships in Datalog.
+          Write immutable, typed facts and watch FateDB infer your schema live — or declare classes,
+          fields, and value types upfront whenever you want explicit contracts. Join across hops in Datalog.
         </p>
       </div>
       <div class="chapter-split">
         ${renderCodeWindow(GRAPH_CODE.title, GRAPH_CODE.code)}
-        <figure class="cp-panel cp-inline">
-          <div class="cp-frame">
-            <img src="/screens/schema.png" width="1280" height="800" alt="FateDB observed schema browser inferring classes, fields, and value types automatically from facts" loading="lazy" />
-          </div>
-          <figcaption>Observed schema inferred live from facts — zero upfront DDL.</figcaption>
-        </figure>
+        ${renderSchemaPanel()}
       </div>
 ${renderSubGrid(GRAPH_SUBS)}
     </section>
@@ -350,13 +435,13 @@ ${renderSubGrid(GRAPH_SUBS)}
         <p class="eyebrow"><span class="eyebrow-num">03</span> Projections</p>
         <h2 id="ch-projections">React to every graph change. Build real-time data systems.</h2>
         <p class="chapter-lead">
-          Your graph isn't a dead end. Projections watch sealed watermarks and stream changed entities
-          into Cloudflare Workers, Queues, or clean R2 datasets automatically.
+          Your graph isn't a dead end. As new facts land, projections stream changed entities into
+          Cloudflare Workers, Queues, R2 datasets, or any downstream system you build.
         </p>
       </div>
       <div class="chapter-split">
         ${renderCodeWindow(PROJECTION_CODE.title, PROJECTION_CODE.code)}
-        ${renderProjectionDiagram()}
+        ${renderAnimatedProjectionGraph()}
       </div>
 ${renderSubGrid(PROJECTION_SUBS)}
     </section>
