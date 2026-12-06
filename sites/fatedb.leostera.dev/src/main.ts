@@ -94,3 +94,54 @@ for (const node of graphNodes) {
   });
 }
 selectGraphNode("repo");
+
+// Real recorded deploy terminal playback (auto-plays on scroll, respects reduced motion).
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+for (const panel of document.querySelectorAll<HTMLElement>("[data-recording]")) {
+  const lines = [...panel.querySelectorAll<HTMLElement>(".rec-line")];
+  const replayBtn = panel.querySelector<HTMLButtonElement>("[data-replay]");
+  let timers: ReturnType<typeof setTimeout>[] = [];
+
+  const stopTimers = () => {
+    for (const t of timers) clearTimeout(t);
+    timers = [];
+  };
+
+  const play = () => {
+    stopTimers();
+    if (reducedMotion) {
+      for (const line of lines) line.classList.remove("is-hidden");
+      return;
+    }
+    for (const line of lines) line.classList.add("is-hidden");
+    let elapsed = 120;
+    for (const line of lines) {
+      const delay = Number(line.dataset["delay"] ?? "250");
+      elapsed += delay;
+      timers.push(
+        setTimeout(() => {
+          line.classList.remove("is-hidden");
+        }, elapsed),
+      );
+    }
+  };
+
+  replayBtn?.addEventListener("click", play);
+
+  if (!reducedMotion && "IntersectionObserver" in window) {
+    let started = false;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && !started) {
+            started = true;
+            play();
+            observer.disconnect();
+          }
+        }
+      },
+      { threshold: 0.35 },
+    );
+    observer.observe(panel);
+  }
+}

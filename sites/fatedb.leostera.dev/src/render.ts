@@ -2,12 +2,12 @@ import {
   AGENTS,
   CONTROL_SUBS,
   CREATE_CMD,
+  DEPLOY_RECORDING,
   GRAPH_CODE,
   GRAPH_SUBS,
   HERO_EDGES,
   HERO_NODES,
   INFERRED_SCHEMA,
-  INFRA_CODE,
   INFRA_GRANTS_CODE,
   INFRA_SUBS,
   LINKS,
@@ -126,6 +126,27 @@ function renderCodeWindow(title: string, code: string): string {
   return `<figure class="panel">
       <div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>${esc(title)}</span></div>
       <pre><code>${paintCode(code)}</code></pre>
+    </figure>`;
+}
+
+function renderTerminalRecording(): string {
+  const lines = DEPLOY_RECORDING.map((frame, i) => {
+    if (frame.kind === "blank") {
+      return `<span class="rec-line rec-blank" data-delay="${frame.delayMs}" data-idx="${i}">\n</span>`;
+    }
+    const content =
+      frame.kind === "cmd"
+        ? `<span class="tok-prompt">$</span> <span class="tok-cmd">${esc(frame.text.slice(2))}</span>`
+        : esc(frame.text);
+    return `<span class="rec-line rec-${frame.kind}" data-delay="${frame.delayMs}" data-idx="${i}">${content}\n</span>`;
+  }).join("");
+
+  return `<figure class="panel rec-panel" data-recording>
+      <div class="chrome rec-chrome">
+        <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i><span>onepiece-db — deploy</span></div>
+        <button type="button" class="rec-replay" data-replay aria-label="Replay terminal recording">Replay</button>
+      </div>
+      <pre class="rec-pre"><code>${lines}<span class="rec-cursor" aria-hidden="true"></span></code></pre>
     </figure>`;
 }
 
@@ -408,7 +429,7 @@ export function renderBody(): string {
         </p>
       </div>
       <div class="chapter-split">
-        ${renderCodeWindow(INFRA_CODE.title, INFRA_CODE.code)}
+        ${renderTerminalRecording()}
         ${renderCodeWindow(INFRA_GRANTS_CODE.title, INFRA_GRANTS_CODE.code)}
       </div>
 ${renderSubGrid(INFRA_SUBS)}

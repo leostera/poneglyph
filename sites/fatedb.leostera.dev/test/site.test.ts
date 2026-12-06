@@ -59,6 +59,8 @@ describe("fatedb.leostera.dev", () => {
     expect(html).not.toContain("PartitionDO");
     expect(html).not.toContain("ProjectionDO");
     expect(html).not.toContain("DO + R2");
+    expect(html).toContain("onepiece.leostera.dev");
+    expect(html).toContain("Replay");
 
     for (const uc of USE_CASES) {
       expect(html).toContain(esc(uc.title));

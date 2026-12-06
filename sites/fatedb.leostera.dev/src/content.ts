@@ -113,35 +113,56 @@ export const HERO_EDGES: readonly HeroGraphEdge[] = [
   { from: "owner", to: "projection", label: "deploys", curve: 22 },
 ];
 
-export const INFRA_CODE = {
-  title: "terminal",
-  code: `$ bunx fatedb create my-db
-Created my-db: the FateDB instance "my-db".
+export type TerminalFrame = Readonly<{
+  delayMs: number;
+  kind: "cmd" | "ok" | "dim" | "accent" | "blank";
+  text: string;
+}>;
 
-$ cd my-db && npm install && npm run deploy
-  Instance:      my-db (private Worker RPC)
-  Console & MCP: https://db.example.com (/mcp)
-  Deployed in 6.3s`,
-} as const;
+/** Real recorded output from creating and deploying `onepiece-db` to `onepiece.leostera.dev`. */
+export const DEPLOY_RECORDING: readonly TerminalFrame[] = [
+  { delayMs: 250, kind: "cmd", text: "$ bunx fatedb create onepiece-db" },
+  { delayMs: 500, kind: "ok", text: 'Created onepiece-db: the FateDB instance "onepiece-db".' },
+  { delayMs: 120, kind: "blank", text: "" },
+  { delayMs: 420, kind: "cmd", text: "$ cd onepiece-db && bun install" },
+  { delayMs: 480, kind: "dim", text: "+ fatedb@0.10.0" },
+  { delayMs: 240, kind: "ok", text: "131 packages installed [4.84s]" },
+  { delayMs: 120, kind: "blank", text: "" },
+  { delayMs: 440, kind: "cmd", text: "$ bun run deploy" },
+  { delayMs: 360, kind: "dim", text: "├ Build" },
+  { delayMs: 320, kind: "ok", text: "✓ built in 106ms" },
+  { delayMs: 240, kind: "dim", text: "├ Deploy" },
+  { delayMs: 360, kind: "dim", text: "│ Worker Startup Time: 1 ms" },
+  { delayMs: 420, kind: "dim", text: "│ Uploaded onepiece-db (5.78 sec)" },
+  { delayMs: 360, kind: "dim", text: "│ Deployed onepiece-db triggers (3.59 sec)" },
+  { delayMs: 280, kind: "accent", text: "│   onepiece.leostera.dev (custom domain)" },
+  { delayMs: 320, kind: "ok", text: "◆ Deploy complete" },
+];
 
 export const INFRA_GRANTS_CODE = {
-  title: "my-db/cloudflare.config.ts",
-  code: `worker: fatedb({
-  name: "my-db",
-  entrypoint,
-  grants: {
-    "agent-runtime": { memory: ["read", "write"] },
-    "catalog-api":   { catalog: ["read"] },
-    "console":       { "*": ["read", "write"] },
-  },
-  console: {
-    hostname: "db.example.com",
-    access: {
-      teamDomain: "my-team.cloudflareaccess.com",
-      aud: "your-access-aud-tag",
+  title: "onepiece-db/cloudflare.config.ts",
+  code: `import { defineConfig } from "cf/config";
+import { fatedb } from "fatedb/cloudflare";
+import * as entrypoint from "./index.ts"
+  with { type: "cf-worker" };
+
+export default defineConfig({
+  worker: fatedb({
+    name: "onepiece-db",
+    entrypoint,
+    grants: {
+      "onepiece-app": { onepiece: ["read", "write"] },
+      "console":      { "*": ["read", "write"] },
     },
-  },
-})`,
+    console: {
+      hostname: "onepiece.leostera.dev",
+      access: {
+        teamDomain: "leostera.cloudflareaccess.com",
+        aud: "<cloudflare-access-aud>",
+      },
+    },
+  }),
+});`,
 } as const;
 
 export const INFRA_SUBS: readonly SubFeature[] = [
