@@ -31,19 +31,6 @@ for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")
   });
 }
 
-// Install runner switcher (npx / bunx / pnpm).
-const installTabs = [...document.querySelectorAll<HTMLButtonElement>(".install-tab")];
-const installCmd = document.querySelector<HTMLElement>(".install-cmd");
-const installCopy = document.querySelector<HTMLButtonElement>(".install-copy");
-for (const tab of installTabs) {
-  tab.addEventListener("click", () => {
-    for (const t of installTabs) t.setAttribute("aria-pressed", String(t === tab));
-    const cmd = tab.dataset["installCmd"] ?? "";
-    if (installCmd) installCmd.textContent = cmd;
-    if (installCopy) installCopy.dataset["copy"] = cmd;
-  });
-}
-
 // Accessible tablists (walkthrough steps and use cases) with arrow-key navigation.
 for (const root of document.querySelectorAll<HTMLElement>("[data-tablist]")) {
   const tabs = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')];

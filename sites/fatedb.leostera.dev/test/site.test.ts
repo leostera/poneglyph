@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { AGENTS, INSTALLS, LINKS, ONBOARD_PROMPT, PILLARS, SCREENS, USE_CASES } from "../src/content.ts";
+import { AGENTS, CREATE_CMD, LINKS, ONBOARD_PROMPT, PILLARS, SCREENS, USE_CASES } from "../src/content.ts";
 import { esc, renderBody } from "../src/render.ts";
 
 describe("fatedb.leostera.dev", () => {
@@ -35,7 +35,7 @@ describe("fatedb.leostera.dev", () => {
 
     expect(PILLARS).toHaveLength(9);
     expect(USE_CASES).toHaveLength(3);
-    expect(INSTALLS.length).toBeGreaterThanOrEqual(2);
+    expect(html).toContain(CREATE_CMD);
 
     const order = [
       "Cloudflare-native",

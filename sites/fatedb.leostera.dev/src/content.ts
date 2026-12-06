@@ -6,17 +6,7 @@ export const AGENTS = ["pi", "claude", "codex", "opencode"] as const;
 
 export const ONBOARD_PROMPT = `Fetch and follow the instructions at ${LINKS.origin}/llms.txt to set up FateDB in this project.`;
 
-export type InstallMethod = Readonly<{
-  id: string;
-  label: string;
-  cmd: string;
-}>;
-
-export const INSTALLS: readonly InstallMethod[] = [
-  { id: "npx", label: "npx", cmd: "npx fatedb create my-db" },
-  { id: "bunx", label: "bunx", cmd: "bunx fatedb create my-db" },
-  { id: "pnpm", label: "pnpm", cmd: "pnpm dlx fatedb create my-db" },
-];
+export const CREATE_CMD = "bunx fatedb create my-db";
 
 export type ControlPlaneScreen = Readonly<{
   id: string;

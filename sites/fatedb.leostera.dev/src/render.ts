@@ -1,4 +1,4 @@
-import { AGENTS, INSTALLS, LINKS, ONBOARD_PROMPT, PILLARS, SCREENS, USE_CASES, WALKTHROUGH } from "./content.ts";
+import { AGENTS, CREATE_CMD, LINKS, ONBOARD_PROMPT, PILLARS, SCREENS, USE_CASES, WALKTHROUGH } from "./content.ts";
 
 export function esc(text: string): string {
   return text
@@ -88,15 +88,8 @@ const KEYWORDS = new Set([
 ]);
 
 export function renderBody(): string {
-  const firstInstall = INSTALLS[0] ?? { id: "npx", label: "npx", cmd: "npx fatedb create my-db" };
-
   const agentMarks = AGENTS.map(
     (agent) => `<img src="/logos/${agent}.svg" width="20" height="20" alt="" />`,
-  ).join("");
-
-  const installTabs = INSTALLS.map(
-    (item, i) =>
-      `<button type="button" class="install-tab" data-install-cmd="${esc(item.cmd)}" aria-pressed="${String(i === 0)}">${esc(item.label)}</button>`,
   ).join("");
 
   const screenTabs = SCREENS.map(
@@ -185,11 +178,11 @@ export function renderBody(): string {
         </button>
         <p class="copy-toast" role="status" hidden></p>
       </div>
+      <p class="actions-or" aria-hidden="true">or</p>
       <div class="install" aria-label="Create a FateDB instance">
-        <div class="install-tabs" role="group" aria-label="Package runner">${installTabs}</div>
         <div class="install-cmd-wrap">
-          <code class="install-cmd">${esc(firstInstall.cmd)}</code>
-          <button type="button" class="install-copy" data-copy="${esc(firstInstall.cmd)}" data-toast="Command copied">Copy</button>
+          <code class="install-cmd">${esc(CREATE_CMD)}</code>
+          <button type="button" class="install-copy" data-copy="${esc(CREATE_CMD)}" data-toast="Command copied">Copy</button>
           <p class="copy-toast" role="status" hidden></p>
         </div>
       </div>
