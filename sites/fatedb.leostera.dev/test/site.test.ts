@@ -1,12 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { AGENTS, CREATE_CMD, LINKS, ONBOARD_PROMPT, PILLARS, SCREENS, USE_CASES } from "../src/content.ts";
+import { AGENTS, CREATE_CMD, LINKS, ONBOARD_PROMPT, SCREENS, USE_CASES } from "../src/content.ts";
 import { esc, renderBody } from "../src/render.ts";
 
 describe("fatedb.leostera.dev", () => {
   it("ships a 404 page, llms.txt, agent logos, and control plane screenshots", () => {
     expect(readFileSync(new URL("../public/404.html", import.meta.url), "utf8")).toContain('href="/"');
     expect(readFileSync(new URL("../public/llms.txt", import.meta.url), "utf8")).toContain("npx fatedb create");
+    expect(existsSync(new URL("../public/screens/playground.png", import.meta.url))).toBe(true);
     for (const agent of AGENTS) {
       expect(existsSync(new URL(`../public/logos/${agent}.svg`, import.meta.url))).toBe(true);
     }
@@ -24,34 +25,26 @@ describe("fatedb.leostera.dev", () => {
     }
   });
 
-  it("renders agent onboarding, control plane screens, 9 why cards, 3 use cases, and minimal footer", () => {
+  it("renders Linear-style chapters, hero CTA, control plane screens, use cases, and minimal footer", () => {
     const html = renderBody();
     expect(html).toContain("a cloudflare-native graph database for agentic scale");
     expect(html).toContain("Onboard your agent to fatedb");
     expect(html).toContain(esc(ONBOARD_PROMPT));
-    expect(html).toContain("Built-in control plane");
+    expect(html).toContain(CREATE_CMD);
     expect(html).toContain("built with &lt;3 by @leostera at @cloudflare");
     expect(html).not.toContain("Verified before it ships");
 
-    expect(PILLARS).toHaveLength(9);
-    expect(USE_CASES).toHaveLength(3);
-    expect(html).toContain(CREATE_CMD);
-
-    const order = [
-      "Cloudflare-native",
-      "Web-scale",
-      "Built-in MCP",
-      "Datalog",
-      "Projections",
-      "Flexible semantic schemas",
-      "Immutable fact history",
-      "Fast",
-      "Control plane included",
+    const chapters = [
+      "Write immutable facts. Query across hops in Datalog.",
+      "Turn every graph change into Workers, Queues, or R2 datasets.",
+      "Built for humans and agents from day one.",
+      "Self-hosted in your account. Zero idle bill. Scales on its own.",
+      "What you can build with it.",
     ];
-    let prev = html.indexOf('<ol class="pillars">');
-    for (const phrase of order) {
-      const idx = html.indexOf(phrase, prev + 1);
-      expect(idx, `expected "${phrase}" in rendered HTML`).toBeGreaterThan(prev);
+    let prev = -1;
+    for (const heading of chapters) {
+      const idx = html.indexOf(heading, prev + 1);
+      expect(idx, `expected chapter "${heading}"`).toBeGreaterThan(prev);
       prev = idx;
     }
 

@@ -1,4 +1,20 @@
-import { AGENTS, CREATE_CMD, LINKS, ONBOARD_PROMPT, PILLARS, SCREENS, USE_CASES, WALKTHROUGH } from "./content.ts";
+import {
+  AGENTS,
+  CONTROL_SUBS,
+  CREATE_CMD,
+  GRAPH_CODE,
+  GRAPH_SUBS,
+  INFRA_CODE,
+  INFRA_GRANTS_CODE,
+  INFRA_SUBS,
+  LINKS,
+  ONBOARD_PROMPT,
+  PROJECTION_CODE,
+  PROJECTION_SUBS,
+  SCREENS,
+  USE_CASES,
+  type SubFeature,
+} from "./content.ts";
 
 export function esc(text: string): string {
   return text
@@ -87,6 +103,62 @@ const KEYWORDS = new Set([
   "false",
 ]);
 
+function renderSubGrid(items: readonly SubFeature[]): string {
+  const cells = items
+    .map(
+      (item) => `      <div class="sub-item">
+        <h3>${esc(item.title)}</h3>
+        <p>${esc(item.body)}</p>
+      </div>`,
+    )
+    .join("\n");
+  return `    <div class="sub-grid">
+${cells}
+    </div>`;
+}
+
+function renderCodeWindow(title: string, code: string): string {
+  return `<figure class="panel">
+      <div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>${esc(title)}</span></div>
+      <pre><code>${paintCode(code)}</code></pre>
+    </figure>`;
+}
+
+function renderProjectionDiagram(): string {
+  return `<div class="diagram" aria-label="Projection pipeline: Graph watermark to ProjectionDO selector to Worker RPC Queues or R2 JSON datasets">
+      <div class="diagram-head">
+        <span class="diagram-dot"></span>
+        <span>Watermark-driven change pipeline</span>
+      </div>
+      <div class="flow">
+        <div class="flow-node">
+          <span class="flow-tag">Source</span>
+          <strong>Graph Watermark</strong>
+          <small>Sealed R2 segments · immutable fact log</small>
+        </div>
+        <div class="flow-arrow" aria-hidden="true">↓</div>
+        <div class="flow-node flow-node-accent">
+          <span class="flow-tag">ProjectionDO</span>
+          <strong>Select &amp; Batch Entities</strong>
+          <small>entityKind · fields · Datalog where · backfill · retries · DLQ</small>
+        </div>
+        <div class="flow-arrow" aria-hidden="true">↓</div>
+        <div class="flow-split">
+          <div class="flow-node">
+            <span class="flow-tag">Worker RPC Sink</span>
+            <strong>Queues &amp; Workers</strong>
+            <small>Fan out to Cloudflare Queues, search, webhooks</small>
+          </div>
+          <div class="flow-node">
+            <span class="flow-tag">R2 Sink</span>
+            <strong>Datasets in R2</strong>
+            <small>entities/{ns}/{kind}/{id}.json materialized</small>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
 export function renderBody(): string {
   const agentMarks = AGENTS.map(
     (agent) => `<img src="/logos/${agent}.svg" width="20" height="20" alt="" />`,
@@ -106,29 +178,6 @@ export function renderBody(): string {
         </figure>`,
   ).join("\n");
 
-  const walkTabs = WALKTHROUGH.map(
-    (step, i) =>
-      `<button type="button" role="tab" id="walk-tab-${step.id}" aria-controls="walk-panel-${step.id}" aria-selected="${String(i === 0)}" tabindex="${i === 0 ? "0" : "-1"}"><span class="n">${i + 1}</span><span><b>${esc(step.name)}</b><small>${esc(step.caption)}</small></span></button>`,
-  ).join("\n          ");
-
-  const walkPanels = WALKTHROUGH.map(
-    (step, i) =>
-      `<figure class="panel" role="tabpanel" id="walk-panel-${step.id}" aria-labelledby="walk-tab-${step.id}"${i === 0 ? "" : " hidden"}>
-            <div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>${esc(step.title)}</span></div>
-            <pre><code>${paintCode(step.code)}</code></pre>
-          </figure>`,
-  ).join("\n          ");
-
-  const pillarsHtml = PILLARS.map(
-    (p) => `        <li class="pillar">
-          <div class="pillar-head">
-            <span class="pillar-num" aria-hidden="true">${esc(p.num)}</span>
-            <h3>${esc(p.title)}</h3>
-          </div>
-          <p>${esc(p.body)}</p>
-        </li>`,
-  ).join("\n");
-
   const useCaseTabs = USE_CASES.map(
     (uc, i) =>
       `<button type="button" role="tab" class="uc-tab" id="uc-tab-${uc.id}" aria-controls="uc-panel-${uc.id}" aria-selected="${String(i === 0)}" tabindex="${i === 0 ? "0" : "-1"}">${esc(uc.label)}</button>`,
@@ -141,10 +190,7 @@ export function renderBody(): string {
             <p>${esc(uc.summary)}</p>
             <p class="uc-why">${esc(uc.why)}</p>
           </div>
-          <figure class="panel">
-            <div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>${esc(uc.titleBar)}</span></div>
-            <pre><code>${paintCode(uc.code)}</code></pre>
-          </figure>
+          ${renderCodeWindow(uc.titleBar, uc.code)}
         </article>`,
   ).join("\n");
 
@@ -157,13 +203,13 @@ export function renderBody(): string {
 </nav>
 <div class="page">
   <header class="hero">
-    <img class="mark" src="/fatedb.svg" width="84" height="84" alt="" />
+    <img class="mark" src="/fatedb.svg" width="80" height="80" alt="" />
     <h1 id="title">fatedb</h1>
     <p class="tagline">a cloudflare-native graph database for agentic scale</p>
     <p class="description">
       A graph of immutable facts you query with Datalog at Cloudflare scale — with
-      replayable projections to Workers, Queues, and R2, full self-hosted privacy,
-      and pay-as-you-go pricing.
+      replayable projections to Workers, Queues, and R2, built-in MCP and control plane,
+      and pay-as-you-go pricing inside your own account.
     </p>
     <div class="actions">
       <div class="onboard-action">
@@ -187,51 +233,87 @@ export function renderBody(): string {
         </div>
       </div>
     </div>
+    <figure class="hero-stage">
+      <div class="cp-frame hero-frame">
+        <img src="/screens/playground.png" width="1280" height="800" alt="FateDB Datalog query playground returning 1,000 rows in 49 ms across 319 segments" />
+      </div>
+    </figure>
   </header>
 
   <main>
-    <section class="section" aria-labelledby="walkthrough-heading">
-      <h2 id="walkthrough-heading">A knowledge graph you own</h2>
-      <p class="section-intro">
-        Assert facts, traverse connections in Datalog, stream changes into Workers or R2 datasets,
-        and deploy the entire stack into your own Cloudflare account.
-      </p>
-      <div class="turn" data-tablist>
-        <div class="steps" role="tablist" aria-orientation="vertical" aria-label="Walkthrough steps">
-          ${walkTabs}
-        </div>
-        <div class="screen">
-          ${walkPanels}
-        </div>
+    <section class="chapter" aria-labelledby="ch-graph">
+      <div class="chapter-head">
+        <p class="eyebrow"><span class="eyebrow-num">01</span> Immutable facts &amp; Datalog</p>
+        <h2 id="ch-graph">Write immutable facts. Query across hops in Datalog.</h2>
+        <p class="chapter-lead">
+          Model entities, relationships, and typed values without rigid tables or schema migrations.
+          Shared variables join across hops declaratively — and every fact keeps its provenance.
+        </p>
       </div>
+      <div class="chapter-stage">
+        ${renderCodeWindow(GRAPH_CODE.title, GRAPH_CODE.code)}
+      </div>
+${renderSubGrid(GRAPH_SUBS)}
     </section>
 
-    <section class="section" aria-labelledby="console-heading">
-      <h2 id="console-heading">Built-in control plane</h2>
-      <p class="section-intro">
-        Every instance ships with its own private web console behind Cloudflare Access — query graphs in Datalog,
-        inspect observed schemas, wire up agents over MCP, and watch live latency and throughput.
-      </p>
+    <section class="chapter" aria-labelledby="ch-projections">
+      <div class="chapter-head">
+        <p class="eyebrow"><span class="eyebrow-num">02</span> Projections</p>
+        <h2 id="ch-projections">Turn every graph change into Workers, Queues, or R2 datasets.</h2>
+        <p class="chapter-lead">
+          Your graph stays the single source of truth while downstream consumers stay automatically in sync —
+          filtered by entity kind, field, or Datalog predicate.
+        </p>
+      </div>
+      <div class="chapter-split">
+        ${renderCodeWindow(PROJECTION_CODE.title, PROJECTION_CODE.code)}
+        ${renderProjectionDiagram()}
+      </div>
+${renderSubGrid(PROJECTION_SUBS)}
+    </section>
+
+    <section class="chapter" aria-labelledby="ch-control">
+      <div class="chapter-head">
+        <p class="eyebrow"><span class="eyebrow-num">03</span> Built-in MCP &amp; control plane</p>
+        <h2 id="ch-control">Built for humans and agents from day one.</h2>
+        <p class="chapter-lead">
+          Every FateDB instance ships its own private web console and /mcp server behind Cloudflare Access —
+          ready for Claude Code, Codex, pi, OpenCode, and your team.
+        </p>
+      </div>
       <div class="cp-wrap" data-tablist>
-        <div class="uc-tabs cp-tabs" role="tablist" aria-label="Control plane views">
+        <div class="uc-tabs" role="tablist" aria-label="Control plane views">
           ${screenTabs}
         </div>
 ${screenPanels}
       </div>
+${renderSubGrid(CONTROL_SUBS)}
     </section>
 
-    <section class="section" aria-labelledby="why-heading">
-      <h2 id="why-heading">Why FateDB</h2>
-      <ol class="pillars">
-${pillarsHtml}
-      </ol>
+    <section class="chapter" aria-labelledby="ch-infra">
+      <div class="chapter-head">
+        <p class="eyebrow"><span class="eyebrow-num">04</span> Cloudflare-native, private &amp; web-scale</p>
+        <h2 id="ch-infra">Self-hosted in your account. Zero idle bill. Scales on its own.</h2>
+        <p class="chapter-lead">
+          Deploy once into your Cloudflare account. Apps connect over private Worker-to-Worker RPC with
+          per-graph grants, while partitions and R2 segments grow automatically with load.
+        </p>
+      </div>
+      <div class="chapter-split">
+        ${renderCodeWindow(INFRA_CODE.title, INFRA_CODE.code)}
+        ${renderCodeWindow(INFRA_GRANTS_CODE.title, INFRA_GRANTS_CODE.code)}
+      </div>
+${renderSubGrid(INFRA_SUBS)}
     </section>
 
-    <section class="section" aria-labelledby="use-cases-heading">
-      <h2 id="use-cases-heading">What you can build with it</h2>
-      <p class="section-intro">
-        Anywhere relationships evolve faster than rigid tables — and downstream systems need to react as the graph changes.
-      </p>
+    <section class="chapter" aria-labelledby="ch-use-cases">
+      <div class="chapter-head">
+        <p class="eyebrow"><span class="eyebrow-num">05</span> Use cases</p>
+        <h2 id="ch-use-cases">What you can build with it.</h2>
+        <p class="chapter-lead">
+          Anywhere relationships evolve faster than rigid schemas — and downstream systems need to react as the graph changes.
+        </p>
+      </div>
       <div class="uc-wrap" data-tablist>
         <div class="uc-tabs" role="tablist" aria-label="Use cases">
           ${useCaseTabs}
