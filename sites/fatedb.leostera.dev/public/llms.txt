@@ -1,40 +1,40 @@
-# FateDB
+# fatedb
 
-> Interactive repo onboarding for coding agents: fetch `https://fatedb.leostera.dev/setup.md`.
+> a cloudflare-native graph database for agentic scale
 
-**FateDB** (`fatedb`) is a Cloudflare-native graph database for agentic scale. It stores entities and relationships as immutable, typed facts, queries across arbitrary hops with declarative Datalog, infers schemas live (or accepts upfront `schema:*` declarations), streams changes through reactive projections to Workers, Queues, and R2, and ships with a built-in web Control Plane and `/mcp` server inside your own Cloudflare account.
+Power your next agent memory system, media catalog, or code analysis tool. A private graph of immutable facts in your own Cloudflare account — scaling from zero to billions of facts.
 
----
-
-## Why FateDB
-
-- **Cloudflare-native & pay-as-you-go:** Deploys directly into your own Cloudflare account with zero idle clusters to provision or pay for.
-- **Graph of immutable facts:** Write typed `(entity, field, value, source)` facts and retractions without schema migrations. Every fact carries provenance (`source`) and transaction history.
-- **Declarative Datalog:** Multi-hop joins, filters, and batched `queryMany` calls in a concise relational query language.
-- **Inferred or upfront schemas:** Start writing facts immediately and inspect the observed schema live — or assert `schema:*` facts (classes, domains, ranges, labels, docs, value types) whenever you want explicit contracts.
-- **Reactive projections:** Turn graph writes into real-time pipelines targeting Cloudflare Worker RPC sinks (Queues, search indexes, webhooks, workflows) or materialized JSON entity datasets in R2, with backfill, retries, and dead-letter queues.
-- **Private by default, built for agents:** Apps connect over private Worker-to-Worker RPC with per-graph `read`/`write` grants. Humans and AI agents connect through the built-in Control Plane and `/mcp` endpoint behind Cloudflare Access.
+- **Interactive agent setup:** Fetch `https://fatedb.leostera.dev/setup.md` and follow the interactive setup to create and wire a FateDB instance for your repository.
+- **CLI quickstart:** `bunx fatedb create my-db`
 
 ---
 
-## Installation & Scaffolding
+## 01. Built for Agentic Scale on Cloudflare
+
+One command deploys your private graph database, web control plane, and `/mcp` server straight into your own Cloudflare account — up and ready to build with in seconds, with zero idle bill.
+
+### Recorded create & deploy (`onepiece.leostera.dev`)
 
 ```bash
-bunx fatedb create my-db
-cd my-db
-bun install
-bun run deploy
+$ bunx fatedb create onepiece-db
+Created onepiece-db: the FateDB instance "onepiece-db".
+
+$ cd onepiece-db && bun install
++ fatedb@0.10.0
+131 packages installed [4.84s]
+
+$ bun run deploy
+├ Build
+✓ built in 106ms
+├ Deploy
+│ Worker Startup Time: 1 ms
+│ Uploaded onepiece-db (5.78 sec)
+│ Deployed onepiece-db triggers (3.59 sec)
+│   onepiece.leostera.dev (custom domain)
+◆ Deploy complete
 ```
 
-Create the R2 bucket `<name>-index` before the first deploy:
-
-```bash
-./node_modules/.bin/cf r2 buckets create --name my-db-index
-```
-
----
-
-## Instance Configuration (`cloudflare.config.ts`)
+### Instance configuration (`onepiece-db/cloudflare.config.ts`)
 
 ```ts
 import { defineConfig } from "cf/config";
@@ -43,227 +43,205 @@ import * as entrypoint from "./index.ts" with { type: "cf-worker" };
 
 export default defineConfig({
   worker: fatedb({
-    name: "my-db",
+    name: "onepiece-db",
     entrypoint,
     grants: {
-      "agent-runtime": { memory: ["read", "write"] },
-      "catalog-api":   { catalog: ["read"] },
-      console:         { "*": ["read", "write"] },
+      "onepiece-app": { onepiece: ["read", "write"] },
+      "console":      { "*": ["read", "write"] },
     },
     console: {
-      hostname: "db.example.com",
+      hostname: "onepiece.leostera.dev",
       access: {
-        teamDomain: "my-team.cloudflareaccess.com",
+        teamDomain: "leostera.cloudflareaccess.com",
         aud: "<cloudflare-access-aud>",
-      },
-    },
-    projections: {
-      "catalog-index": {
-        graph: "catalog",
-        select: { fields: ["media:title", "media:rights"] },
-        sink: { kind: "worker", worker: "catalog-indexer", entrypoint: "CatalogSink" },
-      },
-      "catalog-dataset": {
-        graph: "catalog",
-        select: {},
-        sink: { kind: "r2", bucket: "catalog-exports", prefix: "entities/" },
       },
     },
   }),
 });
 ```
 
-Key options on `fatedb(...)`:
-- `name`: Worker name (never rename after writing data).
-- `grants`: Map of `clientId -> { [graphId | "*"]: ("read" | "write")[] }`. Denied by default if omitted.
-- `bucket`: Optional custom R2 bucket name (defaults to `<name>-index`).
-- `console`: Enables the web Control Plane and `/mcp` on `hostname`, authenticated with Cloudflare Access (`teamDomain` + `aud`).
-- `projections`: Map of projection names to `{ graph, select, sink, batch?, retry? }`.
-- `locationHint`: Optional placement hint (e.g. `"weur"`, `"enam"`).
-- `analytics` / `telemetry`: Optional Workers Analytics Engine dataset and telemetry routing (`"do" | "analytics" | "both"`).
+### Ready right after deploy (built-in Control Plane & `/mcp`)
+- **Graphs:** Inspect every graph, live fact counts, and status immediately after deploy.
+- **Datalog playground:** Run declarative Datalog queries interactively, inspect returned rows, and save recurring queries.
+- **Agents (MCP):** Connect Claude Code, Codex, `pi`, and OpenCode directly to your private instance over `/mcp` behind Cloudflare Access.
+- **Schema:** Explore classes, fields, and value types inferred from facts or declared upfront.
+- **Observability:** Watch requests per second, p50 and p99 latency, and writes per second per graph or client.
 
-### Local Development (`devInstance`)
-
-Inside a consumer app using `@cloudflare/vite-plugin`:
-
-```ts
-import { cloudflare } from "@cloudflare/vite-plugin";
-import { devInstance } from "fatedb/cloudflare";
-
-export default {
-  plugins: [
-    cloudflare({
-      auxiliaryWorkers: [
-        devInstance({
-          name: "my-db",
-          grants: { "my-app": { "*": ["read", "write"] } },
-        }),
-      ],
-    }),
-  ],
-};
-```
+### Key properties
+- **Pay-as-you-go, zero idle cost:** Runs natively inside your own Cloudflare account. If nobody is querying or writing, you aren't paying for idle clusters.
+- **Built-in MCP & control plane:** Every instance ships with a private web console and `/mcp` server behind Cloudflare Access — zero extra services to wire up.
+- **Scales to billions of facts:** Grows automatically as your graph expands, with single-digit ms cached reads, batched `queryMany` page queries, and parallel writes.
 
 ---
 
-## Connecting a Worker (`bindings.worker`)
+## 02. Start with facts, or define a schema upfront. Query in Datalog.
 
-In the consumer Worker's `cloudflare.config.ts`:
+Write immutable, typed facts and watch FateDB infer your schema live — or declare classes, fields, and value types upfront whenever you want explicit contracts. Join across hops in Datalog.
 
-```ts
-FATEDB: bindings.worker({
-  worker: "my-db",
-  props: { clientId: "agent-runtime" },
-})
-```
-
-In the Worker handler:
+### Transact facts & query in Datalog
 
 ```ts
 using graph = await env.FATEDB.getGraph({ graphId: "memory" });
-```
 
-Always dispose RPC graph stubs with `using` (or `graph[Symbol.dispose]()`).
-
----
-
-## Fact Model & Typed Values
-
-Every fact is an immutable tuple `(entity, field, value, source)` with an optional `retraction: true`:
-
-```ts
+// Write immutable, typed facts — zero migrations
 await graph.transact([
   { entity: "agent:s1", field: "mem:learned", value: { type: "text", value: "prefer Datalog" }, source: "agent:planner" },
   { entity: "agent:s1", field: "mem:about",   value: { type: "reference", value: "repo:fatedb" }, source: "agent:planner" },
-  { entity: "repo:fatedb", field: "repo:stars", value: { type: "number", value: 4200 }, source: "github:sync" },
+  { entity: "repo:fatedb", field: "repo:name", value: { type: "text", value: "fatedb" }, source: "github:sync" },
 ]);
-```
 
-Supported tagged value types (`FactValue`):
-- `{ type: "text", value: string }`
-- `{ type: "number", value: number | bigint }`
-- `{ type: "decimal", value: string }` (arbitrary-precision decimal string, e.g. `"19.99"`)
-- `{ type: "boolean", value: boolean }`
-- `{ type: "date", value: string }` (`YYYY-MM-DD`)
-- `{ type: "date_time", value: string }` (RFC 3339 timestamp)
-- `{ type: "bytes", value: Uint8Array }`
-- `{ type: "reference", value: string }` (link to another entity ID)
-- `{ type: "list", value: FactValue[] }`
-- `{ type: "map", value: Record<string, FactValue> }`
-- `{ type: "null" }`
-
-Retracting a fact:
-
-```ts
-await graph.transact([
-  { entity: "agent:s1", field: "mem:draft", value: { type: "boolean", value: true }, source: "agent:planner", retraction: true },
-]);
-```
-
-Idempotency: pass `{ clientRequestToken: "..." }` as the second argument to `transact(...)` so retries are safely deduplicated.
-
----
-
-## Datalog Queries
-
-Query across arbitrary hops using conjunctive Datalog clauses:
-
-```ts
-// Multi-hop join
-const res = await graph.query(`
+// Multi-hop Datalog join
+const { rows } = await graph.query(`
   mem:learned(Session, Fact),
   mem:about(Session, Repo),
   repo:name(Repo, Name)
 `);
-// res.rows -> [{ Session: "agent:s1", Fact: "prefer Datalog", Repo: "repo:fatedb", Name: "fatedb" }]
+// -> [{ Session: "agent:s1", Fact: "prefer Datalog", Repo: "repo:fatedb", Name: "fatedb" }]
 ```
 
-Constants, filters, and comparisons:
+### Inferred live schema (from the facts above)
+| Field | Value Type | Observed Example |
+|---|---|---|
+| `mem:learned` | `text` | `"prefer Datalog"` |
+| `mem:about` | `reference` | `repo:fatedb` |
+| `repo:name` | `text` | `"fatedb"` |
 
-```ts
-const res = await graph.query(`
-  media:kind(Item, "episode"),
-  media:season(Item, Season),
-  Season >= 2,
-  media:title(Item, Title)
-`);
-```
-
-Syntax rules:
-- **Variables** start with an uppercase letter (`Entity`, `Title`, `X`) or `_` for wildcards.
-- **Fact clauses**: `field:name(EntityTerm, ValueTerm)` separated by commas.
-- **Literals**: `"text"`, integers `42`, booleans `true`/`false`, comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`), and built-ins.
-
-### Batched Queries (`queryMany`)
-
-Run multiple queries against one consistent view in a single round-trip:
-
-```ts
-const batch = await graph.queryMany([
-  'repo:name(Repo, Name)',
-  'mem:learned(Session, Fact)',
-]);
-// batch.answers[0].rows, batch.answers[1].rows
-```
-
-### Consistency Options
-
-- Default client sessions automatically preserve **read-your-own-writes**.
-- Pass `{ consistency: "eventual" }` or `{ maxStalenessMs: 5000 }` on read-heavy endpoints where slightly cached views are ideal.
-- Pass `{ readToken }` to propagate read-your-writes across separate requests or Workers.
-
----
-
-## Schemas (Inferred Live or Declared Upfront)
-
-FateDB never requires migrations: writing facts immediately populates the observed schema (`graph.observeSchema()`).
-
-When you want explicit classes, domains, ranges, labels, and documentation, declare them as ordinary facts using the built-in `SCHEMA` vocabulary from `fatedb`:
+### Or declare schemas upfront (`schema:*` facts)
 
 ```ts
 import { SCHEMA, valueType } from "fatedb";
 
+// Declare classes, fields, and value types upfront as facts
 await graph.transact([
-  { entity: "mem:Session", field: SCHEMA.type,  value: { type: "reference", value: SCHEMA.class }, source: "schema" },
-  { entity: "mem:Session", field: SCHEMA.label, value: { type: "text", value: "Agent Session" }, source: "schema" },
-  { entity: "mem:learned", field: SCHEMA.type,  value: { type: "reference", value: SCHEMA.field }, source: "schema" },
+  { entity: "mem:Session", field: SCHEMA.type,   value: { type: "reference", value: SCHEMA.class }, source: "schema" },
+  { entity: "mem:learned", field: SCHEMA.type,   value: { type: "reference", value: SCHEMA.field }, source: "schema" },
   { entity: "mem:learned", field: SCHEMA.domain, value: { type: "reference", value: "mem:Session" }, source: "schema" },
   { entity: "mem:learned", field: SCHEMA.range,  value: { type: "reference", value: valueType("text") }, source: "schema" },
 ]);
 ```
 
-Built-in `SCHEMA` terms:
-- Kinds: `SCHEMA.entity`, `SCHEMA.class`, `SCHEMA.field`, `SCHEMA.value`
-- Metadata: `SCHEMA.type`, `SCHEMA.label`, `SCHEMA.doc`, `SCHEMA.deprecated`
-- Class hierarchy: `SCHEMA.subclassOf`
-- Field semantics: `SCHEMA.domain`, `SCHEMA.range`, `SCHEMA.subfieldOf`, `SCHEMA.inverseOf`, `SCHEMA.functional`, `SCHEMA.inverseFunctional`, `SCHEMA.transitive`, `SCHEMA.symmetric`
-- Value types: `valueType("text" | "number" | "decimal" | "boolean" | "date" | "date_time" | "bytes" | "reference" | "list" | "map" | "null")`
+- **Typed values & provenance:** 11 typed value kinds (`text`, `number`, `decimal`, `boolean`, `date`, `date_time`, `bytes`, `reference`, `list`, `map`, `null`), retractions, and `source` provenance on every fact.
+- **Inferred or upfront schemas:** Inspect your observed schema live as facts land, or declare classes, domains, ranges, labels, and value types upfront.
+- **Declarative multi-hop Datalog:** Express joins across arbitrary relationships in a few lines, with read-your-own-writes and `queryMany` batching (up to 32 queries per round-trip).
 
 ---
 
-## Projections
+## 03. React to every graph change. Build real-time data systems.
 
-Projections watch a graph for new facts and retractions, group changed entities, and deliver batches to downstream systems:
+Your graph isn't a dead end. As new facts and retractions land, projections filter and fan out changed entities into Cloudflare Workers, Queues, R2 datasets, or any downstream system you build.
 
-1. **Worker RPC sink (`kind: "worker"`):** Delivers typed batches to a Worker `WorkerEntrypoint` (`receive(delivery)`), letting you enqueue Cloudflare Queues, update search indexes, fire webhooks, or trigger Workflows.
-2. **R2 dataset sink (`kind: "r2"`):** Maintains clean per-entity JSON documents in an R2 bucket (`<prefix><entity>.json`) and removes retracted entities.
+```ts
+projections: {
+  // Stream changes to a Worker or Queue
+  "index-queue": {
+    graph: "catalog",
+    select: {
+      fields: ["media:title", "media:rights"],
+    },
+    sink: {
+      kind: "worker",
+      worker: "catalog-indexer",
+      entrypoint: "CatalogSink",
+    },
+  },
+  // Export clean JSON datasets to R2
+  "catalog-dataset": {
+    graph: "catalog",
+    select: {},
+    sink: {
+      kind: "r2",
+      bucket: "catalog-exports",
+      prefix: "entities/",
+    },
+  },
+}
+```
 
-Selectors support filtering by `fields`, `entityPrefix`, or a Datalog `where` clause, and support historical backfill, automatic retries, and dead-letter handling from the Control Plane.
+- **Real-time Workers & Queues:** Push changed entities straight into your own Cloudflare Workers to enqueue jobs, update search indexes, or trigger workflows.
+- **Materialized R2 datasets:** Keep clean entity JSON snapshots updated in R2 for analytics, ML training sets, or static edge caches.
+- **Backfill, retries & DLQ:** Add a new consumer anytime and replay historical changes across time windows, with retries and dead-letter handling built in.
 
 ---
 
-## Control Plane & MCP (`/mcp`)
+## 04. Performance — Single-digit ms queries at 8,000 q/s. Nearly 100k writes/s.
 
-When `console` is configured, your instance serves:
-- **Web Control Plane** at `https://<hostname>`: Graphs overview, interactive Datalog Playground, Schema browser, Projections manager, Grants inspector, Agents onboarding, and Observability charts.
-- **MCP Server** at `https://<hostname>/mcp`: Lets coding and AI agents (`pi`, Claude Code, Codex, OpenCode) inspect graphs, browse inferred/declared schemas, and run Datalog queries directly behind Cloudflare Access.
+Measured live on Cloudflare (`weur`) over a **1,566,181-fact** One Piece knowledge graph across **1,612 verified Datalog queries** (30 s sustained per step after 10 s warmup, **0 errors**, **0 wrong answers**).
+
+### Headline metrics
+- **Median Datalog query:** `6–7 ms` — flat from `250` to `8,000 queries/s` on a 1.56M-fact graph with 0 errors.
+- **Peak graph writes:** `99,052 writes/s` — `30–34 ms` median write latency across parallel partitions (`91 ms` p99 at 8,000 writes/s).
+- **Cold Worker startup:** `1 ms` — scales to zero automatically when idle.
+- **Mixed read + write load (`2,000 q/s + 2,000 writes/s`):** read p50 `8 ms`, write p99 `97 ms`, `0` errors.
+
+### Query latency vs. throughput (1.56M facts)
+| Queries / sec | p50 | p95 | p99 | Errors |
+|---|---|---|---|---|
+| 250 | 6 ms | 81 ms | 169 ms | 0 |
+| 500 | 6 ms | 56 ms | 131 ms | 0 |
+| 1,000 | 6 ms | 51 ms | 121 ms | 0 |
+| 2,000 | 6 ms | 52 ms | 123 ms | 0 |
+| 4,000 | 6 ms | 52 ms | 122 ms | 0 |
+| 8,000 | 7 ms | 57 ms | 132 ms | 0 |
+
+### Latency by Datalog query shape @ 8,000 q/s (1.56M facts)
+| Query Shape | p50 | p95 | p99 |
+|---|---|---|---|
+| Crew → Ship join (2-clause join) | 4 ms | 29 ms | 60 ms |
+| Prefix search (alias prefix) | 4 ms | 37 ms | 66 ms |
+| Entity lookup (point read) | 6 ms | 33 ms | 67 ms |
+| Backlinks (reverse edge) | 7 ms | 36 ms | 72 ms |
+| Heavy scan (2,468 rows/query) | 16 ms | 48 ms | 88 ms |
+| Resolved links (multi-clause join) | 17 ms | 50 ms | 101 ms |
+| Two-hop traversal (2-hop graph walk) | 23 ms | 108 ms | 171 ms |
+
+---
+
+## 05. What you can build with it
+
+### Agentic memory — Persistent memory across every session
+Store preferences, decisions, tool outputs, and repository links as immutable facts with provenance. Agents query their own memory over Worker RPC or `/mcp` — never losing context between runs.
+
+```ts
+// What did our agents learn about this repo?
+const { rows } = await graph.query(`
+  mem:learned(Session, Fact),
+  mem:about(Session, "repo:fatedb"),
+  mem:confidence(Session, Score),
+  Score >= 80
+`);
+```
+
+### Media & metadata catalogs — Power rich catalogs like Cinex
+Model titles, seasons, episodes, cast, crews, rights windows, and localized artwork as connected entities. Evolve metadata without migrations and stream every change straight into edge search indexes and R2 JSON catalogs.
+
+```ts
+// Stream every published catalog change to search & R2
+const { rows } = await graph.query(`
+  media:kind(Item, "episode"),
+  media:series(Item, Series),
+  media:title(Series, SeriesTitle),
+  media:rights(Item, "GB")
+`);
+```
+
+### Code-quality tooling — Query codebases, rules, and findings
+Index packages, symbols, call edges, owners, and static findings from CI runs into one queryable graph. Ask multi-hop impact questions and trigger downstream alerts or PR comments via projections.
+
+```ts
+// Every critical finding touching an owned package
+const { rows } = await graph.query(`
+  ci:finding(Issue, Rule),
+  ci:severity(Issue, "error"),
+  ci:file(Issue, File),
+  code:owner(File, Team)
+`);
+```
 
 ---
 
 ## Links
-
-- Interactive Agent Setup: https://fatedb.leostera.dev/setup.md
 - Website: https://fatedb.leostera.dev
-- npm: https://www.npmjs.com/package/fatedb
+- Interactive agent setup playbook: https://fatedb.leostera.dev/setup.md
 - GitHub: https://github.com/leostera/fatedb
+- npm: https://www.npmjs.com/package/fatedb
 - RFDs: https://github.com/leostera/fatedb/tree/main/docs/rfds

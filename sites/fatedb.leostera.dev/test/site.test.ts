@@ -14,11 +14,11 @@ describe("fatedb.leostera.dev", () => {
     expect(setupMd).toContain("/llms.txt");
 
     const llmsTxt = readFileSync(new URL("../public/llms.txt", import.meta.url), "utf8");
-    expect(llmsTxt).toContain("# FateDB");
+    expect(llmsTxt).toContain("# fatedb");
     expect(llmsTxt).toContain("bunx fatedb create");
-    expect(llmsTxt).toContain("Datalog");
+    expect(llmsTxt).toContain("8,000");
+    expect(llmsTxt).toContain("99,052");
     expect(llmsTxt).toContain("SCHEMA");
-    expect(llmsTxt).toContain("Projections");
     expect(llmsTxt).toContain("/setup.md");
 
     expect(existsSync(new URL("../public/screens/schema.png", import.meta.url))).toBe(true);
@@ -44,7 +44,7 @@ describe("fatedb.leostera.dev", () => {
     expect(html).toContain("a cloudflare-native graph database for agentic scale");
     expect(html).toContain("agent memory system, media catalog, or code analysis tool");
     expect(html).toContain("Onboard your agent to fatedb");
-    expect(html).toContain('href="/setup.md"');
+    expect(html).not.toContain('href="/setup.md"');
     expect(html).toContain('href="/llms.txt"');
     expect(ONBOARD_PROMPT).toContain("/setup.md");
     expect(html).toContain(esc(ONBOARD_PROMPT));
