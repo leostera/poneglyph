@@ -67,45 +67,54 @@ export const SCREENS: readonly ControlPlaneScreen[] = [
 export type Pillar = Readonly<{
   num: string;
   title: string;
-  lead: string;
-  detail: string;
+  body: string;
 }>;
 
 export const PILLARS: readonly Pillar[] = [
   {
     num: "01",
-    title: "A graph of immutable facts with Datalog",
-    lead: "Build knowledge graphs at Cloudflare scale.",
-    detail:
-      "Model entities, relationships, and typed facts with provenance and append-only history — no upfront DDL or schema migrations. Query multi-hop connections with declarative Datalog instead of fighting SQL joins or key-value scans, while partitions and index shards split automatically on Durable Objects and R2.",
+    title: "Cloudflare-native & pay-as-you-go",
+    body: "Self-hosted in your own Cloudflare account on Durable Objects and R2. Private by default, and if you don't use it, you don't pay for it.",
   },
   {
     num: "02",
-    title: "Projections built in — feed Workers, Queues, or R2 datasets",
-    lead: "Turn every graph change into downstream action.",
-    detail:
-      "Subscribe to a graph (or filter by entity kind, field, or Datalog predicate) and replayably push changed entities straight into your own Cloudflare Worker — to enqueue jobs on Queues, refresh search indexes, or fire webhooks — or materialize clean JSON datasets directly in R2 with backfill, retries, and dead-letter handling.",
+    title: "Web-scale",
+    body: "Partitioned write logs, auto-splitting index shards, and immutable R2 segments that grow with your graph — no clusters or resharding.",
   },
   {
     num: "03",
-    title: "Self-hosted and completely private",
-    lead: "Your database, your Cloudflare account.",
-    detail:
-      "One command deploys the storage, Worker RPC service, built-in web Console, and /mcp server inside your own account. Data never leaves your boundary: apps talk over private Worker-to-Worker RPC with per-graph read/write grants, and the Console and MCP sit behind your Cloudflare Access policy.",
+    title: "Built-in MCP",
+    body: "Every instance ships an /mcp endpoint behind Cloudflare Access so coding and AI agents can inspect schemas and query graphs directly.",
   },
   {
     num: "04",
-    title: "Pay-as-you-go — zero idle cost",
-    lead: "If you don't use it, you don't pay for it.",
-    detail:
-      "No clusters to size, no always-on instances burning budget overnight, and no tier cliffs. Because FateDB runs purely on Workers, Durable Objects, and R2, idle graphs cost pennies in object storage and active graphs scale with your real traffic.",
+    title: "Datalog",
+    body: "Query across hops declaratively with shared variables, typed values, and read-your-own-writes instead of fighting brittle SQL joins.",
   },
   {
     num: "05",
-    title: "Fast enough to stay out of your way",
-    lead: "Built for real apps on Cloudflare.",
-    detail:
-      "If raw OLTP microbenchmarks are your only goal, faster databases exist. FateDB gives you single-digit ms colo-cached reads with maxStalenessMs, batched queryMany page loads that deduplicate R2 reads, and parallel partitioned writes that never block each other.",
+    title: "Projections",
+    body: "Push graph changes to Cloudflare Workers, Queues, or materialized R2 datasets with backfill, retries, and dead-letter handling.",
+  },
+  {
+    num: "06",
+    title: "Flexible semantic schemas",
+    body: "Assert new fields and entity types on the fly with zero migrations; observe schemas automatically or declare schema:* metadata anytime.",
+  },
+  {
+    num: "07",
+    title: "Immutable fact history",
+    body: "Append-only facts with provenance and timestamps. Retract without erasing history, and backfill projections across time.",
+  },
+  {
+    num: "08",
+    title: "Fast",
+    body: "Parallel partitioned writes, single-digit ms colo-cached reads (maxStalenessMs), and batched queryMany page loads.",
+  },
+  {
+    num: "09",
+    title: "Control plane included",
+    body: "Ships with a private web console out of the box: Datalog playground, graph & schema browser, grants, and live observability.",
   },
 ];
 

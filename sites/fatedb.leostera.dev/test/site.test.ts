@@ -24,7 +24,7 @@ describe("fatedb.leostera.dev", () => {
     }
   });
 
-  it("renders agent onboarding, control plane screens, 5 value pillars, 3 use cases, and minimal footer", () => {
+  it("renders agent onboarding, control plane screens, 9 why cards, 3 use cases, and minimal footer", () => {
     const html = renderBody();
     expect(html).toContain("a cloudflare-native graph database for agentic scale");
     expect(html).toContain("Onboard your agent to fatedb");
@@ -33,20 +33,24 @@ describe("fatedb.leostera.dev", () => {
     expect(html).toContain("built with &lt;3 by @leostera at @cloudflare");
     expect(html).not.toContain("Verified before it ships");
 
-    expect(PILLARS).toHaveLength(5);
+    expect(PILLARS).toHaveLength(9);
     expect(USE_CASES).toHaveLength(3);
     expect(INSTALLS.length).toBeGreaterThanOrEqual(2);
 
     const order = [
-      "A graph of immutable facts",
-      "Projections built in",
-      "Self-hosted and completely private",
-      "Pay-as-you-go",
-      "Fast enough to stay out of your way",
+      "Cloudflare-native",
+      "Web-scale",
+      "Built-in MCP",
+      "Datalog",
+      "Projections",
+      "Flexible semantic schemas",
+      "Immutable fact history",
+      "Fast",
+      "Control plane included",
     ];
-    let prev = -1;
+    let prev = html.indexOf('<ol class="pillars">');
     for (const phrase of order) {
-      const idx = html.indexOf(phrase);
+      const idx = html.indexOf(phrase, prev + 1);
       expect(idx, `expected "${phrase}" in rendered HTML`).toBeGreaterThan(prev);
       prev = idx;
     }

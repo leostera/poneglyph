@@ -128,12 +128,11 @@ export function renderBody(): string {
 
   const pillarsHtml = PILLARS.map(
     (p) => `        <li class="pillar">
-          <span class="pillar-num" aria-hidden="true">${esc(p.num)}</span>
-          <div class="pillar-body">
+          <div class="pillar-head">
+            <span class="pillar-num" aria-hidden="true">${esc(p.num)}</span>
             <h3>${esc(p.title)}</h3>
-            <p class="pillar-lead">${esc(p.lead)}</p>
-            <p>${esc(p.detail)}</p>
           </div>
+          <p>${esc(p.body)}</p>
         </li>`,
   ).join("\n");
 
