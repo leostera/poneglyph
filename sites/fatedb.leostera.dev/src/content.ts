@@ -316,6 +316,69 @@ export type ControlPlaneScreen = Readonly<{
   alt: string;
 }>;
 
+export type QueryThroughputPoint = Readonly<{
+  label: string;
+  qps: number;
+  p50: number;
+  p95: number;
+  p99: number;
+}>;
+
+export type QueryShapeMetric = Readonly<{
+  label: string;
+  detail: string;
+  p50: number;
+  p95: number;
+  p99: number;
+}>;
+
+export type PerfStat = Readonly<{
+  value: string;
+  label: string;
+  detail: string;
+}>;
+
+/**
+ * Measured on Cloudflare (weur) against a 1,566,181-fact One Piece knowledge graph
+ * (packages/fatedb-bench/bench/results/2026-11-30T121009Z-onepiece.json, 0 errors, 0 wrong answers).
+ */
+export const PERF_STATS: readonly PerfStat[] = [
+  {
+    value: "6–7 ms",
+    label: "Median Datalog query",
+    detail: "Flat from 250 to 8,000 queries/s on a 1.56M-fact graph with 0 errors.",
+  },
+  {
+    value: "99,052/s",
+    label: "Peak graph writes",
+    detail: "30–34 ms median write latency across parallel partitions; 91 ms p99 at 8k writes/s.",
+  },
+  {
+    value: "1 ms",
+    label: "Cold Worker startup",
+    detail: "Scales to zero automatically when idle — zero clusters to provision or keep warm.",
+  },
+];
+
+export const PERF_THROUGHPUT: readonly QueryThroughputPoint[] = [
+  { label: "250", qps: 250, p50: 6, p95: 81, p99: 169 },
+  { label: "500", qps: 500, p50: 6, p95: 56, p99: 131 },
+  { label: "1k", qps: 1000, p50: 6, p95: 51, p99: 121 },
+  { label: "2k", qps: 2000, p50: 6, p95: 52, p99: 123 },
+  { label: "4k", qps: 4000, p50: 6, p95: 52, p99: 122 },
+  { label: "8k", qps: 8000, p50: 7, p95: 57, p99: 132 },
+];
+
+export const PERF_SHAPES: readonly QueryShapeMetric[] = [
+  { label: "Crew → Ship join", detail: "2-clause join", p50: 4, p95: 29, p99: 60 },
+  { label: "Prefix search", detail: "alias prefix", p50: 4, p95: 37, p99: 66 },
+  { label: "Entity lookup", detail: "point read", p50: 6, p95: 33, p99: 67 },
+  { label: "Backlinks", detail: "reverse edge", p50: 7, p95: 36, p99: 72 },
+  { label: "Heavy scan", detail: "2,468 rows/q", p50: 16, p95: 48, p99: 88 },
+  { label: "Resolved links", detail: "multi-clause join", p50: 17, p95: 50, p99: 101 },
+  { label: "Two-hop traversal", detail: "2-hop graph walk", p50: 23, p95: 108, p99: 171 },
+];
+
 export const SCREENS: readonly ControlPlaneScreen[] = [
   {
     id: "graphs",

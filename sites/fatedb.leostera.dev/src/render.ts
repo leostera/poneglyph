@@ -11,6 +11,9 @@ import {
   INFRA_SUBS,
   LINKS,
   ONBOARD_PROMPT,
+  PERF_SHAPES,
+  PERF_STATS,
+  PERF_THROUGHPUT,
   PROJECTION_CODE,
   PROJECTION_SUBS,
   SCREENS,
@@ -106,6 +109,153 @@ const KEYWORDS = new Set([
   "true",
   "false",
 ]);
+
+function renderThroughputChart(): string {
+  const width = 520;
+  const height = 264;
+  const padL = 44;
+  const padR = 20;
+  const padT = 22;
+  const padB = 38;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+  const maxY = 200;
+
+  const xAt = (i: number): number =>
+    padL + (PERF_THROUGHPUT.length > 1 ? (i / (PERF_THROUGHPUT.length - 1)) * plotW : 0);
+  const yAt = (ms: number): number => padT + plotH - (Math.min(ms, maxY) / maxY) * plotH;
+
+  const yTicks = [0, 50, 100, 150, 200];
+  const gridLines = yTicks
+    .map((tick) => {
+      const y = yAt(tick).toFixed(1);
+      return `          <line class="ch-grid" x1="${padL}" y1="${y}" x2="${width - padR}" y2="${y}" />
+          <text class="ch-axis" x="${padL - 8}" y="${(yAt(tick) + 3.5).toFixed(1)}" text-anchor="end">${tick}ms</text>`;
+    })
+    .join("\n");
+
+  const xLabels = PERF_THROUGHPUT.map((pt, i) => {
+    const x = xAt(i).toFixed(1);
+    return `          <text class="ch-axis" x="${x}" y="${height - 14}" text-anchor="middle">${esc(pt.label)}</text>`;
+  }).join("\n");
+
+  const linePath = (pick: (p: (typeof PERF_THROUGHPUT)[number]) => number): string =>
+    PERF_THROUGHPUT.map((pt, i) => `${i === 0 ? "M" : "L"} ${xAt(i).toFixed(1)} ${yAt(pick(pt)).toFixed(1)}`).join(" ");
+
+  const areaPath = `${linePath((p) => p.p50)} L ${xAt(PERF_THROUGHPUT.length - 1).toFixed(1)} ${yAt(0).toFixed(1)} L ${xAt(0).toFixed(1)} ${yAt(0).toFixed(1)} Z`;
+
+  const dots = (
+    pick: (p: (typeof PERF_THROUGHPUT)[number]) => number,
+    cls: string,
+    showVal: boolean,
+  ): string =>
+    PERF_THROUGHPUT.map((pt, i) => {
+      const x = xAt(i).toFixed(1);
+      const y = yAt(pick(pt));
+      const valLabel = showVal
+        ? `<text class="ch-val ${cls}-txt" x="${x}" y="${(y - 9).toFixed(1)}" text-anchor="middle">${pick(pt)}ms</text>`
+        : "";
+      return `          <circle class="ch-dot ${cls}" cx="${x}" cy="${y.toFixed(1)}" r="4" />${valLabel}`;
+    }).join("\n");
+
+  return `<figure class="panel chart-panel">
+      <div class="chrome chart-chrome">
+        <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i><span>query latency vs throughput (1.56M facts)</span></div>
+        <div class="ch-legend" aria-hidden="true">
+          <span class="leg-p50">p50</span>
+          <span class="leg-p95">p95</span>
+          <span class="leg-p99">p99</span>
+        </div>
+      </div>
+      <div class="chart-body">
+        <svg class="chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Query latency stays at 6 to 7 milliseconds median from 250 to 8,000 queries per second on a 1.56 million fact graph">
+          <defs>
+            <linearGradient id="p50-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#c4b0ff" stop-opacity="0.22" />
+              <stop offset="100%" stop-color="#c4b0ff" stop-opacity="0" />
+            </linearGradient>
+          </defs>
+${gridLines}
+${xLabels}
+          <text class="ch-axis-title" x="${padL + plotW / 2}" y="${height - 1}" text-anchor="middle">queries / second</text>
+          <path d="${areaPath}" fill="url(#p50-fill)" />
+          <path class="ch-line ch-p99" d="${linePath((p) => p.p99)}" />
+          <path class="ch-line ch-p95" d="${linePath((p) => p.p95)}" />
+          <path class="ch-line ch-p50" d="${linePath((p) => p.p50)}" />
+${dots((p) => p.p99, "ch-p99", true)}
+${dots((p) => p.p95, "ch-p95", false)}
+${dots((p) => p.p50, "ch-p50", true)}
+        </svg>
+        <p class="chart-note">Mixed 2k q/s + 2k writes/s: read p50 <strong>8 ms</strong> · write p99 <strong>97 ms</strong> · 0 errors.</p>
+      </div>
+    </figure>`;
+}
+
+function renderQueryShapesChart(): string {
+  const width = 520;
+  const rowH = 34;
+  const padT = 18;
+  const padB = 34;
+  const padL = 136;
+  const padR = 72;
+  const height = padT + PERF_SHAPES.length * rowH + padB;
+  const plotW = width - padL - padR;
+  const maxX = 200;
+
+  const xAt = (ms: number): number => padL + (Math.min(ms, maxX) / maxX) * plotW;
+
+  const ticks = [0, 50, 100, 150, 200];
+  const grid = ticks
+    .map((t) => {
+      const x = xAt(t).toFixed(1);
+      return `          <line class="ch-grid" x1="${x}" y1="${padT}" x2="${x}" y2="${height - padB}" />
+          <text class="ch-axis" x="${x}" y="${height - 14}" text-anchor="middle">${t}ms</text>`;
+    })
+    .join("\n");
+
+  const rows = PERF_SHAPES.map((s, i) => {
+    const cy = padT + i * rowH + rowH / 2;
+    const x0 = xAt(0).toFixed(1);
+    const x50 = xAt(s.p50).toFixed(1);
+    const x95 = xAt(s.p95).toFixed(1);
+    const x99 = xAt(s.p99).toFixed(1);
+    return `          <g class="sh-row">
+            <text class="sh-label" x="${padL - 10}" y="${(cy + 3.5).toFixed(1)}" text-anchor="end">${esc(s.label)}</text>
+            <line class="sh-whisker" x1="${x0}" y1="${cy.toFixed(1)}" x2="${x99}" y2="${cy.toFixed(1)}" />
+            <line class="sh-p95-bar" x1="${x0}" y1="${cy.toFixed(1)}" x2="${x95}" y2="${cy.toFixed(1)}" />
+            <circle class="ch-dot ch-p99" cx="${x99}" cy="${cy.toFixed(1)}" r="3" />
+            <circle class="ch-dot ch-p50" cx="${x50}" cy="${cy.toFixed(1)}" r="4.5" />
+            <text class="sh-num" x="${width - 10}" y="${(cy + 3.5).toFixed(1)}" text-anchor="end">${s.p50} / ${s.p99}ms</text>
+          </g>`;
+  }).join("\n");
+
+  return `<figure class="panel chart-panel">
+      <div class="chrome chart-chrome">
+        <div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i><span>latency by Datalog query shape @ 8,000 q/s</span></div>
+        <span class="sh-colhead" aria-hidden="true">p50 / p99</span>
+      </div>
+      <div class="chart-body">
+        <svg class="chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Datalog query latency by shape at 8,000 queries per second ranging from 4 milliseconds median for joins and prefix search to 23 milliseconds for two-hop traversals">
+${grid}
+${rows}
+        </svg>
+        <p class="chart-note">Measured on Cloudflare (1.56M facts, 1,612 verified queries, 0 wrong answers).</p>
+      </div>
+    </figure>`;
+}
+
+function renderPerfStats(): string {
+  const items = PERF_STATS.map(
+    (s) => `        <div class="perf-stat">
+          <div class="perf-val">${esc(s.value)}</div>
+          <div class="perf-label">${esc(s.label)}</div>
+          <p class="perf-detail">${esc(s.detail)}</p>
+        </div>`,
+  ).join("\n");
+  return `      <div class="perf-stats">
+${items}
+      </div>`;
+}
 
 function renderSubGrid(items: readonly SubFeature[]): string {
   const cells = items
@@ -476,9 +626,25 @@ ${renderSubGrid(GRAPH_SUBS)}
 ${renderSubGrid(PROJECTION_SUBS)}
     </section>
 
+    <section class="chapter" aria-labelledby="ch-perf">
+      <div class="chapter-head">
+        <p class="eyebrow"><span class="eyebrow-num">04</span> Performance</p>
+        <h2 id="ch-perf">Single-digit ms queries at 8,000 q/s. Nearly 100k writes/s.</h2>
+        <p class="chapter-lead">
+          Measured live on Cloudflare over a 1.56-million-fact knowledge graph with 1,612 verified Datalog queries
+          (0 errors, 0 wrong answers). Median latency stays flat at 6–7 ms as load climbs 32×.
+        </p>
+      </div>
+${renderPerfStats()}
+      <div class="chapter-split perf-split">
+        ${renderThroughputChart()}
+        ${renderQueryShapesChart()}
+      </div>
+    </section>
+
     <section class="chapter" aria-labelledby="ch-use-cases">
       <div class="chapter-head">
-        <p class="eyebrow"><span class="eyebrow-num">04</span> Use cases</p>
+        <p class="eyebrow"><span class="eyebrow-num">05</span> Use cases</p>
         <h2 id="ch-use-cases">What you can build with it.</h2>
         <p class="chapter-lead">
           Anywhere relationships evolve faster than rigid tables — and downstream systems need to react as facts arrive.

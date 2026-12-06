@@ -60,6 +60,7 @@ describe("fatedb.leostera.dev", () => {
       "Built for Agentic Scale on Cloudflare",
       "Start with facts, or define a schema upfront. Query in Datalog.",
       "React to every graph change. Build real-time data systems.",
+      "Single-digit ms queries at 8,000 q/s. Nearly 100k writes/s.",
       "What you can build with it.",
     ];
     let prev = -1;

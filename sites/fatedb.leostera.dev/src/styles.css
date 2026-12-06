@@ -860,6 +860,170 @@ h1 {
   fill: var(--ink-2);
 }
 
+/* Performance metrics & SVG charts */
+.perf-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  margin-bottom: 24px;
+}
+
+.perf-stat {
+  padding: 20px 22px;
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.perf-val {
+  font-family: "Bricolage", ui-sans-serif, system-ui, sans-serif;
+  font-size: clamp(28px, 3.2vw, 38px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  color: var(--violet-hi);
+  font-variant-numeric: tabular-nums;
+}
+
+.perf-label {
+  margin-top: 8px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.perf-detail {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.chart-chrome {
+  justify-content: space-between;
+}
+
+.ch-legend {
+  display: inline-flex;
+  gap: 12px;
+  font-family: "SFMono-Regular", ui-monospace, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.chrome .leg-p50 { color: #c4b0ff; margin-left: 0; }
+.chrome .leg-p95 { color: #9d7bff; margin-left: 0; }
+.chrome .leg-p99 { color: #7ae2be; margin-left: 0; }
+
+.chrome .leg-p50::before,
+.chrome .leg-p95::before,
+.chrome .leg-p99::before {
+  content: "● ";
+  font-size: 9px;
+}
+
+.sh-colhead {
+  font-family: "SFMono-Regular", ui-monospace, Menlo, monospace;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.chart-body {
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  flex: 1;
+}
+
+.chart-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.ch-grid {
+  stroke: rgba(157, 123, 255, 0.12);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.ch-axis {
+  fill: #8480a1;
+  font: 500 10.5px / 1 "SFMono-Regular", ui-monospace, Menlo, monospace;
+}
+
+.ch-axis-title {
+  fill: #6f6a8c;
+  font: 500 10px / 1 "SFMono-Regular", ui-monospace, Menlo, monospace;
+  letter-spacing: 0.04em;
+}
+
+.ch-line {
+  fill: none;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ch-p50 { stroke: #c4b0ff; fill: #c4b0ff; }
+.ch-p95 { stroke: #9d7bff; fill: #9d7bff; }
+.ch-p99 { stroke: #7ae2be; fill: #7ae2be; }
+
+.ch-line.ch-p50,
+.ch-line.ch-p95,
+.ch-line.ch-p99 {
+  fill: none;
+}
+
+.ch-line.ch-p95 {
+  stroke-opacity: 0.72;
+  stroke-dasharray: 4 3;
+}
+
+.ch-val {
+  font: 600 10px / 1 "SFMono-Regular", ui-monospace, Menlo, monospace;
+}
+
+.ch-p50-txt { fill: #e2d8ff; }
+.ch-p99-txt { fill: #9cebd0; }
+
+.sh-label {
+  fill: #d4d1e8;
+  font: 500 11.5px / 1 -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+}
+
+.sh-whisker {
+  stroke: rgba(122, 226, 190, 0.35);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.sh-p95-bar {
+  stroke: rgba(157, 123, 255, 0.78);
+  stroke-width: 5;
+  stroke-linecap: round;
+}
+
+.sh-num {
+  fill: #a9a4c4;
+  font: 500 10.5px / 1 "SFMono-Regular", ui-monospace, Menlo, monospace;
+}
+
+.chart-note {
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--hair);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.chart-note strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
 /* Control plane & use-case tabs */
 .cp-after-deploy {
   margin-top: 28px;
@@ -1005,6 +1169,7 @@ h1 {
 /* Responsive */
 @media (max-width: 900px) {
   .chapter-split,
+  .perf-stats,
   .uc-panel {
     grid-template-columns: 1fr;
   }
