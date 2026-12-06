@@ -290,17 +290,151 @@ h1 {
   display: none;
 }
 
-/* Hero centerpiece console screenshot */
+/* Hero interactive knowledge graph visualization */
 .hero-stage {
-  margin: 52px 0 0;
-  position: relative;
+  margin: 48px 0 0;
+  text-align: left;
 }
 
-.hero-frame {
+.graph-canvas {
+  border: 1px solid var(--hair-strong);
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--well);
   box-shadow:
     0 32px 80px -24px rgba(0, 0, 0, 0.92),
-    0 0 0 1px rgba(157, 123, 255, 0.18),
-    0 -24px 64px -32px rgba(124, 92, 255, 0.28);
+    0 0 0 1px rgba(157, 123, 255, 0.16),
+    0 -24px 64px -32px rgba(124, 92, 255, 0.25);
+}
+
+.graph-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--hair);
+  background: var(--chrome);
+  font-family: "SFMono-Regular", ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.graph-bar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.graph-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.g-edge path {
+  fill: none;
+  stroke: #3c385c;
+  stroke-width: 2;
+  transition: stroke 0.16s ease, stroke-width 0.16s ease;
+}
+
+.g-edge.is-linked path {
+  stroke: var(--violet);
+  stroke-width: 2.5;
+}
+
+.g-edge text {
+  font-family: "SFMono-Regular", ui-monospace, Menlo, monospace;
+  font-size: 11.5px;
+  fill: #7d799c;
+  transition: fill 0.16s ease;
+}
+
+.g-edge.is-linked text {
+  fill: var(--violet-hi);
+}
+
+.g-node {
+  cursor: pointer;
+}
+
+.g-node rect {
+  fill: #161524;
+  stroke: #3b385a;
+  stroke-width: 1.5;
+  transition: fill 0.16s ease, stroke 0.16s ease;
+}
+
+.g-node:hover rect,
+.g-node.is-active rect {
+  fill: #201d36;
+  stroke: var(--violet);
+  stroke-width: 2;
+}
+
+.g-kind {
+  font-family: "SFMono-Regular", ui-monospace, Menlo, monospace;
+  font-size: 10px;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  fill: var(--violet-hi);
+}
+
+.g-label {
+  font-family: "SFMono-Regular", ui-monospace, Menlo, monospace;
+  font-size: 13px;
+  font-weight: 600;
+  fill: var(--ink);
+}
+
+.g-inspector {
+  border-top: 1px solid var(--hair);
+  background: var(--surface);
+  padding: 14px 18px;
+}
+
+.g-inspector-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.g-inspector-body[hidden] {
+  display: none;
+}
+
+.g-inspector-tag {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--violet-tint);
+  border: 1px solid rgba(157, 123, 255, 0.32);
+  font-family: "SFMono-Regular", ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--violet-hi);
+}
+
+.g-inspector-facts {
+  flex: 1;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.g-inspector-facts code {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.cp-inline {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
 }
 
 /* Linear-style architectural chapters */

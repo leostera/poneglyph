@@ -13,6 +13,155 @@ export type SubFeature = Readonly<{
   body: string;
 }>;
 
+export type HeroGraphNode = Readonly<{
+  id: string;
+  label: string;
+  kind: string;
+  x: number;
+  y: number;
+  accent?: boolean;
+  facts: readonly string[];
+}>;
+
+export type HeroGraphEdge = Readonly<{
+  from: string;
+  to: string;
+  label: string;
+  curve?: number;
+}>;
+
+export const HERO_NODES: readonly HeroGraphNode[] = [
+  {
+    id: "agent",
+    label: "agent:planner",
+    kind: "Agent",
+    x: 150,
+    y: 120,
+    facts: [
+      '(agent:planner, agent:role, "release-assistant", src:system)',
+      '(agent:planner, mem:prefers, "cloudflare-workers", src:session-42)',
+      '(agent:planner, agent:watches, repo:fatedb, src:session-42)',
+    ],
+  },
+  {
+    id: "repo",
+    label: "repo:fatedb",
+    kind: "Repository",
+    x: 490,
+    y: 112,
+    accent: true,
+    facts: [
+      '(repo:fatedb, repo:owner, person:leostera, src:github)',
+      '(repo:fatedb, repo:runtime, "cloudflare-workers", src:manifest)',
+      '(repo:fatedb, code:module, mod:storage, src:analyzer)',
+    ],
+  },
+  {
+    id: "owner",
+    label: "person:leostera",
+    kind: "Person",
+    x: 845,
+    y: 108,
+    facts: [
+      '(person:leostera, person:org, "cloudflare", src:directory)',
+      '(person:leostera, person:maintains, repo:fatedb, src:github)',
+    ],
+  },
+  {
+    id: "session",
+    label: "mem:session-42",
+    kind: "Memory",
+    x: 220,
+    y: 288,
+    facts: [
+      '(mem:session-42, mem:agent, agent:planner, src:runtime)',
+      '(mem:session-42, mem:asserted, "zero idle bill", src:agent:planner)',
+      '(mem:session-42, mem:references, mod:storage, src:agent:planner)',
+    ],
+  },
+  {
+    id: "storage",
+    label: "mod:storage",
+    kind: "Module",
+    x: 560,
+    y: 274,
+    facts: [
+      '(mod:storage, storage:engine, "DO + R2 segments", src:analyzer)',
+      '(mod:storage, code:feeds, proj:queue-sink, src:config)',
+    ],
+  },
+  {
+    id: "projection",
+    label: "proj:queue-sink",
+    kind: "Projection",
+    x: 865,
+    y: 268,
+    facts: [
+      '(proj:queue-sink, sink:kind, "worker-rpc -> queues", src:config)',
+      '(proj:queue-sink, sink:backfill, "enabled", src:config)',
+    ],
+  },
+];
+
+export const HERO_EDGES: readonly HeroGraphEdge[] = [
+  { from: "agent", to: "repo", label: "watches", curve: -24 },
+  { from: "repo", to: "owner", label: "owner", curve: -18 },
+  { from: "agent", to: "session", label: "recorded", curve: -16 },
+  { from: "session", to: "storage", label: "references", curve: 22 },
+  { from: "repo", to: "storage", label: "contains", curve: 32 },
+  { from: "storage", to: "projection", label: "projects-to", curve: 18 },
+  { from: "owner", to: "projection", label: "deploys", curve: 22 },
+];
+
+export const INFRA_CODE = {
+  title: "terminal",
+  code: `$ bunx fatedb create my-db
+Created my-db: the FateDB instance "my-db".
+
+$ cd my-db && npm install && npm run deploy
+  Durable Objects: PartitionDO, IndexShardDO, GraphRootDO, ProjectionDO
+  R2 Bucket:       my-db-index
+  Console & MCP:   https://db.internal.example.com (/mcp)
+  Deployed my-db in 6.3s`,
+} as const;
+
+export const INFRA_GRANTS_CODE = {
+  title: "my-db/cloudflare.config.ts",
+  code: `worker: fatedb({
+  name: "my-db",
+  entrypoint,
+  // Private Worker RPC grants per app & graph
+  grants: {
+    "agent-runtime": { memory: ["read", "write"] },
+    "catalog-api":   { catalog: ["read"] },
+    "console":       { "*": ["read", "write"] },
+  },
+  // Built-in console & /mcp behind Access
+  console: {
+    hostname: "db.internal.example.com",
+    access: {
+      teamDomain: "my-team.cloudflareaccess.com",
+      aud: "your-cloudflare-access-aud-tag",
+    },
+  },
+})`,
+} as const;
+
+export const INFRA_SUBS: readonly SubFeature[] = [
+  {
+    title: "Pay-as-you-go, zero idle cost",
+    body: "Runs natively on Workers, Durable Objects, and R2 inside your own Cloudflare account. If nobody queries or writes, you pay pennies for R2 storage.",
+  },
+  {
+    title: "Built-in MCP & control plane",
+    body: "Every deployed instance ships with a private web console and /mcp server behind Cloudflare Access — zero extra infrastructure to wire up.",
+  },
+  {
+    title: "Scales to billions of facts",
+    body: "Partitioned write logs, auto-splitting index shards, and immutable R2 segments grow on demand — with single-digit ms cached reads (maxStalenessMs) and batched queryMany.",
+  },
+];
+
 export const GRAPH_CODE = {
   title: "app/src/index.ts",
   code: `using graph = await env.FATEDB.getGraph({ graphId: "knowledge" });
@@ -38,8 +187,7 @@ const res = await graph.query(\`
   media:director(Film, Person),
   media:title(Film, Title),
   person:name(Person, "Hayao Miyazaki")
-\`);
-// -> [{ Film: "film:spirited-away", Person: "person:miyazaki", Title: "Spirited Away" }]`,
+\`);`,
 } as const;
 
 export const GRAPH_SUBS: readonly SubFeature[] = [
@@ -84,7 +232,7 @@ export const PROJECTION_CODE = {
 
 export const PROJECTION_SUBS: readonly SubFeature[] = [
   {
-    title: "Worker RPC & Queue fan-out",
+    title: "Real-time Worker & Queue fan-out",
     body: "Deliver changed entity batches straight to your own Worker entrypoint to publish to Cloudflare Queues, refresh search indexes, or trigger workflows.",
   },
   {
@@ -93,7 +241,7 @@ export const PROJECTION_SUBS: readonly SubFeature[] = [
   },
   {
     title: "Backfill, retries & DLQ",
-    body: "Replay historical changes across time windows when you add a new consumer, with exponential backoff and dead-letter handling built in.",
+    body: "Replay historical changes across time windows whenever you add a new consumer, with exponential backoff and dead-letter handling built in.",
   },
 ];
 
@@ -106,6 +254,13 @@ export type ControlPlaneScreen = Readonly<{
 }>;
 
 export const SCREENS: readonly ControlPlaneScreen[] = [
+  {
+    id: "playground",
+    label: "Datalog playground",
+    caption: "Run declarative Datalog queries interactively, inspect returned rows, and see manifest, tail, and segment timings.",
+    src: "/screens/playground.png",
+    alt: "FateDB Console Datalog query playground returning 1,000 rows in 49 ms across 319 segments",
+  },
   {
     id: "agents",
     label: "Agents (MCP)",
@@ -121,13 +276,6 @@ export const SCREENS: readonly ControlPlaneScreen[] = [
     alt: "FateDB Console graphs overview listing graphs, partition and shard layout, fact counts, and index lag",
   },
   {
-    id: "schema",
-    label: "Observed schema",
-    caption: "Explore classes, fields, and value types inferred directly from facts or declared with schema:* — zero migrations required.",
-    src: "/screens/schema.png",
-    alt: "FateDB Console observed schema browser showing entity classes, fields, and value types",
-  },
-  {
     id: "observability",
     label: "Observability",
     caption: "Watch requests per second, p50 and p99 latency, facts written per second, and per-graph traffic right inside the console.",
@@ -138,66 +286,16 @@ export const SCREENS: readonly ControlPlaneScreen[] = [
 
 export const CONTROL_SUBS: readonly SubFeature[] = [
   {
-    title: "Built-in MCP server",
-    body: "Expose a typed /mcp sandbox behind Cloudflare Access so agents explore your observed schema and compose multi-step Datalog queries safely.",
+    title: "Interactive Datalog playground",
+    body: "Test queries against one graph or all of them, inspect exact segment and tail timings, and save recurring queries for your team.",
   },
   {
-    title: "Private web console",
-    body: "Query playground, graph explorer, observed schema browser, per-app grants, and live observability ship inside your instance Worker.",
+    title: "Zero-setup /mcp for agents",
+    body: "Agents connect to a typed sandbox over Cloudflare Access, read your observed schema, and traverse your knowledge graph without glue code.",
   },
   {
-    title: "Zero third-party telemetry",
-    body: "Your control plane lives in your Cloudflare account behind your Access policy. No hosted SaaS dashboard ever sees your facts.",
-  },
-];
-
-export const INFRA_CODE = {
-  title: "terminal",
-  code: `$ bunx fatedb create my-db
-Created my-db: the FateDB instance "my-db".
-
-$ cd my-db && npm install && npm run deploy
-  Durable Objects: PartitionDO, IndexShardDO, GraphRootDO, ProjectionDO
-  R2 Bucket:       my-db-index
-  Deployed my-db in 6.3s
-
-# Bind from any Worker in the same Cloudflare account:
-# FATEDB: bindings.worker({ worker: "my-db", props: { clientId: "my-app" } })`,
-} as const;
-
-export const INFRA_GRANTS_CODE = {
-  title: "my-db/cloudflare.config.ts",
-  code: `worker: fatedb({
-  name: "my-db",
-  entrypoint,
-  // Unknown callers are denied before touching storage
-  grants: {
-    "agent-runtime": { memory: ["read", "write"] },
-    "catalog-api":   { catalog: ["read"] },
-    "console":       { "*": ["read", "write"] },
-  },
-  console: {
-    hostname: "db.internal.example.com",
-    access: {
-      teamDomain: "my-team.cloudflareaccess.com",
-      aud: "your-cloudflare-access-aud-tag",
-    },
-  },
-})`,
-} as const;
-
-export const INFRA_SUBS: readonly SubFeature[] = [
-  {
-    title: "Pay-as-you-go, zero idle cost",
-    body: "Runs purely on Workers, Durable Objects, and R2. No clusters or always-on instances: idle graphs cost pennies in object storage and scale with real traffic.",
-  },
-  {
-    title: "Web-scale automatically",
-    body: "Partitioned write logs, auto-splitting index shards, and immutable R2 segments expand with your graph — no manual resharding or downtime.",
-  },
-  {
-    title: "Fast where it counts",
-    body: "Parallel partitioned writes, single-digit ms colo-cached reads with maxStalenessMs, and batched queryMany page loads that deduplicate R2 reads.",
+    title: "Private in your account",
+    body: "Your control plane runs inside your own Worker behind your Access policy. No hosted third-party dashboard ever touches your data.",
   },
 ];
 

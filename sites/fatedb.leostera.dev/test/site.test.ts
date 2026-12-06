@@ -1,13 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { AGENTS, CREATE_CMD, LINKS, ONBOARD_PROMPT, SCREENS, USE_CASES } from "../src/content.ts";
+import { AGENTS, CREATE_CMD, HERO_NODES, LINKS, ONBOARD_PROMPT, SCREENS, USE_CASES } from "../src/content.ts";
 import { esc, renderBody } from "../src/render.ts";
 
 describe("fatedb.leostera.dev", () => {
   it("ships a 404 page, llms.txt, agent logos, and control plane screenshots", () => {
     expect(readFileSync(new URL("../public/404.html", import.meta.url), "utf8")).toContain('href="/"');
     expect(readFileSync(new URL("../public/llms.txt", import.meta.url), "utf8")).toContain("npx fatedb create");
-    expect(existsSync(new URL("../public/screens/playground.png", import.meta.url))).toBe(true);
+    expect(existsSync(new URL("../public/screens/schema.png", import.meta.url))).toBe(true);
     for (const agent of AGENTS) {
       expect(existsSync(new URL(`../public/logos/${agent}.svg`, import.meta.url))).toBe(true);
     }
@@ -25,20 +25,25 @@ describe("fatedb.leostera.dev", () => {
     }
   });
 
-  it("renders Linear-style chapters, hero CTA, control plane screens, use cases, and minimal footer", () => {
+  it("renders the hero graph, 5 narrative acts in order, control plane screens, use cases, and minimal footer", () => {
     const html = renderBody();
     expect(html).toContain("a cloudflare-native graph database for agentic scale");
+    expect(html).toContain("agent memory system, media catalog, or code analysis tool");
     expect(html).toContain("Onboard your agent to fatedb");
     expect(html).toContain(esc(ONBOARD_PROMPT));
     expect(html).toContain(CREATE_CMD);
     expect(html).toContain("built with &lt;3 by @leostera at @cloudflare");
     expect(html).not.toContain("Verified before it ships");
 
+    for (const node of HERO_NODES) {
+      expect(html).toContain(esc(node.label));
+    }
+
     const chapters = [
-      "Write immutable facts. Query across hops in Datalog.",
-      "Turn every graph change into Workers, Queues, or R2 datasets.",
-      "Built for humans and agents from day one.",
-      "Self-hosted in your account. Zero idle bill. Scales on its own.",
+      "Runs on Cloudflare. Scales to billions of facts. Ships with MCP &amp; a control plane.",
+      "Start with facts, not migrations. Query across hops in Datalog.",
+      "React to every graph change. Build real-time data systems.",
+      "Built for both your team and your agents.",
       "What you can build with it.",
     ];
     let prev = -1;

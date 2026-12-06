@@ -31,7 +31,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")
   });
 }
 
-// Accessible tablists (walkthrough steps and use cases) with arrow-key navigation.
+// Accessible tablists (control plane views and use cases) with arrow-key navigation.
 for (const root of document.querySelectorAll<HTMLElement>("[data-tablist]")) {
   const tabs = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
   const activate = (tab: HTMLButtonElement) => {
@@ -60,3 +60,37 @@ for (const root of document.querySelectorAll<HTMLElement>("[data-tablist]")) {
     });
   }
 }
+
+// Interactive Hero Knowledge Graph: click or focus any entity node to inspect its immutable facts.
+const graphNodes = [...document.querySelectorAll<SVGGElement>(".g-node[data-node]")];
+const graphEdges = [...document.querySelectorAll<SVGGElement>(".g-edge")];
+const factBodies = [...document.querySelectorAll<HTMLElement>(".g-inspector-body[data-facts]")];
+
+function selectGraphNode(id: string): void {
+  for (const node of graphNodes) {
+    const active = node.dataset["node"] === id;
+    node.classList.toggle("is-active", active);
+    node.setAttribute("aria-pressed", String(active));
+  }
+  for (const edge of graphEdges) {
+    const linked = edge.dataset["from"] === id || edge.dataset["to"] === id;
+    edge.classList.toggle("is-linked", linked);
+  }
+  for (const body of factBodies) {
+    body.hidden = body.dataset["facts"] !== id;
+  }
+}
+
+for (const node of graphNodes) {
+  const id = node.dataset["node"];
+  if (!id) continue;
+  node.addEventListener("click", () => selectGraphNode(id));
+  node.addEventListener("mouseenter", () => selectGraphNode(id));
+  node.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      selectGraphNode(id);
+    }
+  });
+}
+selectGraphNode("repo");
