@@ -1,6 +1,6 @@
 # FateDB
 
-FateDB (`fatedb@0.10.0`) is a self-hosted semantic graph database for Cloudflare Workers, built on Durable Objects and R2.
+FateDB (`fatedb@0.10.0`) is a Cloudflare-native graph database for agentic scale, built on Durable Objects and R2.
 
 ## Core properties
 - Real graph database with a declarative Datalog query language (multi-hop joins, typed values, append-only facts with provenance, read-your-own-writes, no schema migrations).

@@ -145,7 +145,7 @@ export function renderBody(): string {
   <header class="hero">
     <img class="mark" src="/fatedb.svg" width="84" height="84" alt="" />
     <h1 id="title">fatedb</h1>
-    <p class="tagline">a semantic graph database for your cloudflare account</p>
+    <p class="tagline">a cloudflare-native graph database for agentic scale</p>
     <p class="description">
       Build knowledge graphs at Cloudflare scale with a real Datalog query language,
       replayable projections to Workers, Queues, and R2, full self-hosted privacy,
