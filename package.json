@@ -42,6 +42,7 @@
     "check": "bun run test:battery",
     "specs:check": "spock test specs",
     "specs:prove": "sh specs/prove.sh",
+    "formal:check": "cd formal && lake build && lake env leanchecker FateDB",
     "semguard:check": "semguard check"
   }
 }

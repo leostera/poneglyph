@@ -1,0 +1,6 @@
+name = "FateDB"
+version = "0.10.0"
+defaultTargets = ["FateDB"]
+
+[[lean_lib]]
+name = "FateDB"

@@ -46,3 +46,25 @@ jobs:
 
       - name: Build package and Worker
         run: bun run build
+
+  lean:
+    name: Lean 4 formal proofs (lake build + leanchecker)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fatedb
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install elan & Lean 4 toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build and kernel-verify Lean 4 proofs
+        run: |
+          cd formal
+          lake build
+          lake env leanchecker FateDB
+          if grep -rnE '\b(sorry|admit|axiom)\b' FateDB.lean FateDB/; then
+            echo "Found forbidden sorry/admit/axiom in formal/" >&2
+            exit 1
+          fi
