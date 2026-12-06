@@ -1,5 +1,5 @@
 // Client request token claims across partition growth when growth publication is delayed
-// (packages/poneglyph/src/storage/root.ts, GraphRootDO.grow & publishGrowth; partition.ts,
+// (packages/fatedb/src/storage/root.ts, GraphRootDO.grow & publishGrowth; partition.ts,
 // PartitionDO.append & claimThenStore; layout.ts, earlierHomes).
 //
 // A graph starts in era 0 (token T's home is P0). At clock = 0, root starts a growth to era 1

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type {LocalRuntime} from "./runtime.js";
-import type { FactInput } from "@leostera/poneglyph";
+import type { FactInput } from "fatedb";
 import { Model, equalBag, type Evidence, type Query } from "./model.js";
 import {parseInspectionPage} from "./inspection-page.js";
 import {correctnessBudgets} from "./contract.js";

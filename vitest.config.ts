@@ -8,10 +8,10 @@ export default defineConfig({
   test: {
     projects: [
       {
-        extends: "./packages/poneglyph/vitest.config.ts",
+        extends: "./packages/fatedb/vitest.config.ts",
         test: {
           name: "worker",
-          root: resolve(root, "packages/poneglyph"),
+          root: resolve(root, "packages/fatedb"),
           include: ["tests/**/*.test.ts"],
           // tests/node runs in Node: it builds the instance and drives it in Miniflare, and runs the CLI.
           exclude: ["tests/node/**"],
@@ -22,13 +22,13 @@ export default defineConfig({
       {
         plugins: [spock({ rootDir: root })],
         // Storage modules start background work with waitUntil from the Workers runtime.
-        resolve: { alias: { "cloudflare:workers": resolve(root, "packages/poneglyph/tests/node/support/cloudflare-workers.ts") } },
+        resolve: { alias: { "cloudflare:workers": resolve(root, "packages/fatedb/tests/node/support/cloudflare-workers.ts") } },
         test: {
           name: "node",
           root,
           environment: "node",
           include: [
-            "packages/poneglyph/tests/node/**/*.test.ts",
+            "packages/fatedb/tests/node/**/*.test.ts",
             "packages/write-path-bench/tests/**/*.test.ts",
             "examples/*/test/**/*.test.ts",
             "sites/*/test/**/*.test.ts",

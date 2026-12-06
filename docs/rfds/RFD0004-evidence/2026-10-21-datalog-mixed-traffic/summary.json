@@ -3,7 +3,7 @@
   "date": "2026-10-21",
   "baselineRevision": "529f4754489578610490f001c95a75f3f595d7c4",
   "runtime": "workerd (Miniflare); local only",
-  "command": "bun run --cwd packages/poneglyph test:traffic:local",
+  "command": "bun run --cwd packages/fatedb test:traffic:local",
   "candidate": "canonical expandable owner-tree implementation; no alternative backend or production selector",
   "query": "traffic:correctness(Entity, \"active\"), traffic:label(Entity, Value)",
   "workload": "Each transaction appends two facts for one entity. Low: 24 transactions, write concurrency 1. High: 1,000 transactions, write concurrency 32; eight mixed reads plus two final reads after actor eviction; queryReadPrefixes fans out to 16 roots.",
@@ -964,12 +964,12 @@
     "attempt": "First epoch audit addressed the facade namespace rather than GRAPH_TREES and failed with SQLITE_ERROR: no such table: graph_state. This is a test-instrumentation error, not a storage workload outcome; namespace corrected and three complete runs follow. Raw log retained in instrumentation-failure.txt."
   },
   "sourceDigests": {
-    "packages/poneglyph/tests/traffic-correctness.test.ts": "3ac36783415ead289eecf5bdee8b7d81723d8c87739e292438181a3d194b15c3",
-    "packages/poneglyph/src/datalog/evaluator.ts": "a1f19d2e39ac231f5c20bd85bccd226a3b4f91f6f9c700417b50d30949777e8f",
-    "packages/poneglyph/src/storage/distributed-fact-source.ts": "e84abafd83236f4dac42d36e138f484301276ad74d705b915912d754a29da684",
-    "packages/poneglyph/src/storage/coordinator-facade.ts": "1eda48bbcaede1b8745658d76fbf20e96d71e2e96ad4da054857e69b76741721",
-    "packages/poneglyph/src/storage/transaction.ts": "ddcf83f4912cfb92c2a95ed1b5a409be59475c84e96983129a313acb54791605",
-    "packages/poneglyph-worker/src/query-coordinator.ts": "3b0469ab34699774c822c929cd2438c8583d8ede3fd2dabb018955ac6508bf50"
+    "packages/fatedb/tests/traffic-correctness.test.ts": "3ac36783415ead289eecf5bdee8b7d81723d8c87739e292438181a3d194b15c3",
+    "packages/fatedb/src/datalog/evaluator.ts": "a1f19d2e39ac231f5c20bd85bccd226a3b4f91f6f9c700417b50d30949777e8f",
+    "packages/fatedb/src/storage/distributed-fact-source.ts": "e84abafd83236f4dac42d36e138f484301276ad74d705b915912d754a29da684",
+    "packages/fatedb/src/storage/coordinator-facade.ts": "1eda48bbcaede1b8745658d76fbf20e96d71e2e96ad4da054857e69b76741721",
+    "packages/fatedb/src/storage/transaction.ts": "ddcf83f4912cfb92c2a95ed1b5a409be59475c84e96983129a313acb54791605",
+    "packages/fatedb-worker/src/query-coordinator.ts": "3b0469ab34699774c822c929cd2438c8583d8ede3fd2dabb018955ac6508bf50"
   },
   "conformance": "Independent focused oracle passed 10 cases in warm and cold phases (20 case-phases); report tests/conformance/results/focused-controls-2026-10-21T07-42-49.020Z/report.json. This is not full-tier certification.",
   "limitations": [

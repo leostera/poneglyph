@@ -1,5 +1,5 @@
 // Index shard splits, adoption, root reports, and bucket selection in the manifest
-// (packages/poneglyph/src/storage/shard.ts, IndexShardDO.split & adopt; root.ts,
+// (packages/fatedb/src/storage/shard.ts, IndexShardDO.split & adopt; root.ts,
 // GraphRootDO.report & manifestBuckets).
 //
 // Bucket 1 holds segment 1 (an active fact at watermark 1) on shard 0 (depth 0). The root splits

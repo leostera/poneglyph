@@ -5,7 +5,7 @@
 Draft (2026-12-01); in progress for v0.4.
 
 **Owner's decisions:**
-- Projections are configured statically in `cloudflare.config.ts` (`poneglyph({ ..., projections })`) so deployments are explicit and easy to control.
+- Projections are configured statically in `cloudflare.config.ts` (`fatedb({ ..., projections })`) so deployments are explicit and easy to control.
 - Triggering happens at the graph's **published watermark** (not on the partition write path) for stability and natural batching.
 - Selectors support both **entity-kind** and **fact-based** matching.
 - The primary sink is a **Workers RPC service binding** so the consuming Worker decides whether to handle changes inline, enqueue them to Cloudflare Queues, or write to another store.
@@ -28,7 +28,7 @@ A **projection** watches a graph's published watermark, selects entities whose f
 
 ## Context
 
-Graphs in Poneglyph store normalized facts optimized for fast partitioned writes and Datalog queries (RFD0008). Applications frequently need derived views outside the graph: search indexes, caches, downstream workflows, static JSON snapshots in R2, or (in v0.5) entity-scoped consolidation workers that derive new facts.
+Graphs in FateDB store normalized facts optimized for fast partitioned writes and Datalog queries (RFD0008). Applications frequently need derived views outside the graph: search indexes, caches, downstream workflows, static JSON snapshots in R2, or (in v0.5) entity-scoped consolidation workers that derive new facts.
 
 ### What the watermark is and why projections trigger there
 
@@ -36,7 +36,7 @@ Every `transact` lands in a `PartitionDO` and is stamped with a hybrid logical c
 
 Triggering projections at the published watermark gives four guarantees:
 1. **Zero write-path overhead:** `transact` latency and throughput stay decoupled from slow or broken sinks.
-2. **Sealed, queryable snapshots:** Every fact at or below `watermark` is already durably indexed in the R2 segments named by the manifest, so a sink querying Poneglyph for the notified entity IDs immediately sees the changes without racing half-indexed writes.
+2. **Sealed, queryable snapshots:** Every fact at or below `watermark` is already durably indexed in the R2 segments named by the manifest, so a sink querying FateDB for the notified entity IDs immediately sees the changes without racing half-indexed writes.
 3. **Natural batching and deduplication:** Rapid edits to the same entity within a ~1 s window collapse into a single notification in the batch.
 4. **Resumable progress across growth and splits:** Progress is anchored to published watermarks and monotonic per-partition log sequence numbers, unaffected by partition growth or index shard splits.
 
@@ -50,11 +50,11 @@ By contrast, `PartitionDO` + `log.ts` preserve every transaction verbatim in SQL
 
 ### 1. Static configuration in `cloudflare.config.ts`
 
-`poneglyph({ ..., projections })` accepts an optional `projections` map keyed by projection name (`/^[a-z0-9][a-z0-9_-]{0,62}$/`):
+`fatedb({ ..., projections })` accepts an optional `projections` map keyed by projection name (`/^[a-z0-9][a-z0-9_-]{0,62}$/`):
 
 ```ts
 export default defineConfig({
-  worker: poneglyph({
+  worker: fatedb({
     name: "my-db",
     entrypoint,
     grants,
@@ -91,7 +91,7 @@ export default defineConfig({
 });
 ```
 
-`poneglyph(...)` validates the projection configs in Node (zero `cloudflare:workers` imports), adds `ProjectionDO` to `exports` and `PROJECTIONS` to `env`, serializes the validated descriptors into `PROJECTIONS_CONFIG` (JSON binding), and automatically wires each unique sink binding into `env`:
+`fatedb(...)` validates the projection configs in Node (zero `cloudflare:workers` imports), adds `ProjectionDO` to `exports` and `PROJECTIONS` to `env`, serializes the validated descriptors into `PROJECTIONS_CONFIG` (JSON binding), and automatically wires each unique sink binding into `env`:
 - `kind: "worker"` → `{ type: "worker", worker, ...(entrypoint ? { exportName: entrypoint } : {}) }`
 - `kind: "r2"` → `{ type: "r2", name: bucket }`
 
@@ -204,7 +204,7 @@ Each `(graph, projection)` runs in one SQLite-backed `ProjectionDO` (named `${gr
   - `POST /api/graphs/:graph/projections/:name/backfill`
   - `POST /api/graphs/:graph/projections/:name/replay` (body `{ mode: "dead-letters", deliveryIds? }` or `{ mode: "from-start" }`)
   - `POST /api/graphs/:graph/projections/:name/dead-letters/discard`
-- **Console UI (`packages/poneglyph-console`):**
+- **Console UI (`packages/fatedb-console`):**
   - Adds a **Projections** tab per graph showing each configured projection's status, sink target, selector summary, cursor watermark vs. graph watermark, lag, backfill progress, delivered/failed counts, last error, control buttons (Start/Stop, Backfill, Replay from start), and an expandable Dead-Letter table with per-entry and bulk Replay/Discard.
 
 ## Validation
@@ -213,14 +213,14 @@ Each `(graph, projection)` runs in one SQLite-backed `ProjectionDO` (named `${gr
   - `specs/projection-delivery.spock`: models chunk archival during log consumption, atomic batch enqueue + cursor commit, wake RPC loss before idle, retries, dead-lettering, and replay (`fixed` passes; `list_from_seq_skips_chunk`, `advance_cursor_before_persist`, and `untracked_wake_loss` fail as expected).
   - `specs/projection-backfill.spock`: models overlapping index backfill + live tailing + delayed retries on the built-in R2 sink (`fixed` passes; `r2_writes_stale_snapshot` and `live_cursor_after_backfill` fail as expected).
   - `specs/projection-alarm.spock`: models workerd's running-alarm semantics, concurrent `stop()`, and concurrent `replayFromStart()` (`fixed` passes; `wake_trusts_running_get_alarm`, `stale_meta_undoes_stop`, and `stale_scan_overwrites_replay` fail as expected).
-- **Unit & Worker integration tests (`packages/poneglyph/tests/`):**
+- **Unit & Worker integration tests (`packages/fatedb/tests/`):**
   - `tests/storage/projections.test.ts` (8/8): built-in R2 exporter + empty-facts tombstone, `entityKind` create/update/retract, `entityKind` + `fields` intersection, Datalog `where` + retraction, compaction + paused projection, chunk archival mid-consumption, paginated online backfill + concurrent live writes, and Console API read/write grant enforcement.
-  - `tests/node/projections.test.ts` (4/4): `poneglyph({ projections })` config validation and binding generation, plus real multi-Worker Miniflare RPC delivery (`onProjectionBatch`), retries with backoff, dead-letter queue + replay, and `deadLetter: false` error state + recovery.
+  - `tests/node/projections.test.ts` (4/4): `fatedb({ projections })` config validation and binding generation, plus real multi-Worker Miniflare RPC delivery (`onProjectionBatch`), retries with backoff, dead-letter queue + replay, and `deadLetter: false` error state + recovery.
 - **Chaos testing:** dedicated fault-injection suites covering sink failures, R2 faults, DO evictions/restarts, compaction + paused projections, and backfill + concurrent writes.
 
 ## Alternatives
 
-- **Triggering inside `PartitionDO.append`:** adds latency and failure coupling to the write hot path, defeats deduplication across burst writes, and exposes unindexed writes to sinks that query back into Poneglyph.
+- **Triggering inside `PartitionDO.append`:** adds latency and failure coupling to the write hot path, defeats deduplication across burst writes, and exposes unindexed writes to sinks that query back into FateDB.
 - **Reading incremental changes from R2 index segments:** misses retracted facts whenever full compaction (`run.start === 0`) drops them before a paused or lagging projection catches up.
 - **Dynamic runtime registration of projections:** harder to audit and cannot wire static Cloudflare Workers RPC service bindings or R2 bucket bindings at deploy time.
 - **Deleting R2 objects when all facts are retracted:** loses tombstone visibility for downstream readers/caches; writing `{ id, graph, watermark, updatedAt, facts: [] }` keeps every entity's tombstone explicit and idempotent.
@@ -233,7 +233,7 @@ Each `(graph, projection)` runs in one SQLite-backed `ProjectionDO` (named `${gr
 ## References
 
 - RFD0008 (partitioned log, epochs, watermarks, R2 log chunks, manifest)
-- RFD0009 (self-hosted `poneglyph()` config in `cloudflare.config.ts`)
+- RFD0009 (self-hosted `fatedb()` config in `cloudflare.config.ts`)
 - RFD0012 (Console and admin API)
 - RFD0013 (descriptive `schema:*` vocabulary and `schema:entity:type` / `schema:field:subfield_of`)
 - RFD0015 (plain `Result` API across Workers RPC and DOs)

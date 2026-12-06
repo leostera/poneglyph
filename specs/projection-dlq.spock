@@ -1,5 +1,5 @@
 // ProjectionDO retry backoff, error-pause recovery, dead-letter queue, replay, and discard
-// (packages/poneglyph/src/storage/projection.ts `deliverDueBatches`, `start`, `replayDeadLetters`,
+// (packages/fatedb/src/storage/projection.ts `deliverDueBatches`, `start`, `replayDeadLetters`,
 // `discardDeadLetters`).
 //
 // Invariants:

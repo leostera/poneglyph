@@ -1,9 +1,9 @@
 // Manifest Colo Cache stale-while-revalidate (SWR), opt-in maxStalenessMs, and readToken
-// monotonicity (packages/poneglyph/src/storage/manifest.ts, readManifest / cacheLookup /
+// monotonicity (packages/fatedb/src/storage/manifest.ts, readManifest / cacheLookup /
 // scheduleRefresh).
 //
 // The colo Cache API caches the manifest for up to 300 s (MAX_STALENESS_MS) with an
-// `x-poneglyph-read-at` timestamp header. Default readers enforce a 1 s freshness window
+// `x-fatedb-read-at` timestamp header. Default readers enforce a 1 s freshness window
 // (age == 0). Callers that pass `maxStalenessMs` accept an entry up to that age (age <= 1) and
 // trigger an asynchronous `cache.put()` overwrite refresh. Callers with a `readToken` floor (or
 // `own-writes` requiring the newer watermark) must NEVER accept a cached manifest below the
@@ -22,7 +22,7 @@ struct State {
     r2_wm: Int,
     // Manifest cached in the colo Cache API (0 = empty, 1 or 2 = cached watermark).
     cache_wm: Int,
-    // Cache age bucket relative to x-poneglyph-read-at:
+    // Cache age bucket relative to x-fatedb-read-at:
     //   0 = fresh (<= 1 s)
     //   1 = stale (> 1 s and <= maxStalenessMs)
     //   2 = expired (> maxStalenessMs)
@@ -254,7 +254,7 @@ model fixed_history_and_ctl {
     properties = [State::served_v2_follows_publish, State::cache_always_recoverable];
 }
 
-// Bug 1: trusting Cache API's 300 s TTL without enforcing `x-poneglyph-read-at` serves a stale
+// Bug 1: trusting Cache API's 300 s TTL without enforcing `x-fatedb-read-at` serves a stale
 // manifest to a default 1 s reader.
 model blind_ttl_serves_stale {
     ..fixed;

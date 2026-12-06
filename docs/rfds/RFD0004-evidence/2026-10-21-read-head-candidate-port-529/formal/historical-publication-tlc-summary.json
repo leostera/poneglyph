@@ -1,6 +1,6 @@
 {
   "toolJarSha256": "15d103b7e5617780bcc904c0af12f1ad242e2b345c0301136c5be4588f17edac",
-  "sourceLogs": "/tmp/poneglyph-head-model-projection-evidence",
+  "sourceLogs": "/tmp/fatedb-head-model-projection-evidence",
   "sources": [
     {
       "path": "specs/ReadHeadPublication.tla",
@@ -31,11 +31,11 @@
       "sha256": "98f108d60a16c5e696e8afbd386d4e285c7ae5a89cfbd0697011fa8a710b551b"
     },
     {
-      "path": "packages/poneglyph/src/storage/read-head-state.ts",
+      "path": "packages/fatedb/src/storage/read-head-state.ts",
       "sha256": "a08b6df33e0f1ae573e8e920ad2950070459276b1e1aeb56166fc310f9df1fa4"
     },
     {
-      "path": "packages/poneglyph/tests/read-head-state.test.ts",
+      "path": "packages/fatedb/tests/read-head-state.test.ts",
       "sha256": "f15b1da103aedc63f4dce5da1873e4296fba66a3858c0629e940efefc5f76f47"
     }
   ],

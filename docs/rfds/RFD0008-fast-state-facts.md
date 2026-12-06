@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-11-30), as Poneglyph's storage architecture, by a hard cutover: today's storage is deleted, not migrated, and no existing graph is carried over. It supersedes [RFD0007](RFD0007-poneglyph-on-do-kit-and-durability.md). Its protocol is checked in [`specs/partitioned-writes.ts`](../../specs/partitioned-writes.ts). A prototype (branch `exp/partitioned-writes`, throwaway resources in `lostera-individual-account`) built slices 2 to 4 and measured them; [what it measured](#prototype-results-measured) and the changes it forced are below. The cutover (slice 5) starts from that prototype.
+Accepted (2026-11-30), as FateDB's storage architecture, by a hard cutover: today's storage is deleted, not migrated, and no existing graph is carried over. It supersedes [RFD0007](RFD0007-fatedb-on-do-kit-and-durability.md). Its protocol is checked in [`specs/partitioned-writes.ts`](../../specs/partitioned-writes.ts). A prototype (branch `exp/partitioned-writes`, throwaway resources in `lostera-individual-account`) built slices 2 to 4 and measured them; [what it measured](#prototype-results-measured) and the changes it forced are below. The cutover (slice 5) starts from that prototype.
 
 ## Summary
 
@@ -22,7 +22,7 @@ Make a write one Durable Object commit. A graph gets a fixed set of **partitions
 
 ### Decided at adoption (2026-11-30)
 
-8. This design is Poneglyph's storage, starting from the prototype's code.
+8. This design is FateDB's storage, starting from the prototype's code.
 9. By a hard cutover: today's storage is deleted, no data is migrated, there is no compatibility layer, and the public API changes where this design changes what it promises (`snapshotSeq` becomes `watermark`; receipts and queries carry read tokens).
 
 ### Taken with the prototype, not ruled on separately
@@ -33,9 +33,9 @@ Make a write one Durable Object commit. A graph gets a fixed set of **partitions
 
 ### What a write does today
 
-`DistributedTransaction.advance` ([`transaction.ts`](../../packages/poneglyph/src/storage/transaction.ts)) waits on about 16 rounds of Durable Object calls for a write of two entities on two owners: owner directory, routing per distinct entity (sequential), capacity preflight, entity reservations, prepare, publication gates, apply, owner publication, the safe vector, gate release and finalize (RFD0007 has the table, verified against the source). A shard checks each write against the graph's current state before it commits: a retraction of an inactive tuple is refused with 422 (`shard.ts:680`), and an entity over 10,000 active tuples (`MAX_ACTIVE_FACTS_PER_ENTITY`) or 5,000 fields (`MAX_ENTITY_FIELDS`) with 413 (`shard.ts:689-693`). Every write and every query goes through the graph's one `GraphCoordinatorDO`, which holds the safe vector.
+`DistributedTransaction.advance` ([`transaction.ts`](../../packages/fatedb/src/storage/transaction.ts)) waits on about 16 rounds of Durable Object calls for a write of two entities on two owners: owner directory, routing per distinct entity (sequential), capacity preflight, entity reservations, prepare, publication gates, apply, owner publication, the safe vector, gate release and finalize (RFD0007 has the table, verified against the source). A shard checks each write against the graph's current state before it commits: a retraction of an inactive tuple is refused with 422 (`shard.ts:680`), and an entity over 10,000 active tuples (`MAX_ACTIVE_FACTS_PER_ENTITY`) or 5,000 fields (`MAX_ENTITY_FIELDS`) with 413 (`shard.ts:689-693`). Every write and every query goes through the graph's one `GraphCoordinatorDO`, which holds the safe vector.
 
-The public write is `GraphClient.transact(facts, { clientRequestToken? })` ([`client.ts`](../../packages/poneglyph/src/client.ts)), `POST /graphs/:id/transactions`, answering `{ txId }`. A token is optional, at most 256 bytes, kept seven days (`TRANSACTION_IDEMPOTENCY_RETENTION_MS`), and binds to the canonical facts: a replay with the same facts gets the original outcome, with different facts a 409 (RFD0005, "Public transaction API amendment"). A call holds at most 1,000 facts and 1,000,000 bytes (`MAX_TRANSACTION_FACTS`, `MAX_TRANSACTION_BYTES`).
+The public write is `GraphClient.transact(facts, { clientRequestToken? })` ([`client.ts`](../../packages/fatedb/src/client.ts)), `POST /graphs/:id/transactions`, answering `{ txId }`. A token is optional, at most 256 bytes, kept seven days (`TRANSACTION_IDEMPOTENCY_RETENTION_MS`), and binds to the canonical facts: a replay with the same facts gets the original outcome, with different facts a 409 (RFD0005, "Public transaction API amendment"). A call holds at most 1,000 facts and 1,000,000 bytes (`MAX_TRANSACTION_FACTS`, `MAX_TRANSACTION_BYTES`).
 
 Queries scan by field: all of a field, field and entity, field and value, field, entity and value, or a field and a set of values (`scanFilterCacheKey`, `shard.ts:63-71`).
 
@@ -50,7 +50,7 @@ Queries scan by field: all of a field, field and entity, field and value, field,
 | One partition of Durability PR #129's queue, call coalescing | about 12,000 small messages/s | Durability PR #129 (open) |
 | R2 PUT under load | about 130 ms p50 | r2facts |
 
-There is no hosted measurement of Poneglyph's write throughput. None of these were measured under the same conditions; they bound the design, they do not predict it.
+There is no hosted measurement of FateDB's write throughput. None of these were measured under the same conditions; they bound the design, they do not predict it.
 
 ### Platform limits and prices
 
@@ -157,7 +157,7 @@ Every response returns the token merged with what that call learned, and drops t
 
 ### Retraction and limits
 
-A tuple is active when its last write in key order asserts it. That is what the independent model computes (`Model.commit`, [`packages/poneglyph/tests/node/model.ts`](../../packages/poneglyph/tests/node/model.ts)), which stores the inactive retraction as this design does; the conformance oracle of the old storage refused it. Projections follow the same rule. No write is checked against the graph's state, so the two per-entity 413 limits cannot be enforced when a write commits. The per-call limits (1,000 facts, 1,000,000 bytes) and the query budgets (`MAX_QUERY_TUPLES` and the response byte budgets) stay.
+A tuple is active when its last write in key order asserts it. That is what the independent model computes (`Model.commit`, [`packages/fatedb/tests/node/model.ts`](../../packages/fatedb/tests/node/model.ts)), which stores the inactive retraction as this design does; the conformance oracle of the old storage refused it. Projections follow the same rule. No write is checked against the graph's state, so the two per-entity 413 limits cannot be enforced when a write commits. The per-call limits (1,000 facts, 1,000,000 bytes) and the query budgets (`MAX_QUERY_TUPLES` and the response byte budgets) stay.
 
 ### Failures
 
@@ -232,7 +232,7 @@ Still open from the prototype: a hot field's index lives on one shard (one shard
 ## Validation
 
 - **Spec first.** `specs/partitioned-writes.ts` is in `bun run specs:check` and CI. Specs to write before their code: resizing a graph's partitions (written: `specs/growing-partitions.ts`, RFD0011), compaction against readers that hold an old manifest, and index shards merging epochs across a restart.
-- **The oracle.** The model, now `packages/poneglyph/tests/node/model.ts`, stores an inactive retraction, and `properties.test.ts` checks a built instance against it through its binding: every read with a session's token equals that session's model, and a read without one converges on the whole model once indexed. The conformance suite of the old storage was deleted on 2026-12-01, with nothing left for it to drive.
+- **The oracle.** The model, now `packages/fatedb/tests/node/model.ts`, stores an inactive retraction, and `properties.test.ts` checks a built instance against it through its binding: every read with a session's token equals that session's model, and a read without one converges on the whole model once indexed. The conformance suite of the old storage was deleted on 2026-12-01, with nothing left for it to drive.
 - **Measurements.** Raw data and the scripts that produce it are kept for every run (leo-code-bench). The hosted baseline of today's storage was not taken before the cutover; the owner judged the prototype's results enough to decide (2026-11-30).
 
 ## Slices
@@ -246,7 +246,7 @@ Still open from the prototype: a hot field's index lives on one shard (one shard
 
 Slice 1 can land on its own. Slices 2 to 4 are each a branch, landed when its gate passes.
 
-Progress (2026-11-30): slices 2 to 4 were built in the prototype and measured above. Slice 1 is folded into the cutover: there is no old storage left to change. Slice 5 is the hard cutover: the prototype becomes `packages/poneglyph/src/storage/`, today's storage is deleted, and the small tier is rebuilt against the new oracle. Slice 6 is [RFD0011](RFD0011-growing-graphs.md), built for 0.2 (2026-12-01): partitions grow, and index shards split.
+Progress (2026-11-30): slices 2 to 4 were built in the prototype and measured above. Slice 1 is folded into the cutover: there is no old storage left to change. Slice 5 is the hard cutover: the prototype becomes `packages/fatedb/src/storage/`, today's storage is deleted, and the small tier is rebuilt against the new oracle. Slice 6 is [RFD0011](RFD0011-growing-graphs.md), built for 0.2 (2026-12-01): partitions grow, and index shards split.
 
 ## Alternatives
 
@@ -280,7 +280,7 @@ Writes stay at their measured local p99 of about 1.1–1.3 s and a few hundred p
 - **One stuck partition stops the watermark.** Durability PR #129 saw partitions in two regions hang for 3 to 8 minutes. Reads keep answering from an older snapshot, and writes to other partitions and token reads keep working, but nothing newer becomes visible to default reads. Detecting a stuck partition and what to do about it is an open question; skipping it would break `watermarksAreFinal`.
 - **Writes are blind.** No write can be refused for what the graph holds, no write can be conditional, and the 422 and the per-entity 413s go.
 - **Cost scales with calls**, about $6,850 a day at 100,000 calls/s if commits group five calls, and three times that if they do not (estimates).
-- **Less code.** The ledger, owner roots, gates, reservations, the safe vector, read leases and routing go: most of the 5,800 lines in `packages/poneglyph/src/storage/`. A segment format, compaction and the index shards come in.
+- **Less code.** The ledger, owner roots, gates, reservations, the safe vector, read leases and routing go: most of the 5,800 lines in `packages/fatedb/src/storage/`. A segment format, compaction and the index shards come in.
 - **Concurrent writes are ordered by key, not by arrival.** Two writes no caller related come in partition order when they share a clock tick.
 
 ## Open questions
@@ -324,6 +324,6 @@ Both taken with the prototype (above), not ruled on separately.
 
 - [`specs/partitioned-writes.ts`](../../specs/partitioned-writes.ts): the protocol and its rules.
 - [RFD0004](RFD0004-expandable-cloudflare-sharding.md) and [RFD0005](RFD0005-write-path-experiment.md): today's storage, its measurements, and the transaction API.
-- [RFD0007](RFD0007-poneglyph-on-do-kit-and-durability.md): the do-kit alternative and today's write rounds.
+- [RFD0007](RFD0007-fatedb-on-do-kit-and-durability.md): the do-kit alternative and today's write rounds.
 - Durability [PR #129](https://github.com/avenceslau/durability/pull/129), stacked on #124: the partitioned queue.
 - Cloudflare: [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [limits](https://developers.cloudflare.com/durable-objects/platform/limits/), [R2 pricing](https://developers.cloudflare.com/r2/pricing/), [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/).

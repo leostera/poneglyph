@@ -1,4 +1,4 @@
-// Shard compaction and R2 segment garbage collection (packages/poneglyph/src/storage/shard.ts,
+// Shard compaction and R2 segment garbage collection (packages/fatedb/src/storage/shard.ts,
 // IndexShardDO.compactOnce & deleteRetired; root.ts, GraphRootDO.report & alarm).
 //
 // A shard starts with two live segments {1, 2} in R2 and in the published manifest. Compaction

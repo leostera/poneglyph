@@ -1,6 +1,6 @@
 // Time-bounded projection backfill (`backfill({ since })`) across archived R2 log chunks,
 // live SQLite rows, mid-epoch group-commit rows, and concurrent active-index backfill
-// (packages/poneglyph/src/storage/projection.ts `backfillFromLog` and `scanLiveChanges`).
+// (packages/fatedb/src/storage/projection.ts `backfillFromLog` and `scanLiveChanges`).
 //
 // Partition has 2 rows:
 //   seq=1 (epoch 1): holds tx A (ts=10 < since=15) AND tx B (ts=15 >= since=15) in the same 50ms epoch!

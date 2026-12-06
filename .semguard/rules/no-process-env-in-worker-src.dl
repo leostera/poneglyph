@@ -1,9 +1,9 @@
-% Workers runtime code (`packages/poneglyph/src/storage/` and `src/server/`) reads configuration from `env` bindings, never `process.env`.
+% Workers runtime code (`packages/fatedb/src/storage/` and `src/server/`) reads configuration from `env` bindings, never `process.env`.
 %
 % Cloudflare Workers receive bindings and variables via the per-request/DO `env` parameter rather than Node's `process.env`.
 
-worker_src(File) :- ts:file(File), startsWith(File, "packages/poneglyph/src/storage/").
-worker_src(File) :- ts:file(File), startsWith(File, "packages/poneglyph/src/server/").
+worker_src(File) :- ts:file(File), startsWith(File, "packages/fatedb/src/storage/").
+worker_src(File) :- ts:file(File), startsWith(File, "packages/fatedb/src/server/").
 
 ts:expr(Member, _, member, env, File, Line),
 ts:operand(Member, 0, Obj),

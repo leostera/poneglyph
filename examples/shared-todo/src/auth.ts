@@ -3,7 +3,7 @@ import { isRecord, jsonResponse, readJsonBody } from "./http.ts";
 /** Everyone with the shared passphrase shares the list: a signed cookie proves a page had it. */
 export type AuthEnv = { TODO_SHARED_PASSPHRASE?: string };
 
-const SESSION_COOKIE = "poneglyph_todo";
+const SESSION_COOKIE = "fatedb_todo";
 const SESSION_TTL_SECONDS = 3_600;
 const MAX_PASSPHRASE_BYTES = 256;
 const encoder = new TextEncoder();

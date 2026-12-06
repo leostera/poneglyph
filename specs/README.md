@@ -1,6 +1,6 @@
-# Poneglyph specs
+# FateDB specs
 
-Executable [spock](https://github.com/leostera/spock) specs of Poneglyph's distributed and
+Executable [spock](https://github.com/leostera/spock) specs of FateDB's distributed and
 concurrent protocols: state machines checked like TLA+ models, with their safety invariants,
 terminal predicates, and liveness properties under fairness. Each file pairs a model of the design
 (`fixed`) with bug models that reintroduce concrete bugs (`expect = invariant(...);` or
@@ -17,14 +17,14 @@ spock prove specs/projection-dlq.spock --model fixed_dlq_enabled  # unbounded Z3
 
 All 20 `fixed` models across all 19 specs (1,218 SMT obligations) are proved inductively by
 `bun run specs:prove` on both Z3 (`SPOCK_SOLVER=z3`) and cvc5 (`SPOCK_SOLVER=cvc5`), and
-`packages/poneglyph/tests/node/spock-trace.test.ts` checks real Miniflare Worker + Durable Object
+`packages/fatedb/tests/node/spock-trace.test.ts` checks real Miniflare Worker + Durable Object
 runs against `projection-dlq.spock`, `write-ordering-idempotency.spock`, and
 `read-your-writes.spock` (using `hidden = [...]`, stdin `-`, and `--json`).
 
 The earlier TypeScript `tsmodel` specs (`partitioned-writes.ts`, `growing-partitions.ts`) were
 retired after migrating all of their properties and rules into the `.spock` suite below. Schema
 tag counts are a local computation rather than a protocol and are checked exhaustively by
-`packages/poneglyph/tests/storage/schema.test.ts`.
+`packages/fatedb/tests/storage/schema.test.ts`.
 
 | Spec | What it covers |
 | --- | --- |

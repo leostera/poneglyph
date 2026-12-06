@@ -1,4 +1,4 @@
-import type { FactInput } from "@leostera/poneglyph";
+import type { FactInput } from "fatedb";
 import { entityForTitle } from "./corpus.js";
 import { onePieceEntityForPage, type OnePieceEntityKind } from "./onepiece-identities.js";
 import type { WikiPageDirectory, WikiPageReference } from "./wiki-page-directory.js";

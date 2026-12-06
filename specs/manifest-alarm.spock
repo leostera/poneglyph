@@ -1,4 +1,4 @@
-// The graph root's manifest alarm (RFD0008, "Index shards and R2"; packages/poneglyph/src/storage/
+// The graph root's manifest alarm (RFD0008, "Index shards and R2"; packages/fatedb/src/storage/
 // root.ts, GraphRootDO.report, schedule and alarm). Index shards report their watermark every
 // second; the root sets an alarm, and the alarm writes the manifest that publishes the lowest
 // watermark. The root keeps in memory whether an alarm is set, so that a report does not set one

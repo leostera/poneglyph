@@ -8,7 +8,7 @@
 # Excluded from the program, as globs relative to this file.
 exclude = [
   "docs/rfds/RFD0004-evidence/**",
-  "packages/poneglyph-bench/**",
+  "packages/fatedb-bench/**",
   "packages/write-path-bench/**",
   "**/dist/**",
   "**/.cloudflare/**",

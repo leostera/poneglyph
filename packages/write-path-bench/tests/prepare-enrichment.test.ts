@@ -14,7 +14,7 @@ const xml = `<?xml version="1.0"?><mediawiki>
 </mediawiki>`;
 
 test("prepares a local, digest-pinned semantic overlay and refuses to overwrite it", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "poneglyph-enrichment-test-"));
+  const directory = await mkdtemp(join(tmpdir(), "fatedb-enrichment-test-"));
   try {
   const xmlPath = join(directory, "wiki.xml");
   const manifestPath = join(directory, "corpus-manifest.json");

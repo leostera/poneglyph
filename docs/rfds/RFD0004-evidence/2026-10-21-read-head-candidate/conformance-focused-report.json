@@ -49,81 +49,81 @@
   "implementations": [
     {
       "manifest": {
-        "implementation": "poneglyph",
-        "identity": "poneglyph-pooled-owner-write-path",
+        "implementation": "fatedb",
+        "identity": "fatedb-pooled-owner-write-path",
         "sourceDigests": {
-          "../poneglyph/dist/client.js": "c0776608970a24352beec3eefea2c2f618a31b51c691ac62ac93e7afb5ee64a9",
-          "../poneglyph/dist/datalog/ast.js": "20d3ed3a2f4bbdf67581c4a1a8cca094f636415a0e05657a812b6c35288e4e16",
-          "../poneglyph/dist/datalog/evaluator.js": "87510a31dc0b39b13746858b7ff4261c5c097ac51e96e1edd7e0d3d10a33004a",
-          "../poneglyph/dist/datalog/fact-source.js": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881",
-          "../poneglyph/dist/datalog/parser.js": "bc528dae38e60b2f87137f89a35dd154f5d7a280cb99490c97f2cca911afb36f",
-          "../poneglyph/dist/datalog/value.js": "a42784eaf59359e86d6e3ca31a66dbbde9d96d6558e717296fb29a878853ec80",
-          "../poneglyph/dist/domain/date-validation.js": "4b7d7283ed28fdc9a5bf6a5827b6796c54454503e4113b23f69108a9e64ae6f9",
-          "../poneglyph/dist/domain/fact-value.js": "dbf69ccc15f594656aa28892522b9909a0000d04f926d5e995e8685aa3df8248",
-          "../poneglyph/dist/domain/fact.js": "549cc66749833c217ea9d9860f9a942b91f130b0345689a0f2bb18e549b64ac2",
-          "../poneglyph/dist/domain/graph-id.js": "b20ec3aaf6d8343b4709beab1d8b1d70f33022720eca700b1689930ec024db99",
-          "../poneglyph/dist/domain/identifiers.js": "9e63d6c5cae128bf091a19dd905a9a250a01f359cd7aa632632a94372e559573",
-          "../poneglyph/dist/domain/int64.js": "2e3e55ccc389336263a1dd51d6089b641da0515fbb3c1307d09df995d47af9a5",
-          "../poneglyph/dist/domain/result.js": "d8d4830e99f43409a946d8b2e1316a1f13e5171b599865ab00643585bcda9609",
-          "../poneglyph/dist/domain/schema-observation.js": "756fc40b60ee92a978c0685d6d179367311f639acc8a3853c7aa1fe35c96c9f5",
-          "../poneglyph/dist/domain/string-order.js": "aa59fe031cfc95f85594e9b0ee8eccf3b1234378c157da25a5628ea12b03460c",
-          "../poneglyph/dist/index.js": "317f2cb763e6f5633f4eaf3212183b75003bff9ebc984a04c21b72373d94372f",
-          "../poneglyph/src/datalog/ast.ts": "586cc0a795c7114b6813eaf6d309fedc13b5d32180aebcb10b2da4bbeff7b9f0",
-          "../poneglyph/src/datalog/evaluator.ts": "a1f19d2e39ac231f5c20bd85bccd226a3b4f91f6f9c700417b50d30949777e8f",
-          "../poneglyph/src/datalog/parser.ts": "558f30101ecd7547efd62df4976fe1fd834651624fae58406411ebb8080ae183",
-          "../poneglyph/src/datalog/scan-stream.ts": "a6cda81757c4bd0dd4fe8845635275ae451521df7d7eaf65cf82140026049d4e",
-          "../poneglyph/src/datalog/value.ts": "7291d44c1f0856b7d448dce8fef8d1a127f7ad364f4e9782ad7beb223e996a05",
-          "../poneglyph/src/domain/date-validation.ts": "7f141cf8063ea3519680f0a71bc424212283f1401c9415dbbf3d6af5cb1d75e1",
-          "../poneglyph/src/domain/fact-value.ts": "8df5f3e2b8a22899325ff75d4d2ed35e53c7adb296a64fc6b28af1db2831c71a",
-          "../poneglyph/src/domain/fact.ts": "ba92f8a48cfba0ab82bcbc611ddf7e4a8107df7a89ef0a203c7a2dae4b6cf6b4",
-          "../poneglyph/src/domain/graph-id.ts": "fb23faf3dc333f49752a9e17009bcaf512a01632419b1b574fb9f491d25cf641",
-          "../poneglyph/src/domain/identifiers.ts": "81e4b8b0056b4ad23b1bf3461c87ef40e7bfaf8ec4f3be3385a046383a5b1830",
-          "../poneglyph/src/domain/int64.ts": "4448f6097cdf97b1bdc72e4ecd7819516ade0661f424f9ec18865a3a45460ffd",
-          "../poneglyph/src/domain/result.ts": "9f1e517b566238e0a4fc771172c6c7c5d7f0954e82584201193d298bd061b8f5",
-          "../poneglyph/src/domain/string-order.ts": "a38dc679f8479e9f089e0795c3da5d48d72dceb01046567f6184d5457bcf1ea4",
-          "../poneglyph/src/storage/batch-cache.ts": "0d5aab84937d90fc7713f62d55b768ad9ce6ebb039bcdc9da8cd6748899dc516",
-          "../poneglyph/src/storage/benchmark.ts": "40919126bc10b939ab0912199c6cf3b68509f87504b948ebf1e5f09231c3908e",
-          "../poneglyph/src/storage/capacity.ts": "9f4104bb26c43a07270d7c2a185c69379b71a6e24309224094a3fb622e58b4fa",
-          "../poneglyph/src/storage/constants.ts": "93a1f177c55e9146e50da9443a1a8c6f03cbe78fee3e7a7c52422a2e128753fd",
-          "../poneglyph/src/storage/coordinator-facade.ts": "6635826b9e8874c7a85c6a0de4298d007c714f73fa81b65844c2fe1be1124164",
-          "../poneglyph/src/storage/coordinator.ts": "959138938524b7e99dbe60312b6ec8d1e35f9b8e443b0de13c867e27d4557d42",
-          "../poneglyph/src/storage/distributed-fact-source.ts": "b7c47e2cfc3bf59ffe77152bf8634bc4c1d4b0aa7dc8ccbddf4d0407d21a8fbc",
-          "../poneglyph/src/storage/forest.ts": "95929c91a108612941a6aef4a5ea2c9f99f8de0a0bc6f7cd197bf1a43aa399d0",
-          "../poneglyph/src/storage/http.ts": "694590db12d2d1594c6dbd207b2dfb455af5f0faea12f9573b2825d57025db61",
-          "../poneglyph/src/storage/implementation.ts": "0d8ffedfd7920b1e3beef38772fd9579a4585e52c3cf75d4c9c3f28989c2322a",
-          "../poneglyph/src/storage/keys.ts": "83aba10f1458b8478dc15af3ed9882d8ae6c01b90e706ffbc1446473277ffa34",
-          "../poneglyph/src/storage/ledger-capacity.ts": "a8a7ce6b98a50eef59d1160d2e18eeb1a0179c818b664640302342dc0ba4249b",
-          "../poneglyph/src/storage/ledger-do.ts": "5641356045d90457e4842ff63af485b2796adf1560da1e76caad04f75eca5d4d",
-          "../poneglyph/src/storage/ledger.ts": "e7fe6c4a9bb7d6bd2620fd93afed5c267d89a43717e808f1c48442af9df6e8c7",
-          "../poneglyph/src/storage/migration.ts": "46e149dd4ffce655979864fd20ed4906e7a02d3344b76713a8cf3b941151e55a",
-          "../poneglyph/src/storage/owner-writes.ts": "664b96e98b43652f011ab620c0c3f3e1af03741df14595129b0d745ee7b29c52",
-          "../poneglyph/src/storage/plan.ts": "1d9e39fb443b3a799a84bf90d1e0376f15751c32b84536cb3d164f32cd19fb8d",
-          "../poneglyph/src/storage/protocol.ts": "0ae3a441aeddf2cd1cf37253c6186b331d836648b4767ca86973447a2201d78f",
-          "../poneglyph/src/storage/read-cache.ts": "555fdfc84db59e852dd35e007bba7cf6334e69a9dce2cf9ac1048dc40696b6f1",
-          "../poneglyph/src/storage/read-cut.ts": "edb6be32810d619b7ffba50b5d3ed96bd12d8a749555f6cfb58cfc4687c0e074",
-          "../poneglyph/src/storage/read-diagnostics.ts": "29a36c643ea3e60acb81be9022b7373832f95fba2b59460d87c233ee3a2ac7be",
-          "../poneglyph/src/storage/read-head-coordinator.ts": "2525a02b8c9a634644554dfa782a46a14ec658ee2269b458efbf2c27e78d97e2",
-          "../poneglyph/src/storage/read-head-journal.ts": "746d5a8caabbc581e0d710c875e3ec8448f0819ce87d2101d0132936942f4343",
-          "../poneglyph/src/storage/read-head-parent.ts": "af74e3e54f90a09a275d6bf70e4a48fca4f5d775743de42a6ba0f82e263ce46e",
-          "../poneglyph/src/storage/read-head-placement.ts": "8ad843aed224f5bb41fdb9511c39071d8f81025f5546b0818da23a12b787d65f",
-          "../poneglyph/src/storage/read-head-replica.ts": "6c405957d47c452e0b864010ed295fa1f41bfac5cc55b947f206cd7febad1ab7",
-          "../poneglyph/src/storage/read-head-state.ts": "cffc172a44b0800ff142b2df3c8599fda6f034121252aaca7274b4972a44d37e",
-          "../poneglyph/src/storage/read-identity.ts": "a6bdb1c032983005b7053c9b2d4cb4ce046315b8f529056f5c0ffdbc3d07e238",
-          "../poneglyph/src/storage/request-tokens.ts": "1b4cf4912a9e4131fcfced6ab14a1e4748c4ebe4137cebfd385f236cf258be0e",
-          "../poneglyph/src/storage/routing.ts": "62800de752a3dc53003b47cf8d651905b689d16877ac37c14351e5fddf2deab7",
-          "../poneglyph/src/storage/shard.ts": "b29cd3fd906efe6c004b97130ada3d1a5c46ac1aff859f45cc6a4d52a962e702",
-          "../poneglyph/src/storage/sql.ts": "6a190e9e4af0fe839639b4042f6a199874db54b2fe56b668794780a04d35721d",
-          "../poneglyph/src/storage/transaction-diagnostics.ts": "61e845662354bd61b665dc6dcf014ef5f337c8bbb2673d5679c806f02daa1edf",
-          "../poneglyph/src/storage/transaction-request.ts": "171d436e3b5fe4620face8b15bda665159c45b8012c1387ae543d66f565dde92",
-          "../poneglyph/src/storage/transaction.ts": "e7d44fcc8a122bcad62a4654a80b7375c36fba912608376f164e68f2319ee248",
-          "../poneglyph/src/storage/value-index.ts": "f9ce643ee26de158b474b305791c1bb741cf9c765be7d0f0d5209d9338a94def",
-          "../poneglyph/src/testing/storage-audit.ts": "32babba0e76eb9c19edb04d7ea019bc9a0589d4a9bf2f5a1582ffdebd61e2077",
-          "../poneglyph/src/todo_demo/auth.ts": "388c7607879e7ca4c681a801e5904e989008293d2bd5dc2aa0d8874aead8429e",
-          "../poneglyph/src/todo_demo/hub.ts": "dd97097fbcad02a119ddeb0a9227b8eeb2a183442ad021dc2553cbae767ae7b6",
-          "../poneglyph/src/todo_demo/page.ts": "53be46126057d9fdae76d4cae72d349556ba22d99eeb96068659786c482a7b8e",
-          "../poneglyph/src/todo_demo/service.ts": "4a762037d37f67bd9575fa40f955330a8b4bf0e84bd9265f123cd500993ddbf9",
-          "../poneglyph/src/todo_demo/worker.ts": "91bae6a11adc83b6fab7ce9b230a5d2beff4a78fe9be1ae14898e9b0f65e9616",
-          "../poneglyph/src/worker.ts": "0aaa312ede619aef1c71a462355519da3368186beb0cf9b21aba774c4d1238a6",
+          "../fatedb/dist/client.js": "c0776608970a24352beec3eefea2c2f618a31b51c691ac62ac93e7afb5ee64a9",
+          "../fatedb/dist/datalog/ast.js": "20d3ed3a2f4bbdf67581c4a1a8cca094f636415a0e05657a812b6c35288e4e16",
+          "../fatedb/dist/datalog/evaluator.js": "87510a31dc0b39b13746858b7ff4261c5c097ac51e96e1edd7e0d3d10a33004a",
+          "../fatedb/dist/datalog/fact-source.js": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881",
+          "../fatedb/dist/datalog/parser.js": "bc528dae38e60b2f87137f89a35dd154f5d7a280cb99490c97f2cca911afb36f",
+          "../fatedb/dist/datalog/value.js": "a42784eaf59359e86d6e3ca31a66dbbde9d96d6558e717296fb29a878853ec80",
+          "../fatedb/dist/domain/date-validation.js": "4b7d7283ed28fdc9a5bf6a5827b6796c54454503e4113b23f69108a9e64ae6f9",
+          "../fatedb/dist/domain/fact-value.js": "dbf69ccc15f594656aa28892522b9909a0000d04f926d5e995e8685aa3df8248",
+          "../fatedb/dist/domain/fact.js": "549cc66749833c217ea9d9860f9a942b91f130b0345689a0f2bb18e549b64ac2",
+          "../fatedb/dist/domain/graph-id.js": "b20ec3aaf6d8343b4709beab1d8b1d70f33022720eca700b1689930ec024db99",
+          "../fatedb/dist/domain/identifiers.js": "9e63d6c5cae128bf091a19dd905a9a250a01f359cd7aa632632a94372e559573",
+          "../fatedb/dist/domain/int64.js": "2e3e55ccc389336263a1dd51d6089b641da0515fbb3c1307d09df995d47af9a5",
+          "../fatedb/dist/domain/result.js": "d8d4830e99f43409a946d8b2e1316a1f13e5171b599865ab00643585bcda9609",
+          "../fatedb/dist/domain/schema-observation.js": "756fc40b60ee92a978c0685d6d179367311f639acc8a3853c7aa1fe35c96c9f5",
+          "../fatedb/dist/domain/string-order.js": "aa59fe031cfc95f85594e9b0ee8eccf3b1234378c157da25a5628ea12b03460c",
+          "../fatedb/dist/index.js": "317f2cb763e6f5633f4eaf3212183b75003bff9ebc984a04c21b72373d94372f",
+          "../fatedb/src/datalog/ast.ts": "586cc0a795c7114b6813eaf6d309fedc13b5d32180aebcb10b2da4bbeff7b9f0",
+          "../fatedb/src/datalog/evaluator.ts": "a1f19d2e39ac231f5c20bd85bccd226a3b4f91f6f9c700417b50d30949777e8f",
+          "../fatedb/src/datalog/parser.ts": "558f30101ecd7547efd62df4976fe1fd834651624fae58406411ebb8080ae183",
+          "../fatedb/src/datalog/scan-stream.ts": "a6cda81757c4bd0dd4fe8845635275ae451521df7d7eaf65cf82140026049d4e",
+          "../fatedb/src/datalog/value.ts": "7291d44c1f0856b7d448dce8fef8d1a127f7ad364f4e9782ad7beb223e996a05",
+          "../fatedb/src/domain/date-validation.ts": "7f141cf8063ea3519680f0a71bc424212283f1401c9415dbbf3d6af5cb1d75e1",
+          "../fatedb/src/domain/fact-value.ts": "8df5f3e2b8a22899325ff75d4d2ed35e53c7adb296a64fc6b28af1db2831c71a",
+          "../fatedb/src/domain/fact.ts": "ba92f8a48cfba0ab82bcbc611ddf7e4a8107df7a89ef0a203c7a2dae4b6cf6b4",
+          "../fatedb/src/domain/graph-id.ts": "fb23faf3dc333f49752a9e17009bcaf512a01632419b1b574fb9f491d25cf641",
+          "../fatedb/src/domain/identifiers.ts": "81e4b8b0056b4ad23b1bf3461c87ef40e7bfaf8ec4f3be3385a046383a5b1830",
+          "../fatedb/src/domain/int64.ts": "4448f6097cdf97b1bdc72e4ecd7819516ade0661f424f9ec18865a3a45460ffd",
+          "../fatedb/src/domain/result.ts": "9f1e517b566238e0a4fc771172c6c7c5d7f0954e82584201193d298bd061b8f5",
+          "../fatedb/src/domain/string-order.ts": "a38dc679f8479e9f089e0795c3da5d48d72dceb01046567f6184d5457bcf1ea4",
+          "../fatedb/src/storage/batch-cache.ts": "0d5aab84937d90fc7713f62d55b768ad9ce6ebb039bcdc9da8cd6748899dc516",
+          "../fatedb/src/storage/benchmark.ts": "40919126bc10b939ab0912199c6cf3b68509f87504b948ebf1e5f09231c3908e",
+          "../fatedb/src/storage/capacity.ts": "9f4104bb26c43a07270d7c2a185c69379b71a6e24309224094a3fb622e58b4fa",
+          "../fatedb/src/storage/constants.ts": "93a1f177c55e9146e50da9443a1a8c6f03cbe78fee3e7a7c52422a2e128753fd",
+          "../fatedb/src/storage/coordinator-facade.ts": "6635826b9e8874c7a85c6a0de4298d007c714f73fa81b65844c2fe1be1124164",
+          "../fatedb/src/storage/coordinator.ts": "959138938524b7e99dbe60312b6ec8d1e35f9b8e443b0de13c867e27d4557d42",
+          "../fatedb/src/storage/distributed-fact-source.ts": "b7c47e2cfc3bf59ffe77152bf8634bc4c1d4b0aa7dc8ccbddf4d0407d21a8fbc",
+          "../fatedb/src/storage/forest.ts": "95929c91a108612941a6aef4a5ea2c9f99f8de0a0bc6f7cd197bf1a43aa399d0",
+          "../fatedb/src/storage/http.ts": "694590db12d2d1594c6dbd207b2dfb455af5f0faea12f9573b2825d57025db61",
+          "../fatedb/src/storage/implementation.ts": "0d8ffedfd7920b1e3beef38772fd9579a4585e52c3cf75d4c9c3f28989c2322a",
+          "../fatedb/src/storage/keys.ts": "83aba10f1458b8478dc15af3ed9882d8ae6c01b90e706ffbc1446473277ffa34",
+          "../fatedb/src/storage/ledger-capacity.ts": "a8a7ce6b98a50eef59d1160d2e18eeb1a0179c818b664640302342dc0ba4249b",
+          "../fatedb/src/storage/ledger-do.ts": "5641356045d90457e4842ff63af485b2796adf1560da1e76caad04f75eca5d4d",
+          "../fatedb/src/storage/ledger.ts": "e7fe6c4a9bb7d6bd2620fd93afed5c267d89a43717e808f1c48442af9df6e8c7",
+          "../fatedb/src/storage/migration.ts": "46e149dd4ffce655979864fd20ed4906e7a02d3344b76713a8cf3b941151e55a",
+          "../fatedb/src/storage/owner-writes.ts": "664b96e98b43652f011ab620c0c3f3e1af03741df14595129b0d745ee7b29c52",
+          "../fatedb/src/storage/plan.ts": "1d9e39fb443b3a799a84bf90d1e0376f15751c32b84536cb3d164f32cd19fb8d",
+          "../fatedb/src/storage/protocol.ts": "0ae3a441aeddf2cd1cf37253c6186b331d836648b4767ca86973447a2201d78f",
+          "../fatedb/src/storage/read-cache.ts": "555fdfc84db59e852dd35e007bba7cf6334e69a9dce2cf9ac1048dc40696b6f1",
+          "../fatedb/src/storage/read-cut.ts": "edb6be32810d619b7ffba50b5d3ed96bd12d8a749555f6cfb58cfc4687c0e074",
+          "../fatedb/src/storage/read-diagnostics.ts": "29a36c643ea3e60acb81be9022b7373832f95fba2b59460d87c233ee3a2ac7be",
+          "../fatedb/src/storage/read-head-coordinator.ts": "2525a02b8c9a634644554dfa782a46a14ec658ee2269b458efbf2c27e78d97e2",
+          "../fatedb/src/storage/read-head-journal.ts": "746d5a8caabbc581e0d710c875e3ec8448f0819ce87d2101d0132936942f4343",
+          "../fatedb/src/storage/read-head-parent.ts": "af74e3e54f90a09a275d6bf70e4a48fca4f5d775743de42a6ba0f82e263ce46e",
+          "../fatedb/src/storage/read-head-placement.ts": "8ad843aed224f5bb41fdb9511c39071d8f81025f5546b0818da23a12b787d65f",
+          "../fatedb/src/storage/read-head-replica.ts": "6c405957d47c452e0b864010ed295fa1f41bfac5cc55b947f206cd7febad1ab7",
+          "../fatedb/src/storage/read-head-state.ts": "cffc172a44b0800ff142b2df3c8599fda6f034121252aaca7274b4972a44d37e",
+          "../fatedb/src/storage/read-identity.ts": "a6bdb1c032983005b7053c9b2d4cb4ce046315b8f529056f5c0ffdbc3d07e238",
+          "../fatedb/src/storage/request-tokens.ts": "1b4cf4912a9e4131fcfced6ab14a1e4748c4ebe4137cebfd385f236cf258be0e",
+          "../fatedb/src/storage/routing.ts": "62800de752a3dc53003b47cf8d651905b689d16877ac37c14351e5fddf2deab7",
+          "../fatedb/src/storage/shard.ts": "b29cd3fd906efe6c004b97130ada3d1a5c46ac1aff859f45cc6a4d52a962e702",
+          "../fatedb/src/storage/sql.ts": "6a190e9e4af0fe839639b4042f6a199874db54b2fe56b668794780a04d35721d",
+          "../fatedb/src/storage/transaction-diagnostics.ts": "61e845662354bd61b665dc6dcf014ef5f337c8bbb2673d5679c806f02daa1edf",
+          "../fatedb/src/storage/transaction-request.ts": "171d436e3b5fe4620face8b15bda665159c45b8012c1387ae543d66f565dde92",
+          "../fatedb/src/storage/transaction.ts": "e7d44fcc8a122bcad62a4654a80b7375c36fba912608376f164e68f2319ee248",
+          "../fatedb/src/storage/value-index.ts": "f9ce643ee26de158b474b305791c1bb741cf9c765be7d0f0d5209d9338a94def",
+          "../fatedb/src/testing/storage-audit.ts": "32babba0e76eb9c19edb04d7ea019bc9a0589d4a9bf2f5a1582ffdebd61e2077",
+          "../fatedb/src/todo_demo/auth.ts": "388c7607879e7ca4c681a801e5904e989008293d2bd5dc2aa0d8874aead8429e",
+          "../fatedb/src/todo_demo/hub.ts": "dd97097fbcad02a119ddeb0a9227b8eeb2a183442ad021dc2553cbae767ae7b6",
+          "../fatedb/src/todo_demo/page.ts": "53be46126057d9fdae76d4cae72d349556ba22d99eeb96068659786c482a7b8e",
+          "../fatedb/src/todo_demo/service.ts": "4a762037d37f67bd9575fa40f955330a8b4bf0e84bd9265f123cd500993ddbf9",
+          "../fatedb/src/todo_demo/worker.ts": "91bae6a11adc83b6fab7ce9b230a5d2beff4a78fe9be1ae14898e9b0f65e9616",
+          "../fatedb/src/worker.ts": "0aaa312ede619aef1c71a462355519da3368186beb0cf9b21aba774c4d1238a6",
           "contract.ts": "83731988b88855a37e17b26701247403af04a863fbf23449eb867e47d4480073",
           "response-evidence.ts": "8fc5cba5a6492bfe1c7ac8d7394965daf10a04d3962855f247664b2cb78cf22e",
           "worker/application.ts": "8e7b4898f32efed4d5ffdbfd811af12f2b35feb6fa012808cc2d96aa055a516a",
@@ -140,7 +140,7 @@
           "database": "fb382511d00371c8279ad822ea84974677ab4ce7d8d50ee276083932c02335a4"
         }
       },
-      "persistence": "/Users/leostera/Developer/github.com/leostera/poneglyph-worktrees/experiment/read-head-100-publish/packages/conformance/.artifacts/focused-controls-2026-10-21T08-08-59.428Z/poneglyph/persistence",
+      "persistence": "/Users/leostera/Developer/github.com/leostera/fatedb-worktrees/experiment/read-head-100-publish/packages/conformance/.artifacts/focused-controls-2026-10-21T08-08-59.428Z/fatedb/persistence",
       "results": [
         {
           "name": "concurrent/legal-history/same-source-assert-retract",
@@ -1919,7 +1919,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-0:tx%3Ahistory-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-0:tx%3Ahistory-seed:1:0",
                     "tx_id": "tx:history-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -1933,7 +1933,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-0:tx%3Arace-assert:2:0",
+                    "fact_id": "fatedb:fact:conformance-focused-0:tx%3Arace-assert:2:0",
                     "tx_id": "tx:race-assert",
                     "tx_index": 0,
                     "commit_seq": 2,
@@ -1947,7 +1947,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-0:tx%3Arace-retract:3:0",
+                    "fact_id": "fatedb:fact:conformance-focused-0:tx%3Arace-retract:3:0",
                     "tx_id": "tx:race-retract",
                     "tx_index": 0,
                     "commit_seq": 3,
@@ -3958,7 +3958,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-0:tx%3Ahistory-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-0:tx%3Ahistory-seed:1:0",
                     "tx_id": "tx:history-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -3972,7 +3972,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-0:tx%3Arace-assert:2:0",
+                    "fact_id": "fatedb:fact:conformance-focused-0:tx%3Arace-assert:2:0",
                     "tx_id": "tx:race-assert",
                     "tx_index": 0,
                     "commit_seq": 2,
@@ -3986,7 +3986,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-0:tx%3Arace-retract:3:0",
+                    "fact_id": "fatedb:fact:conformance-focused-0:tx%3Arace-retract:3:0",
                     "tx_id": "tx:race-retract",
                     "tx_index": 0,
                     "commit_seq": 3,
@@ -6714,7 +6714,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-1:tx%3Ahistory-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-1:tx%3Ahistory-seed:1:0",
                     "tx_id": "tx:history-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -6728,7 +6728,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-1:tx%3Ahistory-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-1:tx%3Ahistory-seed:1:1",
                     "tx_id": "tx:history-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -6742,7 +6742,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-1:tx%3Arace-retract-a:2:0",
+                    "fact_id": "fatedb:fact:conformance-focused-1:tx%3Arace-retract-a:2:0",
                     "tx_id": "tx:race-retract-a",
                     "tx_index": 0,
                     "commit_seq": 2,
@@ -6756,7 +6756,7 @@
                   },
                   {
                     "cursor": 4,
-                    "fact_id": "poneglyph:fact:conformance-focused-1:tx%3Arace-reassert-b:3:0",
+                    "fact_id": "fatedb:fact:conformance-focused-1:tx%3Arace-reassert-b:3:0",
                     "tx_id": "tx:race-reassert-b",
                     "tx_index": 0,
                     "commit_seq": 3,
@@ -8987,7 +8987,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-1:tx%3Ahistory-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-1:tx%3Ahistory-seed:1:0",
                     "tx_id": "tx:history-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -9001,7 +9001,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-1:tx%3Ahistory-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-1:tx%3Ahistory-seed:1:1",
                     "tx_id": "tx:history-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -9015,7 +9015,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-1:tx%3Arace-retract-a:2:0",
+                    "fact_id": "fatedb:fact:conformance-focused-1:tx%3Arace-retract-a:2:0",
                     "tx_id": "tx:race-retract-a",
                     "tx_index": 0,
                     "commit_seq": 2,
@@ -9029,7 +9029,7 @@
                   },
                   {
                     "cursor": 4,
-                    "fact_id": "poneglyph:fact:conformance-focused-1:tx%3Arace-reassert-b:3:0",
+                    "fact_id": "fatedb:fact:conformance-focused-1:tx%3Arace-reassert-b:3:0",
                     "tx_id": "tx:race-reassert-b",
                     "tx_index": 0,
                     "commit_seq": 3,
@@ -11725,7 +11725,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-2:tx%3Arace-text:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-2:tx%3Arace-text:1:0",
                     "tx_id": "tx:race-text",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -11965,7 +11965,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-2:tx%3Arace-integer:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-2:tx%3Arace-integer:1:0",
                     "tx_id": "tx:race-integer",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -14313,7 +14313,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-2:tx%3Arace-text:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-2:tx%3Arace-text:1:0",
                     "tx_id": "tx:race-text",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -14553,7 +14553,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-2:tx%3Arace-integer:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-2:tx%3Arace-integer:1:0",
                     "tx_id": "tx:race-integer",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -16698,7 +16698,7 @@
                 "cause": {
                   "name": "SocketError",
                   "message": "other side closed",
-                  "stack": "SocketError: other side closed\n    at Socket.onHttpSocketEnd (/Users/leostera/Developer/github.com/leostera/poneglyph-worktrees/experiment/read-head-100-publish/node_modules/.bun/undici@7.29.1/node_modules/undici/lib/dispatcher/client-h1.js:959:22)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:2147:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)",
+                  "stack": "SocketError: other side closed\n    at Socket.onHttpSocketEnd (/Users/leostera/Developer/github.com/leostera/fatedb-worktrees/experiment/read-head-100-publish/node_modules/.bun/undici@7.29.1/node_modules/undici/lib/dispatcher/client-h1.js:959:22)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:2147:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)",
                   "code": "UND_ERR_SOCKET"
                 }
               },
@@ -16726,7 +16726,7 @@
                   "parent": 75763,
                   "group": 75763,
                   "state": "S",
-                  "command": "/Users/leostera/Developer/github.com/leostera/poneglyph-worktrees/experiment/read-head-100-publish/node_modules/.bun/@cloudflare+workerd-darwin-arm64@1.20261006.1/node_modules/@cloudflare/workerd-darwin-arm64/bin/workerd"
+                  "command": "/Users/leostera/Developer/github.com/leostera/fatedb-worktrees/experiment/read-head-100-publish/node_modules/.bun/@cloudflare+workerd-darwin-arm64@1.20261006.1/node_modules/@cloudflare/workerd-darwin-arm64/bin/workerd"
                 }
               ],
               "exit": {
@@ -18076,7 +18076,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:0",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -18090,7 +18090,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:2",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 2,
                     "commit_seq": 1,
@@ -18104,7 +18104,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:14",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:14",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 14,
                     "commit_seq": 1,
@@ -18118,7 +18118,7 @@
                   },
                   {
                     "cursor": 4,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-write:2:0",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-write:2:0",
                     "tx_id": "tx:partial-write",
                     "tx_index": 0,
                     "commit_seq": 2,
@@ -18132,7 +18132,7 @@
                   },
                   {
                     "cursor": 5,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-write:2:1",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-write:2:1",
                     "tx_id": "tx:partial-write",
                     "tx_index": 1,
                     "commit_seq": 2,
@@ -18280,7 +18280,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:20",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:20",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 20,
                     "commit_seq": 1,
@@ -18388,7 +18388,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:5",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:5",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 5,
                     "commit_seq": 1,
@@ -18402,7 +18402,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:10",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:10",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 10,
                     "commit_seq": 1,
@@ -18510,7 +18510,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:6",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:6",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 6,
                     "commit_seq": 1,
@@ -18618,7 +18618,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:15",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:15",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 15,
                     "commit_seq": 1,
@@ -18726,7 +18726,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:11",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:11",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 11,
                     "commit_seq": 1,
@@ -18740,7 +18740,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:16",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:16",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 16,
                     "commit_seq": 1,
@@ -18754,7 +18754,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:22",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:22",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 22,
                     "commit_seq": 1,
@@ -18862,7 +18862,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:9",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:9",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 9,
                     "commit_seq": 1,
@@ -18876,7 +18876,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:17",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:17",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 17,
                     "commit_seq": 1,
@@ -18984,7 +18984,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:7",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:7",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 7,
                     "commit_seq": 1,
@@ -19125,7 +19125,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:3",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:3",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 3,
                     "commit_seq": 1,
@@ -19233,7 +19233,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:13",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:13",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 13,
                     "commit_seq": 1,
@@ -19247,7 +19247,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:24",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:24",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 24,
                     "commit_seq": 1,
@@ -19388,7 +19388,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:12",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:12",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 12,
                     "commit_seq": 1,
@@ -19402,7 +19402,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:18",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:18",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 18,
                     "commit_seq": 1,
@@ -19510,7 +19510,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:1",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -19524,7 +19524,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-write:2:2",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-write:2:2",
                     "tx_id": "tx:partial-write",
                     "tx_index": 2,
                     "commit_seq": 2,
@@ -19538,7 +19538,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-write:2:3",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-write:2:3",
                     "tx_id": "tx:partial-write",
                     "tx_index": 3,
                     "commit_seq": 2,
@@ -19686,7 +19686,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:8",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:8",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 8,
                     "commit_seq": 1,
@@ -19700,7 +19700,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:21",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:21",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 21,
                     "commit_seq": 1,
@@ -19808,7 +19808,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:4",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:4",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 4,
                     "commit_seq": 1,
@@ -19822,7 +19822,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:19",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:19",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 19,
                     "commit_seq": 1,
@@ -19836,7 +19836,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:23",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:23",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 23,
                     "commit_seq": 1,
@@ -26495,7 +26495,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:0",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -26509,7 +26509,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:2",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 2,
                     "commit_seq": 1,
@@ -26523,7 +26523,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:14",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:14",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 14,
                     "commit_seq": 1,
@@ -26537,7 +26537,7 @@
                   },
                   {
                     "cursor": 4,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-write:2:0",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-write:2:0",
                     "tx_id": "tx:partial-write",
                     "tx_index": 0,
                     "commit_seq": 2,
@@ -26551,7 +26551,7 @@
                   },
                   {
                     "cursor": 5,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-write:2:1",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-write:2:1",
                     "tx_id": "tx:partial-write",
                     "tx_index": 1,
                     "commit_seq": 2,
@@ -26699,7 +26699,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:20",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:20",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 20,
                     "commit_seq": 1,
@@ -26807,7 +26807,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:5",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:5",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 5,
                     "commit_seq": 1,
@@ -26821,7 +26821,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:10",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:10",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 10,
                     "commit_seq": 1,
@@ -26929,7 +26929,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:6",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:6",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 6,
                     "commit_seq": 1,
@@ -27037,7 +27037,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:15",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:15",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 15,
                     "commit_seq": 1,
@@ -27145,7 +27145,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:11",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:11",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 11,
                     "commit_seq": 1,
@@ -27159,7 +27159,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:16",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:16",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 16,
                     "commit_seq": 1,
@@ -27173,7 +27173,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:22",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:22",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 22,
                     "commit_seq": 1,
@@ -27281,7 +27281,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:9",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:9",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 9,
                     "commit_seq": 1,
@@ -27295,7 +27295,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:17",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:17",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 17,
                     "commit_seq": 1,
@@ -27403,7 +27403,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:7",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:7",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 7,
                     "commit_seq": 1,
@@ -27544,7 +27544,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:3",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:3",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 3,
                     "commit_seq": 1,
@@ -27652,7 +27652,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:13",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:13",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 13,
                     "commit_seq": 1,
@@ -27666,7 +27666,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:24",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:24",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 24,
                     "commit_seq": 1,
@@ -27807,7 +27807,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:12",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:12",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 12,
                     "commit_seq": 1,
@@ -27821,7 +27821,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:18",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:18",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 18,
                     "commit_seq": 1,
@@ -27929,7 +27929,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:1",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -27943,7 +27943,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-write:2:2",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-write:2:2",
                     "tx_id": "tx:partial-write",
                     "tx_index": 2,
                     "commit_seq": 2,
@@ -27957,7 +27957,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-write:2:3",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-write:2:3",
                     "tx_id": "tx:partial-write",
                     "tx_index": 3,
                     "commit_seq": 2,
@@ -28105,7 +28105,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:8",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:8",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 8,
                     "commit_seq": 1,
@@ -28119,7 +28119,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:21",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:21",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 21,
                     "commit_seq": 1,
@@ -28227,7 +28227,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:4",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:4",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 4,
                     "commit_seq": 1,
@@ -28241,7 +28241,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:19",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:19",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 19,
                     "commit_seq": 1,
@@ -28255,7 +28255,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-3:tx%3Apartial-seed:1:23",
+                    "fact_id": "fatedb:fact:conformance-focused-3:tx%3Apartial-seed:1:23",
                     "tx_id": "tx:partial-seed",
                     "tx_index": 23,
                     "commit_seq": 1,
@@ -55376,7 +55376,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:40",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:40",
                     "tx_id": "tx:join-seed",
                     "tx_index": 40,
                     "commit_seq": 1,
@@ -55517,7 +55517,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:0",
                     "tx_id": "tx:join-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -55531,7 +55531,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:1",
                     "tx_id": "tx:join-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -55545,7 +55545,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:2",
                     "tx_id": "tx:join-seed",
                     "tx_index": 2,
                     "commit_seq": 1,
@@ -55559,7 +55559,7 @@
                   },
                   {
                     "cursor": 4,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:3",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:3",
                     "tx_id": "tx:join-seed",
                     "tx_index": 3,
                     "commit_seq": 1,
@@ -55573,7 +55573,7 @@
                   },
                   {
                     "cursor": 5,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:4",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:4",
                     "tx_id": "tx:join-seed",
                     "tx_index": 4,
                     "commit_seq": 1,
@@ -55587,7 +55587,7 @@
                   },
                   {
                     "cursor": 6,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:5",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:5",
                     "tx_id": "tx:join-seed",
                     "tx_index": 5,
                     "commit_seq": 1,
@@ -55601,7 +55601,7 @@
                   },
                   {
                     "cursor": 7,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:6",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:6",
                     "tx_id": "tx:join-seed",
                     "tx_index": 6,
                     "commit_seq": 1,
@@ -55615,7 +55615,7 @@
                   },
                   {
                     "cursor": 8,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:7",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:7",
                     "tx_id": "tx:join-seed",
                     "tx_index": 7,
                     "commit_seq": 1,
@@ -55629,7 +55629,7 @@
                   },
                   {
                     "cursor": 9,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:8",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:8",
                     "tx_id": "tx:join-seed",
                     "tx_index": 8,
                     "commit_seq": 1,
@@ -55643,7 +55643,7 @@
                   },
                   {
                     "cursor": 10,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:9",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:9",
                     "tx_id": "tx:join-seed",
                     "tx_index": 9,
                     "commit_seq": 1,
@@ -55657,7 +55657,7 @@
                   },
                   {
                     "cursor": 11,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:10",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:10",
                     "tx_id": "tx:join-seed",
                     "tx_index": 10,
                     "commit_seq": 1,
@@ -55671,7 +55671,7 @@
                   },
                   {
                     "cursor": 12,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:11",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:11",
                     "tx_id": "tx:join-seed",
                     "tx_index": 11,
                     "commit_seq": 1,
@@ -55685,7 +55685,7 @@
                   },
                   {
                     "cursor": 13,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:12",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:12",
                     "tx_id": "tx:join-seed",
                     "tx_index": 12,
                     "commit_seq": 1,
@@ -55699,7 +55699,7 @@
                   },
                   {
                     "cursor": 14,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:13",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:13",
                     "tx_id": "tx:join-seed",
                     "tx_index": 13,
                     "commit_seq": 1,
@@ -55713,7 +55713,7 @@
                   },
                   {
                     "cursor": 15,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:14",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:14",
                     "tx_id": "tx:join-seed",
                     "tx_index": 14,
                     "commit_seq": 1,
@@ -55727,7 +55727,7 @@
                   },
                   {
                     "cursor": 16,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:15",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:15",
                     "tx_id": "tx:join-seed",
                     "tx_index": 15,
                     "commit_seq": 1,
@@ -55741,7 +55741,7 @@
                   },
                   {
                     "cursor": 17,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:16",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:16",
                     "tx_id": "tx:join-seed",
                     "tx_index": 16,
                     "commit_seq": 1,
@@ -55755,7 +55755,7 @@
                   },
                   {
                     "cursor": 18,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:17",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:17",
                     "tx_id": "tx:join-seed",
                     "tx_index": 17,
                     "commit_seq": 1,
@@ -55769,7 +55769,7 @@
                   },
                   {
                     "cursor": 19,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:18",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:18",
                     "tx_id": "tx:join-seed",
                     "tx_index": 18,
                     "commit_seq": 1,
@@ -55783,7 +55783,7 @@
                   },
                   {
                     "cursor": 20,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:19",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:19",
                     "tx_id": "tx:join-seed",
                     "tx_index": 19,
                     "commit_seq": 1,
@@ -55797,7 +55797,7 @@
                   },
                   {
                     "cursor": 21,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:20",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:20",
                     "tx_id": "tx:join-seed",
                     "tx_index": 20,
                     "commit_seq": 1,
@@ -55811,7 +55811,7 @@
                   },
                   {
                     "cursor": 22,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:21",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:21",
                     "tx_id": "tx:join-seed",
                     "tx_index": 21,
                     "commit_seq": 1,
@@ -55825,7 +55825,7 @@
                   },
                   {
                     "cursor": 23,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:22",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:22",
                     "tx_id": "tx:join-seed",
                     "tx_index": 22,
                     "commit_seq": 1,
@@ -55839,7 +55839,7 @@
                   },
                   {
                     "cursor": 24,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:23",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:23",
                     "tx_id": "tx:join-seed",
                     "tx_index": 23,
                     "commit_seq": 1,
@@ -55853,7 +55853,7 @@
                   },
                   {
                     "cursor": 25,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:24",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:24",
                     "tx_id": "tx:join-seed",
                     "tx_index": 24,
                     "commit_seq": 1,
@@ -55867,7 +55867,7 @@
                   },
                   {
                     "cursor": 26,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:25",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:25",
                     "tx_id": "tx:join-seed",
                     "tx_index": 25,
                     "commit_seq": 1,
@@ -55881,7 +55881,7 @@
                   },
                   {
                     "cursor": 27,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:26",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:26",
                     "tx_id": "tx:join-seed",
                     "tx_index": 26,
                     "commit_seq": 1,
@@ -55895,7 +55895,7 @@
                   },
                   {
                     "cursor": 28,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:27",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:27",
                     "tx_id": "tx:join-seed",
                     "tx_index": 27,
                     "commit_seq": 1,
@@ -55909,7 +55909,7 @@
                   },
                   {
                     "cursor": 29,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:28",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:28",
                     "tx_id": "tx:join-seed",
                     "tx_index": 28,
                     "commit_seq": 1,
@@ -55923,7 +55923,7 @@
                   },
                   {
                     "cursor": 30,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:29",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:29",
                     "tx_id": "tx:join-seed",
                     "tx_index": 29,
                     "commit_seq": 1,
@@ -55937,7 +55937,7 @@
                   },
                   {
                     "cursor": 31,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:30",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:30",
                     "tx_id": "tx:join-seed",
                     "tx_index": 30,
                     "commit_seq": 1,
@@ -55951,7 +55951,7 @@
                   },
                   {
                     "cursor": 32,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:31",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:31",
                     "tx_id": "tx:join-seed",
                     "tx_index": 31,
                     "commit_seq": 1,
@@ -55965,7 +55965,7 @@
                   },
                   {
                     "cursor": 33,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:32",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:32",
                     "tx_id": "tx:join-seed",
                     "tx_index": 32,
                     "commit_seq": 1,
@@ -55979,7 +55979,7 @@
                   },
                   {
                     "cursor": 34,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:33",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:33",
                     "tx_id": "tx:join-seed",
                     "tx_index": 33,
                     "commit_seq": 1,
@@ -55993,7 +55993,7 @@
                   },
                   {
                     "cursor": 35,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:34",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:34",
                     "tx_id": "tx:join-seed",
                     "tx_index": 34,
                     "commit_seq": 1,
@@ -56007,7 +56007,7 @@
                   },
                   {
                     "cursor": 36,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:35",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:35",
                     "tx_id": "tx:join-seed",
                     "tx_index": 35,
                     "commit_seq": 1,
@@ -56021,7 +56021,7 @@
                   },
                   {
                     "cursor": 37,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:36",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:36",
                     "tx_id": "tx:join-seed",
                     "tx_index": 36,
                     "commit_seq": 1,
@@ -56035,7 +56035,7 @@
                   },
                   {
                     "cursor": 38,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:37",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:37",
                     "tx_id": "tx:join-seed",
                     "tx_index": 37,
                     "commit_seq": 1,
@@ -56049,7 +56049,7 @@
                   },
                   {
                     "cursor": 39,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:38",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:38",
                     "tx_id": "tx:join-seed",
                     "tx_index": 38,
                     "commit_seq": 1,
@@ -56063,7 +56063,7 @@
                   },
                   {
                     "cursor": 40,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:39",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:39",
                     "tx_id": "tx:join-seed",
                     "tx_index": 39,
                     "commit_seq": 1,
@@ -56077,7 +56077,7 @@
                   },
                   {
                     "cursor": 41,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:41",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:41",
                     "tx_id": "tx:join-seed",
                     "tx_index": 41,
                     "commit_seq": 1,
@@ -56091,7 +56091,7 @@
                   },
                   {
                     "cursor": 42,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:42",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:42",
                     "tx_id": "tx:join-seed",
                     "tx_index": 42,
                     "commit_seq": 1,
@@ -56105,7 +56105,7 @@
                   },
                   {
                     "cursor": 43,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-replace:2:0",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-replace:2:0",
                     "tx_id": "tx:join-replace",
                     "tx_index": 0,
                     "commit_seq": 2,
@@ -56119,7 +56119,7 @@
                   },
                   {
                     "cursor": 44,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-retract:3:0",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-retract:3:0",
                     "tx_id": "tx:join-retract",
                     "tx_index": 0,
                     "commit_seq": 3,
@@ -56133,7 +56133,7 @@
                   },
                   {
                     "cursor": 45,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-retract:3:1",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-retract:3:1",
                     "tx_id": "tx:join-retract",
                     "tx_index": 1,
                     "commit_seq": 3,
@@ -71941,7 +71941,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:40",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:40",
                     "tx_id": "tx:join-seed",
                     "tx_index": 40,
                     "commit_seq": 1,
@@ -72082,7 +72082,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:0",
                     "tx_id": "tx:join-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -72096,7 +72096,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:1",
                     "tx_id": "tx:join-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -72110,7 +72110,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:2",
                     "tx_id": "tx:join-seed",
                     "tx_index": 2,
                     "commit_seq": 1,
@@ -72124,7 +72124,7 @@
                   },
                   {
                     "cursor": 4,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:3",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:3",
                     "tx_id": "tx:join-seed",
                     "tx_index": 3,
                     "commit_seq": 1,
@@ -72138,7 +72138,7 @@
                   },
                   {
                     "cursor": 5,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:4",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:4",
                     "tx_id": "tx:join-seed",
                     "tx_index": 4,
                     "commit_seq": 1,
@@ -72152,7 +72152,7 @@
                   },
                   {
                     "cursor": 6,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:5",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:5",
                     "tx_id": "tx:join-seed",
                     "tx_index": 5,
                     "commit_seq": 1,
@@ -72166,7 +72166,7 @@
                   },
                   {
                     "cursor": 7,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:6",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:6",
                     "tx_id": "tx:join-seed",
                     "tx_index": 6,
                     "commit_seq": 1,
@@ -72180,7 +72180,7 @@
                   },
                   {
                     "cursor": 8,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:7",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:7",
                     "tx_id": "tx:join-seed",
                     "tx_index": 7,
                     "commit_seq": 1,
@@ -72194,7 +72194,7 @@
                   },
                   {
                     "cursor": 9,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:8",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:8",
                     "tx_id": "tx:join-seed",
                     "tx_index": 8,
                     "commit_seq": 1,
@@ -72208,7 +72208,7 @@
                   },
                   {
                     "cursor": 10,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:9",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:9",
                     "tx_id": "tx:join-seed",
                     "tx_index": 9,
                     "commit_seq": 1,
@@ -72222,7 +72222,7 @@
                   },
                   {
                     "cursor": 11,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:10",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:10",
                     "tx_id": "tx:join-seed",
                     "tx_index": 10,
                     "commit_seq": 1,
@@ -72236,7 +72236,7 @@
                   },
                   {
                     "cursor": 12,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:11",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:11",
                     "tx_id": "tx:join-seed",
                     "tx_index": 11,
                     "commit_seq": 1,
@@ -72250,7 +72250,7 @@
                   },
                   {
                     "cursor": 13,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:12",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:12",
                     "tx_id": "tx:join-seed",
                     "tx_index": 12,
                     "commit_seq": 1,
@@ -72264,7 +72264,7 @@
                   },
                   {
                     "cursor": 14,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:13",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:13",
                     "tx_id": "tx:join-seed",
                     "tx_index": 13,
                     "commit_seq": 1,
@@ -72278,7 +72278,7 @@
                   },
                   {
                     "cursor": 15,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:14",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:14",
                     "tx_id": "tx:join-seed",
                     "tx_index": 14,
                     "commit_seq": 1,
@@ -72292,7 +72292,7 @@
                   },
                   {
                     "cursor": 16,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:15",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:15",
                     "tx_id": "tx:join-seed",
                     "tx_index": 15,
                     "commit_seq": 1,
@@ -72306,7 +72306,7 @@
                   },
                   {
                     "cursor": 17,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:16",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:16",
                     "tx_id": "tx:join-seed",
                     "tx_index": 16,
                     "commit_seq": 1,
@@ -72320,7 +72320,7 @@
                   },
                   {
                     "cursor": 18,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:17",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:17",
                     "tx_id": "tx:join-seed",
                     "tx_index": 17,
                     "commit_seq": 1,
@@ -72334,7 +72334,7 @@
                   },
                   {
                     "cursor": 19,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:18",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:18",
                     "tx_id": "tx:join-seed",
                     "tx_index": 18,
                     "commit_seq": 1,
@@ -72348,7 +72348,7 @@
                   },
                   {
                     "cursor": 20,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:19",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:19",
                     "tx_id": "tx:join-seed",
                     "tx_index": 19,
                     "commit_seq": 1,
@@ -72362,7 +72362,7 @@
                   },
                   {
                     "cursor": 21,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:20",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:20",
                     "tx_id": "tx:join-seed",
                     "tx_index": 20,
                     "commit_seq": 1,
@@ -72376,7 +72376,7 @@
                   },
                   {
                     "cursor": 22,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:21",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:21",
                     "tx_id": "tx:join-seed",
                     "tx_index": 21,
                     "commit_seq": 1,
@@ -72390,7 +72390,7 @@
                   },
                   {
                     "cursor": 23,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:22",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:22",
                     "tx_id": "tx:join-seed",
                     "tx_index": 22,
                     "commit_seq": 1,
@@ -72404,7 +72404,7 @@
                   },
                   {
                     "cursor": 24,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:23",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:23",
                     "tx_id": "tx:join-seed",
                     "tx_index": 23,
                     "commit_seq": 1,
@@ -72418,7 +72418,7 @@
                   },
                   {
                     "cursor": 25,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:24",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:24",
                     "tx_id": "tx:join-seed",
                     "tx_index": 24,
                     "commit_seq": 1,
@@ -72432,7 +72432,7 @@
                   },
                   {
                     "cursor": 26,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:25",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:25",
                     "tx_id": "tx:join-seed",
                     "tx_index": 25,
                     "commit_seq": 1,
@@ -72446,7 +72446,7 @@
                   },
                   {
                     "cursor": 27,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:26",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:26",
                     "tx_id": "tx:join-seed",
                     "tx_index": 26,
                     "commit_seq": 1,
@@ -72460,7 +72460,7 @@
                   },
                   {
                     "cursor": 28,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:27",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:27",
                     "tx_id": "tx:join-seed",
                     "tx_index": 27,
                     "commit_seq": 1,
@@ -72474,7 +72474,7 @@
                   },
                   {
                     "cursor": 29,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:28",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:28",
                     "tx_id": "tx:join-seed",
                     "tx_index": 28,
                     "commit_seq": 1,
@@ -72488,7 +72488,7 @@
                   },
                   {
                     "cursor": 30,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:29",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:29",
                     "tx_id": "tx:join-seed",
                     "tx_index": 29,
                     "commit_seq": 1,
@@ -72502,7 +72502,7 @@
                   },
                   {
                     "cursor": 31,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:30",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:30",
                     "tx_id": "tx:join-seed",
                     "tx_index": 30,
                     "commit_seq": 1,
@@ -72516,7 +72516,7 @@
                   },
                   {
                     "cursor": 32,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:31",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:31",
                     "tx_id": "tx:join-seed",
                     "tx_index": 31,
                     "commit_seq": 1,
@@ -72530,7 +72530,7 @@
                   },
                   {
                     "cursor": 33,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:32",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:32",
                     "tx_id": "tx:join-seed",
                     "tx_index": 32,
                     "commit_seq": 1,
@@ -72544,7 +72544,7 @@
                   },
                   {
                     "cursor": 34,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:33",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:33",
                     "tx_id": "tx:join-seed",
                     "tx_index": 33,
                     "commit_seq": 1,
@@ -72558,7 +72558,7 @@
                   },
                   {
                     "cursor": 35,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:34",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:34",
                     "tx_id": "tx:join-seed",
                     "tx_index": 34,
                     "commit_seq": 1,
@@ -72572,7 +72572,7 @@
                   },
                   {
                     "cursor": 36,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:35",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:35",
                     "tx_id": "tx:join-seed",
                     "tx_index": 35,
                     "commit_seq": 1,
@@ -72586,7 +72586,7 @@
                   },
                   {
                     "cursor": 37,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:36",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:36",
                     "tx_id": "tx:join-seed",
                     "tx_index": 36,
                     "commit_seq": 1,
@@ -72600,7 +72600,7 @@
                   },
                   {
                     "cursor": 38,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:37",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:37",
                     "tx_id": "tx:join-seed",
                     "tx_index": 37,
                     "commit_seq": 1,
@@ -72614,7 +72614,7 @@
                   },
                   {
                     "cursor": 39,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:38",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:38",
                     "tx_id": "tx:join-seed",
                     "tx_index": 38,
                     "commit_seq": 1,
@@ -72628,7 +72628,7 @@
                   },
                   {
                     "cursor": 40,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:39",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:39",
                     "tx_id": "tx:join-seed",
                     "tx_index": 39,
                     "commit_seq": 1,
@@ -72642,7 +72642,7 @@
                   },
                   {
                     "cursor": 41,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:41",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:41",
                     "tx_id": "tx:join-seed",
                     "tx_index": 41,
                     "commit_seq": 1,
@@ -72656,7 +72656,7 @@
                   },
                   {
                     "cursor": 42,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-seed:1:42",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-seed:1:42",
                     "tx_id": "tx:join-seed",
                     "tx_index": 42,
                     "commit_seq": 1,
@@ -72670,7 +72670,7 @@
                   },
                   {
                     "cursor": 43,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-replace:2:0",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-replace:2:0",
                     "tx_id": "tx:join-replace",
                     "tx_index": 0,
                     "commit_seq": 2,
@@ -72684,7 +72684,7 @@
                   },
                   {
                     "cursor": 44,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-retract:3:0",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-retract:3:0",
                     "tx_id": "tx:join-retract",
                     "tx_index": 0,
                     "commit_seq": 3,
@@ -72698,7 +72698,7 @@
                   },
                   {
                     "cursor": 45,
-                    "fact_id": "poneglyph:fact:conformance-focused-4:tx%3Ajoin-retract:3:1",
+                    "fact_id": "fatedb:fact:conformance-focused-4:tx%3Ajoin-retract:3:1",
                     "tx_id": "tx:join-retract",
                     "tx_index": 1,
                     "commit_seq": 3,
@@ -88546,7 +88546,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-5:tx%3Astream-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-5:tx%3Astream-seed:1:0",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -88560,7 +88560,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-5:tx%3Astream-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-5:tx%3Astream-seed:1:1",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -88574,7 +88574,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-5:tx%3Astream-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-5:tx%3Astream-seed:1:2",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 2,
                     "commit_seq": 1,
@@ -91301,7 +91301,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-5:tx%3Astream-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-5:tx%3Astream-seed:1:0",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -91315,7 +91315,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-5:tx%3Astream-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-5:tx%3Astream-seed:1:1",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -91329,7 +91329,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-5:tx%3Astream-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-5:tx%3Astream-seed:1:2",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 2,
                     "commit_seq": 1,
@@ -94358,7 +94358,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-6:tx%3Astream-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-6:tx%3Astream-seed:1:0",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -94372,7 +94372,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-6:tx%3Astream-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-6:tx%3Astream-seed:1:1",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -94386,7 +94386,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-6:tx%3Astream-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-6:tx%3Astream-seed:1:2",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 2,
                     "commit_seq": 1,
@@ -97113,7 +97113,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-6:tx%3Astream-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-6:tx%3Astream-seed:1:0",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -97127,7 +97127,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-6:tx%3Astream-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-6:tx%3Astream-seed:1:1",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -97141,7 +97141,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-6:tx%3Astream-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-6:tx%3Astream-seed:1:2",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 2,
                     "commit_seq": 1,
@@ -100665,7 +100665,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-7:tx%3Astream-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-7:tx%3Astream-seed:1:0",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -100679,7 +100679,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-7:tx%3Astream-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-7:tx%3Astream-seed:1:1",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -100693,7 +100693,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-7:tx%3Astream-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-7:tx%3Astream-seed:1:2",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 2,
                     "commit_seq": 1,
@@ -103420,7 +103420,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-7:tx%3Astream-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-7:tx%3Astream-seed:1:0",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -103434,7 +103434,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-7:tx%3Astream-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-7:tx%3Astream-seed:1:1",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -103448,7 +103448,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-7:tx%3Astream-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-7:tx%3Astream-seed:1:2",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 2,
                     "commit_seq": 1,
@@ -106345,7 +106345,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-8:tx%3Astream-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-8:tx%3Astream-seed:1:0",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -106359,7 +106359,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-8:tx%3Astream-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-8:tx%3Astream-seed:1:1",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -106373,7 +106373,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-8:tx%3Astream-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-8:tx%3Astream-seed:1:2",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 2,
                     "commit_seq": 1,
@@ -109100,7 +109100,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-8:tx%3Astream-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-8:tx%3Astream-seed:1:0",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -109114,7 +109114,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-8:tx%3Astream-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-8:tx%3Astream-seed:1:1",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -109128,7 +109128,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-8:tx%3Astream-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-8:tx%3Astream-seed:1:2",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 2,
                     "commit_seq": 1,
@@ -112190,7 +112190,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-9:tx%3Astream-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-9:tx%3Astream-seed:1:0",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -112204,7 +112204,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-9:tx%3Astream-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-9:tx%3Astream-seed:1:1",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -112218,7 +112218,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-9:tx%3Astream-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-9:tx%3Astream-seed:1:2",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 2,
                     "commit_seq": 1,
@@ -114945,7 +114945,7 @@
                 "rows": [
                   {
                     "cursor": 1,
-                    "fact_id": "poneglyph:fact:conformance-focused-9:tx%3Astream-seed:1:0",
+                    "fact_id": "fatedb:fact:conformance-focused-9:tx%3Astream-seed:1:0",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 0,
                     "commit_seq": 1,
@@ -114959,7 +114959,7 @@
                   },
                   {
                     "cursor": 2,
-                    "fact_id": "poneglyph:fact:conformance-focused-9:tx%3Astream-seed:1:1",
+                    "fact_id": "fatedb:fact:conformance-focused-9:tx%3Astream-seed:1:1",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 1,
                     "commit_seq": 1,
@@ -114973,7 +114973,7 @@
                   },
                   {
                     "cursor": 3,
-                    "fact_id": "poneglyph:fact:conformance-focused-9:tx%3Astream-seed:1:2",
+                    "fact_id": "fatedb:fact:conformance-focused-9:tx%3Astream-seed:1:2",
                     "tx_id": "tx:stream-seed",
                     "tx_index": 2,
                     "commit_seq": 1,

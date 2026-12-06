@@ -1,5 +1,5 @@
 // PartitionDO group commit, SQLite persistence, and visibility to handoff/reads/replays
-// (packages/poneglyph/src/storage/partition.ts, PartitionDO.flush, insertRow, handoff, append).
+// (packages/fatedb/src/storage/partition.ts, PartitionDO.flush, insertRow, handoff, append).
 //
 // A partition flushes a pending batch of 2 transactions split across 2 SQLite rows (byRowSize).
 // In the current code, each row is inserted without an enclosing transactionSync and mutates

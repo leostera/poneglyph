@@ -17,7 +17,7 @@
   "rootCheckBuildFocusedScope": "passed before the later control-CLI diagnostic/provenance and test-only reader-first changes; not full-tier certification",
   "readerFirstCheckScope": "31 final Worker tests passed, including real native RPC / SQLite, empty-head non-authorization, subsequent admission/publication/fresh validation/retirement",
   "historicalInputBundleKey": "operatorBundleSha256 means the pre-Wrangler INPUT bundle only; not the final hosted bundle",
-  "operatorSourceVerifiedAgainstGit": "c97efb6:packages/poneglyph-worker/bench/operator.ts",
+  "operatorSourceVerifiedAgainstGit": "c97efb6:packages/fatedb-worker/bench/operator.ts",
   "previewChildVerifiedAgainstCurrentSource": true,
   "limitations": [
     "Historical full dirty harness snapshot was not retained; do not attribute this run to an exact clean harness commit.",
@@ -131,8 +131,8 @@
     }
   ],
   "finalRegressionInputSha256": {
-    "packages/poneglyph-worker/test/driver.ts": "2d2949fb4b7d7067f2210431ce02294d5ec76396a459674095846760e820a335",
-    "packages/poneglyph-worker/test/rpc.test.ts": "6737822b18a072843f3d54286bd36ecb0b3bf1550284a293e954aa2764082a28",
-    "packages/poneglyph-worker/test/read-head-rpc.ts": "d6cbde1ec1cd764883799b2dfcfba24bca9f51ffe520911434db939de881412a"
+    "packages/fatedb-worker/test/driver.ts": "2d2949fb4b7d7067f2210431ce02294d5ec76396a459674095846760e820a335",
+    "packages/fatedb-worker/test/rpc.test.ts": "6737822b18a072843f3d54286bd36ecb0b3bf1550284a293e954aa2764082a28",
+    "packages/fatedb-worker/test/read-head-rpc.ts": "d6cbde1ec1cd764883799b2dfcfba24bca9f51ffe520911434db939de881412a"
   }
 }

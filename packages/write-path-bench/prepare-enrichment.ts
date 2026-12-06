@@ -4,7 +4,7 @@ import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseFactDraft } from "@leostera/poneglyph";
+import { parseFactDraft } from "fatedb";
 import { ROOT } from "./corpus.js";
 import {
   classifyOnePiecePage,

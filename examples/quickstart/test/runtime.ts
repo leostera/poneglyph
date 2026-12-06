@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { devInstance } from "@leostera/poneglyph/cloudflare";
+import { devInstance } from "fatedb/cloudflare";
 import { build } from "esbuild";
 import { Log, LogLevel, Miniflare } from "miniflare";
 
@@ -9,11 +9,11 @@ export type Grants = NonNullable<Parameters<typeof devInstance>[0]["grants"]>;
 export type Running = Readonly<{ url: URL; [Symbol.asyncDispose](): Promise<void> }>;
 
 /**
- * The quickstart app and a Poneglyph instance in one Miniflare, bound as `cf dev` binds them: the
+ * The quickstart app and a FateDB instance in one Miniflare, bound as `cf dev` binds them: the
  * instance is the package's own Worker, configured by devInstance with these grants.
  */
 export async function startQuickstart(grants: Grants): Promise<Running> {
-  const directory = await mkdtemp(resolve(tmpdir(), "poneglyph-quickstart-"));
+  const directory = await mkdtemp(resolve(tmpdir(), "fatedb-quickstart-"));
   const instance = devInstance({ name: "my-db", grants }).config;
   await build({
     entryPoints: { app: resolve(import.meta.dirname, "../src/index.ts"), instance: instance.entrypoint },
@@ -27,8 +27,8 @@ export async function startQuickstart(grants: Grants): Promise<Running> {
   const runtime = new Miniflare({
     host: "127.0.0.1", port: 0, resourcePersistencePath: resolve(directory, "state"), telemetry: { enabled: false }, log: new Log(LogLevel.WARN),
     workers: [
-      { config: { name: "poneglyph-quickstart", manifest: await manifest("app"), compatibilityDate: "2026-10-13",
-        env: { PONEGLYPH: { type: "worker" as const, worker: instance.name, props: { clientId: "quickstart" } } } } },
+      { config: { name: "fatedb-quickstart", manifest: await manifest("app"), compatibilityDate: "2026-10-13",
+        env: { FATEDB: { type: "worker" as const, worker: instance.name, props: { clientId: "quickstart" } } } } },
       { config: { name: instance.name, manifest: await manifest("instance"), compatibilityDate: instance.compatibilityDate,
         compatibilityFlags: instance.compatibilityFlags, env: instance.env, exports: instance.exports } },
     ],

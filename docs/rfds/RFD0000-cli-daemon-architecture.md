@@ -6,22 +6,22 @@ Accepted for the earlier library-first repository reset; superseded on this Type
 
 ## Context
 
-Poneglyph is a Rust semantic knowledge graph database library for agents. The
+FateDB is a Rust semantic knowledge graph database library for agents. The
 repository previously mixed product/app surfaces with the graph runtime, which
 made it harder to stabilize the append-only fact model and embeddable storage
 APIs.
 
-The current scope is intentionally smaller: Poneglyph provides reusable library
+The current scope is intentionally smaller: FateDB provides reusable library
 crates for building domain-specific, disk-backed daemons. Product CLIs, desktop
 apps, web apps, and domain-specific services should live outside this repository
 unless they directly improve the embeddable library surface.
 
 ## Decision
 
-- `crates/poneglyph` is the semantic graph runtime/library crate.
-- `crates/poneglyph-local` is the preferred durable storage adapter and runtime
+- `crates/fatedb` is the semantic graph runtime/library crate.
+- `crates/fatedb-local` is the preferred durable storage adapter and runtime
   opening crate.
-- `crates/poneglyph-api` owns optional local gRPC protobuf definitions,
+- `crates/fatedb-api` owns optional local gRPC protobuf definitions,
   generated client/server types, and daemon service adapters for embedders that
   want a daemon boundary.
 - There is no in-repo product CLI or application crate.
@@ -32,7 +32,7 @@ unless they directly improve the embeddable library surface.
 
 ## Optional Daemon API
 
-Embedders that want a local daemon boundary can use `poneglyph-api`. The current
+Embedders that want a local daemon boundary can use `fatedb-api`. The current
 transport is tonic/prost gRPC over localhost TCP. Unix-domain sockets remain a
 future transport/lifecycle improvement for embedders that need it.
 

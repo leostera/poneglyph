@@ -1,5 +1,5 @@
 // Packed multi-bucket L0 segments, shared-segment compaction GC, and split isolation
-// (packages/poneglyph/src/storage/shard.ts, IndexShardDO.flush, compactOnce, split, deleteRetired).
+// (packages/fatedb/src/storage/shard.ts, IndexShardDO.flush, compactOnce, split, deleteRetired).
 //
 // Small multi-bucket flushes (<= 1 MiB, <= 8,000 facts) pack all touched buckets into one L0 R2
 // segment (`segments/l0/...`) instead of one R2 Class A PUT per bucket. Multiple buckets on the

@@ -1,5 +1,5 @@
 // Cross-era clientRequestToken claiming and fencing during partition growth
-// (packages/poneglyph/src/storage/partition.ts `claimThenStore` and `claim`).
+// (packages/fatedb/src/storage/partition.ts `claimThenStore` and `claim`).
 //
 // Replaces the remaining rules of the retired `growing-partitions.ts` spec:
 //   - `movedTokensAreClaimed`: when partition growth moves a token's home from p0 to p1,

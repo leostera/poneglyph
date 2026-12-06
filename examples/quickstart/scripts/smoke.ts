@@ -1,6 +1,6 @@
 // Checks a deployed copy of the quickstart app, through its own routes:
 //
-//   PONEGLYPH_APP_URL=https://quickstart.example.com bun run smoke
+//   FATEDB_APP_URL=https://quickstart.example.com bun run smoke
 //
 // Behind Cloudflare Access, also set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET to a service
 // token's. The check writes the quickstart's three facts, retries the write, reads it with and then
@@ -28,7 +28,7 @@ export async function smoke(options: SmokeOptions): Promise<SmokeReport> {
     return JSON.parse(text);
   };
   const written = await call<Release>("/release", "POST");
-  assert.match(written.txId, /^poneglyph:tx:/, "a write answers with the transaction it stored");
+  assert.match(written.txId, /^fatedb:tx:/, "a write answers with the transaction it stored");
   assert.deepEqual(written.rows, EXPECTED, "the write's handle reads the write");
   const retried = await call<Release>("/release", "POST");
   assert.deepEqual([retried.txId, retried.replayed], [written.txId, true], "a retry answers with the first write");
@@ -49,11 +49,11 @@ export async function smoke(options: SmokeOptions): Promise<SmokeReport> {
 
 /** The app's origin: HTTPS, or plain HTTP to this machine, with no credentials, path, query or hash. */
 export function appUrl(input: string | undefined): URL {
-  if (input === undefined || input.length === 0) throw new TypeError("Set PONEGLYPH_APP_URL to the app's URL");
+  if (input === undefined || input.length === 0) throw new TypeError("Set FATEDB_APP_URL to the app's URL");
   const url = new URL(input);
   const local = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if ((url.protocol !== "https:" && !local) || url.username !== "" || url.password !== "" || url.pathname !== "/" || url.search !== "" || url.hash !== "") {
-    throw new TypeError("PONEGLYPH_APP_URL must be an https:// origin (or http:// on localhost) without credentials, path, query or hash");
+    throw new TypeError("FATEDB_APP_URL must be an https:// origin (or http:// on localhost) without credentials, path, query or hash");
   }
   return url;
 }
@@ -67,7 +67,7 @@ export function accessHeaders(environment: NodeJS.ProcessEnv): Record<string, st
 }
 
 if (import.meta.main) {
-  smoke({ url: appUrl(process.env["PONEGLYPH_APP_URL"]), headers: accessHeaders(process.env) })
+  smoke({ url: appUrl(process.env["FATEDB_APP_URL"]), headers: accessHeaders(process.env) })
     .then((report) => console.log(JSON.stringify(report, null, 2)))
     .catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : String(error));

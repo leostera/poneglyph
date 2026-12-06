@@ -1,5 +1,5 @@
 // PartitionDO alarm liveness and archival/trimming across restarts and refused setAlarm
-// (packages/poneglyph/src/storage/partition.ts, PartitionDO.alarm, watermark, scheduleCheck;
+// (packages/fatedb/src/storage/partition.ts, PartitionDO.alarm, watermark, scheduleCheck;
 // root.ts, GraphRootDO.ensureIndexing, notifyPartitions).
 //
 // A partition stores a row in epoch 1. The index shard indexes epoch 1 and the root publishes

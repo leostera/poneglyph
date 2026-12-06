@@ -21,42 +21,42 @@ $ node --import tsx --test --test-concurrency=1 test/*.test.ts
 ✔ head request cancellation settles before canonical fallback (250.723792ms)
 ✔ head routing envelope budget cannot make a complete canonical read invalid (0.419541ms)
 {
-  event: 'poneglyph.read.failure',
+  event: 'fatedb.read.failure',
   stage: 'snapshot',
   reason: 'unknown'
 }
 {
-  event: 'poneglyph.read.failure',
+  event: 'fatedb.read.failure',
   stage: 'snapshot',
   reason: 'protocol'
 }
 {
-  event: 'poneglyph.read.failure',
+  event: 'fatedb.read.failure',
   stage: 'snapshot',
   reason: 'unknown'
 }
 {
-  event: 'poneglyph.read_head.delivery_deferred',
+  event: 'fatedb.read_head.delivery_deferred',
   phase: 'freeze',
   reason: 'unknown'
 }
 {
-  event: 'poneglyph.read.failure',
+  event: 'fatedb.read.failure',
   stage: 'snapshot',
   reason: 'unknown'
 }
 {
-  event: 'poneglyph.read_head.delivery_deferred',
+  event: 'fatedb.read_head.delivery_deferred',
   phase: 'activate',
   reason: 'unknown'
 }
 {
-  event: 'poneglyph.read.failure',
+  event: 'fatedb.read.failure',
   stage: 'snapshot',
   reason: 'unknown'
 }
 {
-  event: 'poneglyph.read.failure',
+  event: 'fatedb.read.failure',
   stage: 'snapshot',
   reason: 'unknown'
 }

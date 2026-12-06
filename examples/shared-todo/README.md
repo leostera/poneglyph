@@ -1,12 +1,12 @@
 # Shared TODO
 
-A shared TODO list on a Poneglyph graph. Pages log in with a shared passphrase, add tasks, move them between two lists, and hear about each other's moves over a WebSocket.
+A shared TODO list on a FateDB graph. Pages log in with a shared passphrase, add tasks, move them between two lists, and hear about each other's moves over a WebSocket.
 
 It shows how an app uses read tokens across pages:
 
-- Every answer carries the read token to send next, in the `poneglyph-read-token` header, so a page reads its own writes at once.
+- Every answer carries the read token to send next, in the `fatedb-read-token` header, so a page reads its own writes at once.
 - Moving a task reads its list with the page's token and writes with the read's, so the retraction is ordered after the assertion the read saw. The move is one transaction, so no page sees the task in both lists.
-- After a write, a Durable Object hub tells every open page, with the write's read token. The other pages read with it as a snapshot (`poneglyph-consistency: snapshot`), which waits until the graph's index has the write, so they all converge on the same list.
+- After a write, a Durable Object hub tells every open page, with the write's read token. The other pages read with it as a snapshot (`fatedb-consistency: snapshot`), which waits until the graph's index has the write, so they all converge on the same list.
 
 ## Run it
 
@@ -17,11 +17,11 @@ bun run dev
 open http://localhost:5173
 ```
 
-`vite.config.ts` runs a local instance beside the app, named `my-db` like the one the app binds, with a grant for this app's client id, `todo`. Outside this repository, depend on `@leostera/poneglyph@^0.3.0` instead of `workspace:*`.
+`vite.config.ts` runs a local instance beside the app, named `my-db` like the one the app binds, with a grant for this app's client id, `todo`. Outside this repository, depend on `fatedb@^0.3.0` instead of `workspace:*`.
 
 ## Deploy it
 
-1. Deploy an instance named `my-db` (`bunx @leostera/poneglyph create my-db`), with this grant in its `cloudflare.config.ts`: `todo: { "shared-todo": ["read", "write"] }`.
+1. Deploy an instance named `my-db` (`bunx fatedb create my-db`), with this grant in its `cloudflare.config.ts`: `todo: { "shared-todo": ["read", "write"] }`.
 2. Deploy it with the passphrase: `cf deploy` refuses to deploy until the secret it declares has a value. This keeps the passphrase out of your shell history, and deletes the file it is uploaded from:
 
    ```sh
@@ -30,7 +30,7 @@ open http://localhost:5173
    ```
 
    Later deploys keep it; deploy the same way to change it.
-3. Check it: `PONEGLYPH_APP_URL=https://… PONEGLYPH_TODO_PASSPHRASE=… bun run smoke`. Behind Access, also set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` to a service token's.
+3. Check it: `FATEDB_APP_URL=https://… FATEDB_TODO_PASSPHRASE=… bun run smoke`. Behind Access, also set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` to a service token's.
 
 ## Tests
 

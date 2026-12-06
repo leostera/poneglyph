@@ -1,9 +1,9 @@
-// An app Worker that uses a Poneglyph instance through its service binding: it writes three facts
+// An app Worker that uses a FateDB instance through its service binding: it writes three facts
 // about a release, then asks which services are blocked by an open task, and who owns it.
-import type { FactInput, WriteFailure } from "@leostera/poneglyph";
-import type PoneglyphService from "@leostera/poneglyph/server";
+import type { FactInput, WriteFailure } from "fatedb";
+import type FateDBService from "fatedb/server";
 
-export type Env = { PONEGLYPH: Service<PoneglyphService> };
+export type Env = { FATEDB: Service<FateDBService> };
 
 const GRAPH_ID = "release-assistant";
 const BLOCKED = 'app:service:blocked-by(Service, Task), app:task:status(Task, "open"), app:task:owner(Task, Owner)';
@@ -34,7 +34,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname === "/release") {
-      using graph = await env.PONEGLYPH.getGraph({ graphId: GRAPH_ID });
+      using graph = await env.FATEDB.getGraph({ graphId: GRAPH_ID });
       // The same token with the same facts makes a retry safe: for five minutes it answers with
       // the first write's receipt instead of writing again.
       const written = await graph.transact(FACTS, { clientRequestToken: "release:quickstart-v1" });
@@ -50,7 +50,7 @@ export default {
       // One read on its own. It reads the graph's index, which trails writes by a few seconds,
       // and with the readToken a write answered it reads that write too.
       const readToken = url.searchParams.get("readToken");
-      const read = await env.PONEGLYPH.query({ graphId: GRAPH_ID, query: BLOCKED, ...(readToken === null ? {} : { readToken }) });
+      const read = await env.FATEDB.query({ graphId: GRAPH_ID, query: BLOCKED, ...(readToken === null ? {} : { readToken }) });
       if (!read.ok) return failed(read.error);
       return Response.json({ watermark: read.value.watermark, rows: read.value.rows });
     }

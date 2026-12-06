@@ -1,5 +1,5 @@
 import { cloudflare } from "@cloudflare/vite-plugin";
-import { devInstance } from "@leostera/poneglyph/cloudflare";
+import { devInstance } from "fatedb/cloudflare";
 import { defineConfig } from "vite";
 
 // `cf dev` runs the app and, beside it, a local instance named like the one it binds. Only in dev:

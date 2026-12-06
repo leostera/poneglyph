@@ -1,4 +1,4 @@
-import { createDatabase, PoneglyphInputError, PoneglyphRequestError, type FactInput } from "@leostera/poneglyph";
+import { createDatabase, FateDBInputError, FateDBRequestError, type FactInput } from "fatedb";
 
 interface ApplicationEnv {DATABASE: Fetcher; CONFORMANCE_TOKEN: string; WORKER_ID: string}
 async function internalWrite(env: ApplicationEnv, graph: string, txId: string, facts: FactInput[]): Promise<Response> {
@@ -42,8 +42,8 @@ export default {
         default: return new Response("unknown operation", {status: 400});
       }
     } catch (error) {
-      if (error instanceof PoneglyphRequestError) return Response.json({error: error.message, retryable: error.retryable}, {status: error.status});
-      if (error instanceof PoneglyphInputError) return Response.json({error: error.message, retryable: false}, {status: 400});
+      if (error instanceof FateDBRequestError) return Response.json({error: error.message, retryable: error.retryable}, {status: error.status});
+      if (error instanceof FateDBInputError) return Response.json({error: error.message, retryable: false}, {status: 400});
       return Response.json({error: String(error), retryable: true}, {status: 502});
     }
   },

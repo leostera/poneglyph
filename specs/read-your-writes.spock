@@ -1,5 +1,5 @@
 // Read-your-writes, read tokens, isolate manifest cache, tail trimming, and cross-session
-// idempotent replay (packages/poneglyph/src/storage/operations.ts).
+// idempotent replay (packages/fatedb/src/storage/operations.ts).
 //
 // Invariants:
 //   - A caller whose write (or cross-session replay) was acknowledged always sees it on every

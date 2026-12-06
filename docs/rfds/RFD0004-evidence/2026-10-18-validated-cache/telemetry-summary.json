@@ -1,5 +1,5 @@
 {
-  "service": "poneglyph-mavplus-validation-worker",
+  "service": "fatedb-mavplus-validation-worker",
   "timeframe": {
     "from": "2026-10-18T02:22:00Z",
     "to": "2026-10-18T02:26:00Z"

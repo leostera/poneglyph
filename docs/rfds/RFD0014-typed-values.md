@@ -2,7 +2,7 @@
 
 ## Status
 
-Draft (2026-12-01), built and tested locally; not published. The owner asked why the code API modelled values as strings: "I expected Value to be like `type Value = { type: "number", value: integer } | same for string, bool, uri, etc` like all the values we support in poneglyph first-class". Then the owner decided the types and the API: "we should make a distinction between a Number (an integer of any size, basically a BigInt), or a Decimal (a float of any precision) too, and returned values via the typed api should be casted to their closest typed values (so a bool value becomes an actual javascript true/false and not a stringy version of it)". The rest is the assistant's design, and the owner has not reviewed it: the canonical forms, instants in UTC, decimals as strings in code, how queries match and compare, and how agents' results encode what JSON cannot hold.
+Draft (2026-12-01), built and tested locally; not published. The owner asked why the code API modelled values as strings: "I expected Value to be like `type Value = { type: "number", value: integer } | same for string, bool, uri, etc` like all the values we support in fatedb first-class". Then the owner decided the types and the API: "we should make a distinction between a Number (an integer of any size, basically a BigInt), or a Decimal (a float of any precision) too, and returned values via the typed api should be casted to their closest typed values (so a bool value becomes an actual javascript true/false and not a stringy version of it)". The rest is the assistant's design, and the owner has not reviewed it: the canonical forms, instants in UTC, decimals as strings in code, how queries match and compare, and how agents' results encode what JSON cannot hold.
 
 ## Summary
 
@@ -49,7 +49,7 @@ In Node, BigInt parses 1,000 digits in 0.01 ms and prints them in 0.03 ms. At 1,
    | `list`, `map` | an array, or an object, of values |
    | `null` | `null` |
 
-   Every such value can be written back as itself, and is then the same value. `Value`, `FactValueInput` and `toValue` are exported from `@leostera/poneglyph`.
+   Every such value can be written back as itself, and is then the same value. `Value`, `FactValueInput` and `toValue` are exported from `fatedb`.
 4. **The wire carries tagged values, as stored.** HTTP, the console's API and storage's rows hold FactValues. A row holds, for each variable, the fact value from the first atom that binds the variable, in query order. Entities come back as references, and a list fact gives the item that matched. The HTTP client turns rows into JavaScript values. An app's handle does so in the instance, and RPC carries them.
 5. **Queries match each kind as its own, and compare numbers by value.**
    - An atom matches an integer literal against integers, a decimal literal (one with a point or an exponent) against decimals, and a string against everything else by its text. `2` is not `2.0`.
@@ -108,10 +108,10 @@ In the console, the dev harness's `tasks` graph holds a value of each type, and 
 
 ## References
 
-- `packages/poneglyph/src/domain/numbers.ts`: integers and decimals, their canonical forms, and `compareNumbers`.
-- `packages/poneglyph/src/domain/fact-value.ts`: `FactValue`, `FactValueInput`, `Value` and `toValue`.
-- `packages/poneglyph/src/datalog/{value,parser,evaluator}.ts`: what a value matches by, literals, and comparisons.
-- `packages/poneglyph/src/storage/{segment,source,operations}.ts`: AVE kinds, lookups and rows.
-- `packages/poneglyph/src/{client.ts,server/index.ts,server/mcp.ts}`: the HTTP client, the RPC handles, and the agents' API and encoding.
+- `packages/fatedb/src/domain/numbers.ts`: integers and decimals, their canonical forms, and `compareNumbers`.
+- `packages/fatedb/src/domain/fact-value.ts`: `FactValue`, `FactValueInput`, `Value` and `toValue`.
+- `packages/fatedb/src/datalog/{value,parser,evaluator}.ts`: what a value matches by, literals, and comparisons.
+- `packages/fatedb/src/storage/{segment,source,operations}.ts`: AVE kinds, lookups and rows.
+- `packages/fatedb/src/{client.ts,server/index.ts,server/mcp.ts}`: the HTTP client, the RPC handles, and the agents' API and encoding.
 - [RFD0013](RFD0013-schemas.md), schemas; [RFD0012](RFD0012-console-and-agents.md), the console and agents.
 - [XML Schema 1.1 datatypes](https://www.w3.org/TR/xmlschema11-2/) (`xsd:integer`, `xsd:decimal`, `xsd:dateTime`), [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339), [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259) (JSON's number syntax).

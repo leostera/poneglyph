@@ -5,7 +5,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { FactInput } from "@leostera/poneglyph";
+import type { FactInput } from "fatedb";
 
 /** This package's directory: the prepared corpus goes in its `.data/`. */
 export const ROOT = fileURLToPath(new URL(".", import.meta.url));

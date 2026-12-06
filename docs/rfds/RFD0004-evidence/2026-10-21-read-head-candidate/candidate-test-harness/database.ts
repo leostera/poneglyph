@@ -1,5 +1,5 @@
-import original, { TodoHubDO } from "../../poneglyph/src/worker.js";
-import { GraphCoordinatorDO, GraphLedgerDO, GraphTreeDO, GraphShardDO, shardObjectName, coordinatorObjectName, parseVirtualPrefix } from "../../poneglyph/src/storage/implementation.js";
+import original, { TodoHubDO } from "../../fatedb/src/worker.js";
+import { GraphCoordinatorDO, GraphLedgerDO, GraphTreeDO, GraphShardDO, shardObjectName, coordinatorObjectName, parseVirtualPrefix } from "../../fatedb/src/storage/implementation.js";
 
 import {parseReadFaultMode, transformRead, type ReadFaultMode} from "./read-fault.js";
 import {WriteBarrier} from "./write-barrier.js";
@@ -9,10 +9,10 @@ import {facadeAuthority, ledgerAuthority, ownerAuthority, shardAuthority, ownerW
 import {parseReply} from "../response-evidence.js";
 import {parseAuthorityIdentities} from "./authority-controls.js";
 
-import {TREE_DEPTH} from "../../poneglyph/src/storage/forest.js";
-import {parseFactBatch} from "../../poneglyph/src/domain/fact.js";
-import {parseGraphId} from "../../poneglyph/src/domain/graph-id.js";
-import {dispatchInternalTransaction} from "../../poneglyph/src/storage/transaction-request.js";
+import {TREE_DEPTH} from "../../fatedb/src/storage/forest.js";
+import {parseFactBatch} from "../../fatedb/src/domain/fact.js";
+import {parseGraphId} from "../../fatedb/src/domain/graph-id.js";
+import {dispatchInternalTransaction} from "../../fatedb/src/storage/transaction-request.js";
 export {TodoHubDO};
 export class InspectionFacadeDO extends GraphCoordinatorDO {
   private readHeadJoin: Promise<void> | undefined;

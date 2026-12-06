@@ -1,6 +1,6 @@
 // GraphRootDO layout evolution: mutual exclusion between partition growth and shard splits,
 // root restart recovery with `pending !== null`, and idempotent partition-0 installation
-// (packages/poneglyph/src/storage/root.ts and partition.ts).
+// (packages/fatedb/src/storage/root.ts and partition.ts).
 
 const BLOCK_SPLIT_WHILE_PENDING: Bool;
 const PERSIST_PENDING_ON_RESTART: Bool;

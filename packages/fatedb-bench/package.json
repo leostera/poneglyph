@@ -1,0 +1,25 @@
+{
+  "name": "@fatedb/bench",
+  "version": "0.0.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "description": "Hosted benchmarks of FateDB's storage: an API Worker behind Access, an open-loop load generator, query pools, results and charts.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "deploy:api": "bun run typecheck && cf deploy --profile lostera",
+    "deploy:bench": "bun run typecheck && cf deploy --profile lostera --mode bench",
+    "bench": "bun --use-system-ca bench/run.ts"
+  },
+  "dependencies": {
+    "jose": "6.2.13"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-beta.sha-91c870c02",
+    "@cloudflare/workers-types": "5.20261011.1",
+    "@types/node": "25.6.0",
+    "cf": "1.0.0-beta.14",
+    "typescript": "5.9.3",
+    "vite": "8.3.4"
+  }
+}

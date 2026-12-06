@@ -6,7 +6,7 @@ import {createHash, randomUUID} from "node:crypto";
 import {gzipSync} from "node:zlib";
 import {build} from "esbuild";
 import {Miniflare, Log, LogLevel} from "miniflare";
-import {isRecord} from "../../poneglyph/src/domain/result.js";
+import {isRecord} from "../../fatedb/src/domain/result.js";
 import {latencyStats, parseProbeResult, successful, transportFailure, type Sample, type ReadPhase} from "./plan.js";
 import {settledWaves} from "./waves.js";
 
@@ -27,7 +27,7 @@ function counters(input: unknown): Counters {
 export async function runLocalReadHeads(count: number): Promise<string> {
   if (!Number.isSafeInteger(count) || count < 1 || count > 1_250) throw new Error("Expected 1–1250 calls per round (at most 10000 measured reads)");
   const runId = randomUUID();
-  const directory = await mkdtemp(resolve(tmpdir(), "poneglyph-local-read-heads-"));
+  const directory = await mkdtemp(resolve(tmpdir(), "fatedb-local-read-heads-"));
   const out = resolve(import.meta.dirname, "../.artifacts/read-head-local", runId);
   await mkdir(out, {recursive: true});
   const roundsPerPlacement: readonly ReadPhase[] = [{kind: "point", concurrency: 16, count}, {kind: "combined", concurrency: 128, count}];
@@ -67,8 +67,8 @@ export async function runLocalReadHeads(count: number): Promise<string> {
     const facade = {type: "durable-object" as const, worker: "service", exportName: "GraphCoordinatorDO"};
     const start = async () => {
       const next = new Miniflare({host: "127.0.0.1", port: 0, resourcePersistencePath: resolve(directory, "state"), telemetry: {enabled: false}, log: new Log(LogLevel.WARN), workers: [
-        {config: {name: "probe", manifest: probe, compatibilityDate: "2026-10-13", compatibilityFlags: ["nodejs_compat"], env: {PONEGLYPH: binding, RUN_ID: {type: "json", value: runId}}}},
-        {config: {name: "admin", manifest: admin, compatibilityDate: "2026-10-13", compatibilityFlags: ["nodejs_compat"], env: {PONEGLYPH: binding, FACADE: facade, RUN_ID: {type: "json", value: runId}}}},
+        {config: {name: "probe", manifest: probe, compatibilityDate: "2026-10-13", compatibilityFlags: ["nodejs_compat"], env: {FATEDB: binding, RUN_ID: {type: "json", value: runId}}}},
+        {config: {name: "admin", manifest: admin, compatibilityDate: "2026-10-13", compatibilityFlags: ["nodejs_compat"], env: {FATEDB: binding, FACADE: facade, RUN_ID: {type: "json", value: runId}}}},
         {config: {name: "service", manifest: service, compatibilityDate: "2026-10-13", compatibilityFlags: ["nodejs_compat"], env: {
           GRAPH_FACADES: facade,
           GRAPH_LEDGERS: {type: "durable-object", worker: "service", exportName: "GraphLedgerDO"},

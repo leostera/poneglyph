@@ -1,5 +1,5 @@
 {
-  "name": "@poneglyph/example-shared-todo",
+  "name": "@fatedb/example-shared-todo",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -13,7 +13,7 @@
     "smoke": "node --import tsx scripts/smoke.ts"
   },
   "dependencies": {
-    "@leostera/poneglyph": "workspace:*",
+    "fatedb": "workspace:*",
     "ws": "8.21.0"
   },
   "devDependencies": {

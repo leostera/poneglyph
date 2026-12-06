@@ -1,11 +1,11 @@
-% The client SDK (`packages/poneglyph/src/index.ts`) stays portable and never runtime-imports `cloudflare:workers` or `agents`.
+% The client SDK (`packages/fatedb/src/index.ts`) stays portable and never runtime-imports `cloudflare:workers` or `agents`.
 %
 % Callers use `createDatabase` in browsers, Node, Bun, and Workers alike; keep Worker-only and MCP dependencies in `server/` and `storage/`.
 
 forbidden_dep(Target) :- ts:import_kind(_, _, Target, value), Target = "cloudflare:workers".
 forbidden_dep(Target) :- ts:import_kind(_, _, Target, value), startsWith(Target, "agents").
 
-reaches_runtime("packages/poneglyph/src/index.ts", File),
+reaches_runtime("packages/fatedb/src/index.ts", File),
 ts:import_kind(File, _, Target, value),
 ts:import(File, _, Target, _, Line),
 forbidden_dep(Target)

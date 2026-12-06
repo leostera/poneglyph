@@ -1,5 +1,5 @@
 {
-  "name": "@poneglyph/example-quickstart",
+  "name": "@fatedb/example-quickstart",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -13,7 +13,7 @@
     "smoke": "node --import tsx scripts/smoke.ts"
   },
   "dependencies": {
-    "@leostera/poneglyph": "workspace:*"
+    "fatedb": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.0-beta.sha-91c870c02",

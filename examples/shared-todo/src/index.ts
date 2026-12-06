@@ -1,6 +1,6 @@
-// A shared TODO list on a Poneglyph graph. Pages log in with a shared passphrase, read the list,
+// A shared TODO list on a FateDB graph. Pages log in with a shared passphrase, read the list,
 // add and move tasks, and hear about each other's moves through a WebSocket hub. The graph lives
-// in a Poneglyph instance, reached through the PONEGLYPH service binding.
+// in a FateDB instance, reached through the FATEDB service binding.
 import { handleTodoLogin, hasSameOriginWebSocket, hasTodoSession } from "./auth.ts";
 import { jsonResponse } from "./http.ts";
 import { TODO_PAGE } from "./page.ts";

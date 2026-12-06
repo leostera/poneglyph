@@ -1,4 +1,4 @@
-// PartitionDO log archive coalescing (packages/poneglyph/src/storage/partition.ts,
+// PartitionDO log archive coalescing (packages/fatedb/src/storage/partition.ts,
 // PartitionDO.archiveAndTrim).
 //
 // Under production `tokenWindowMs` (>= 60 s), `archiveAndTrim()` holds small indexed log chunks

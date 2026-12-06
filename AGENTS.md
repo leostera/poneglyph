@@ -1,4 +1,4 @@
-# Poneglyph Repository Guide
+# FateDB Repository Guide
 
 ## Scope
 
@@ -12,7 +12,7 @@ These instructions apply to the whole repository unless a deeper `AGENTS.md` ove
 
 ## Project shape
 
-- Poneglyph is a strict-TypeScript semantic knowledge graph implementation for Cloudflare Workers, on Durable Objects and R2.
+- FateDB is a strict-TypeScript semantic knowledge graph implementation for Cloudflare Workers, on Durable Objects and R2.
 - The Rust workspace and implementation were removed from this branch only; their earlier commits remain in Git history and other branches are unchanged.
 - The reusable graph semantics are append-only facts; entities, indexes, and search-oriented views are derived/replayable projections.
 - The repository contains package examples, validation harnesses, hosted benchmarks and, under `sites/`, the landing page.
@@ -21,8 +21,8 @@ Architectural decisions align with [RFD0008](docs/rfds/RFD0008-fast-state-facts.
 
 ## Working rules
 
-- There is **one** storage implementation, RFD0008's, maintained directly in `packages/poneglyph/src/storage/`. Do not recreate implementation selectors, parallel candidates or all-backend tournaments; older experiment sections and reports are historical evidence.
-- Harden that implementation against the independent model (`packages/poneglyph/tests/node/model.ts`, which `properties.test.ts` checks a built instance against through its binding) before new benchmark loads. Use focused tests during development and the full battery at checkpoints.
+- There is **one** storage implementation, RFD0008's, maintained directly in `packages/fatedb/src/storage/`. Do not recreate implementation selectors, parallel candidates or all-backend tournaments; older experiment sections and reports are historical evidence.
+- Harden that implementation against the independent model (`packages/fatedb/tests/node/model.ts`, which `properties.test.ts` checks a built instance against through its binding) before new benchmark loads. Use focused tests during development and the full battery at checkpoints.
 - Commit often, commit eagerly, and use conventional commit messages.
 - Prefer small, explicit architectural steps over broad speculative refactors.
 - Model new transaction, publication, layout, and projection protocols as [spock](https://github.com/leostera/spock) specs in `specs/` before building them—paired with failing bug models (`expect = invariant(...);` / `expect = property;`)—and keep `bun run specs:check` (`spock test specs`) passing. A bounded model check is not whole-protocol safety, implementation refinement or a performance proof; tests mirror the specs. See `specs/README.md`.
@@ -34,7 +34,7 @@ Architectural decisions align with [RFD0008](docs/rfds/RFD0008-fast-state-facts.
 ## Workspace
 
 - Use Bun 1.4.2 from the repository root: `bun install --frozen-lockfile`, `bun run check`, `bun run build`.
-- Libraries and reusable services live under `packages/`: `poneglyph` (the published package: instance Worker, config helper, `create`, client), `poneglyph-console` (the console the instance serves, embedded by the package's build), `poneglyph-bench` (hosted benchmarks) and `write-path-bench` (the One Piece corpus). The private example apps live under `examples/<name>/`, and site applications under `sites/<hostname>/`; these package/application directories belong to the root Bun workspace. Private consumers use `@leostera/poneglyph` through `workspace:*` and its built exports, not copied file packages.
+- Libraries and reusable services live under `packages/`: `fatedb` (the published package: instance Worker, config helper, `create`, client), `fatedb-console` (the console the instance serves, embedded by the package's build), `fatedb-bench` (hosted benchmarks) and `write-path-bench` (the One Piece corpus). The private example apps live under `examples/<name>/`, and site applications under `sites/<hostname>/`; these package/application directories belong to the root Bun workspace. Private consumers use `fatedb` through `workspace:*` and its built exports, not copied file packages.
 - Each example is an app Worker that binds an instance, and owns its dependencies: it has `dev`, `build`, `typecheck` and `check`, offline tests that run the app and an instance in Miniflare from the built package, and a `smoke` script for a deployed copy. Never execute cloud smoke tests, corpus loads or benchmarks as a default test hook.
 - Keep one root `bun.lock`; do not introduce nested package-manager lockfiles. Node 26 remains required for Cloudflare/Vitest/Miniflare and `node:sqlite` tooling. Bun owns installation/script orchestration, not the Workers runtime.
 - From the root, `bun test`, `bun run test`, and `bun run check` use the unified Vitest battery configured by `vitest.config.ts`; `check` also typechecks the workspace. `bunfig.toml` limits Bun test discovery to one compatibility wrapper, which starts Vitest. Worker/Miniflare and Node-environment tests are distinct coverage projects under that runner; no `node:test` runner or conformance package remains. No cloud smoke tests, corpus loads or performance benchmarks run as part of the default battery.

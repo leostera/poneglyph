@@ -1,6 +1,6 @@
 // Checks a deployed copy of the TODO app, as two pages would use it:
 //
-//   PONEGLYPH_APP_URL=https://todo.example.com PONEGLYPH_TODO_PASSPHRASE=… bun run smoke
+//   FATEDB_APP_URL=https://todo.example.com FATEDB_TODO_PASSPHRASE=… bun run smoke
 //
 // Behind Cloudflare Access, also set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET to a service
 // token's. It logs in, opens two WebSockets, creates a task and moves it, and checks that both
@@ -58,7 +58,7 @@ export async function smoke(options: SmokeOptions): Promise<Record<string, unkno
     for (const message of pending) void message.catch(() => {});
     // The move reads the task first: with the creation's read token, it finds it before the
     // graph's watermark has passed the creation.
-    const moved = await postJson(`${base}/api/todo/tasks/${taskId}/move`, { toList: "todo:list:done" }, { ...session, "poneglyph-read-token": createdToken });
+    const moved = await postJson(`${base}/api/todo/tasks/${taskId}/move`, { toList: "todo:list:done" }, { ...session, "fatedb-read-token": createdToken });
     const txId = moved["txId"], movedToken = moved["readToken"];
     if (typeof txId !== "string" || typeof movedToken !== "string") throw new Error(`moving the task did not answer a transaction and read token: ${JSON.stringify(moved)}`);
     const events = await Promise.all(pending);
@@ -70,10 +70,10 @@ export async function smoke(options: SmokeOptions): Promise<Record<string, unkno
     const isDone = (body: Record<string, unknown>) => Array.isArray(body["tasks"]) &&
       body["tasks"].some((task: unknown) => isRecord(task) && task["id"] === taskId && task["list"] === "todo:list:done");
     // The page that moved it reads its own write at once.
-    const own = await getJson(`${base}/api/todo/snapshot`, { ...session, "poneglyph-read-token": movedToken });
+    const own = await getJson(`${base}/api/todo/snapshot`, { ...session, "fatedb-read-token": movedToken });
     if (!isDone(own)) throw new Error("a read with the move's read token did not see the move");
     // Another page reads the invalidation's token as a snapshot: once the watermark has passed the move.
-    const converged = await getJson(`${base}/api/todo/snapshot`, { ...session, "poneglyph-read-token": String(events[0]?.["readToken"]), "poneglyph-consistency": "snapshot" });
+    const converged = await getJson(`${base}/api/todo/snapshot`, { ...session, "fatedb-read-token": String(events[0]?.["readToken"]), "fatedb-consistency": "snapshot" });
     if (!isDone(converged)) throw new Error("a snapshot read with the invalidation's token did not see the move");
     return {
       app: base, graphId: "shared-todo", taskId, move: txId,
@@ -173,11 +173,11 @@ async function objectBody(url: string, response: Response): Promise<Record<strin
 
 /** The app's origin: HTTPS, or plain HTTP to this machine, with no credentials, path, query or hash. */
 export function appUrl(input: string | undefined): URL {
-  if (input === undefined || input.length === 0) throw new TypeError("Set PONEGLYPH_APP_URL to the app's URL");
+  if (input === undefined || input.length === 0) throw new TypeError("Set FATEDB_APP_URL to the app's URL");
   const url = new URL(input);
   const local = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if ((url.protocol !== "https:" && !local) || url.username !== "" || url.password !== "" || url.pathname !== "/" || url.search !== "" || url.hash !== "") {
-    throw new TypeError("PONEGLYPH_APP_URL must be an https:// origin (or http:// on localhost) without credentials, path, query or hash");
+    throw new TypeError("FATEDB_APP_URL must be an https:// origin (or http:// on localhost) without credentials, path, query or hash");
   }
   return url;
 }
@@ -191,14 +191,14 @@ export function accessHeaders(environment: NodeJS.ProcessEnv): Record<string, st
 }
 
 export function passphraseOf(environment: NodeJS.ProcessEnv): string {
-  const passphrase = environment["PONEGLYPH_TODO_PASSPHRASE"];
-  if (passphrase === undefined || passphrase.length === 0) throw new TypeError("Set PONEGLYPH_TODO_PASSPHRASE in this shell");
+  const passphrase = environment["FATEDB_TODO_PASSPHRASE"];
+  if (passphrase === undefined || passphrase.length === 0) throw new TypeError("Set FATEDB_TODO_PASSPHRASE in this shell");
   return passphrase;
 }
 
 if (import.meta.main) {
   Promise.resolve()
-    .then(() => smoke({ url: appUrl(process.env["PONEGLYPH_APP_URL"]), passphrase: passphraseOf(process.env), headers: accessHeaders(process.env) }))
+    .then(() => smoke({ url: appUrl(process.env["FATEDB_APP_URL"]), passphrase: passphraseOf(process.env), headers: accessHeaders(process.env) }))
     .then((report) => console.log(JSON.stringify(report, null, 2)))
     .catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : String(error));

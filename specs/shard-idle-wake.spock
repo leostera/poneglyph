@@ -1,5 +1,5 @@
 // 1-tick idle stop and wake protocol across PartitionDO, GraphRootDO, and IndexShardDO
-// (packages/poneglyph/src/storage/partition.ts, root.ts, shard.ts).
+// (packages/fatedb/src/storage/partition.ts, root.ts, shard.ts).
 //
 // After a shard flushes a write and sees its report confirmed in the published manifest
 // (graph_wm == shard_wm) with no remaining unindexed rows, it stops its alarm immediately

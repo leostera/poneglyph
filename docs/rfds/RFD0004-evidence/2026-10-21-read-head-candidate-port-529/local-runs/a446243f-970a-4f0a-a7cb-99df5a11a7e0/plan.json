@@ -21,5 +21,5 @@
   ],
   "warmupPerQuery": 64,
   "deadlineMs": 10000,
-  "stateDirectory": "/var/folders/qy/3zl3lsrj0s9fwtjgjs6dx6vr0000gn/T/poneglyph-local-read-heads-AhFCja"
+  "stateDirectory": "/var/folders/qy/3zl3lsrj0s9fwtjgjs6dx6vr0000gn/T/fatedb-local-read-heads-AhFCja"
 }

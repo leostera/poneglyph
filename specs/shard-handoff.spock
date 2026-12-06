@@ -1,5 +1,5 @@
 // Partition -> Shard handoff and the closed-epoch barrier
-// (packages/poneglyph/src/storage/partition.ts and shard.ts).
+// (packages/fatedb/src/storage/partition.ts and shard.ts).
 //
 // Invariants:
 //   - Every fact stamped at or below the shard's published watermark is present in the shard's

@@ -1,5 +1,5 @@
 // ProjectionDO alarm re-arming, concurrent stop(), and concurrent replayFromStart() under
-// workerd's alarm semantics (RFD0016, packages/poneglyph/src/storage/projection.ts).
+// workerd's alarm semantics (RFD0016, packages/fatedb/src/storage/projection.ts).
 //
 // In workerd, while alarm() is running for scheduled time `T`, `storage.getAlarm()` still returns
 // `T` (<= now), and when alarm() returns without calling `setAlarm(T' > T)`, workerd deletes the

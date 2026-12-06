@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { devInstance } from "@leostera/poneglyph/cloudflare";
+import { devInstance } from "fatedb/cloudflare";
 import { build } from "esbuild";
 import { Log, LogLevel, Miniflare } from "miniflare";
 
@@ -9,11 +9,11 @@ export const PASSPHRASE = "test-only-shared-passphrase";
 export type Running = Readonly<{ url: URL; [Symbol.asyncDispose](): Promise<void> }>;
 
 /**
- * The TODO app, its hub and a Poneglyph instance in one Miniflare, bound as `cf dev` binds them: the
+ * The TODO app, its hub and a FateDB instance in one Miniflare, bound as `cf dev` binds them: the
  * instance is the package's own Worker, configured by devInstance as vite.config.ts configures it.
  */
 export async function startTodo(): Promise<Running> {
-  const directory = await mkdtemp(resolve(tmpdir(), "poneglyph-todo-"));
+  const directory = await mkdtemp(resolve(tmpdir(), "fatedb-todo-"));
   const instance = devInstance({ name: "my-db", grants: { todo: { "shared-todo": ["read", "write"] } } }).config;
   await build({
     entryPoints: { app: resolve(import.meta.dirname, "../src/index.ts"), instance: instance.entrypoint },
@@ -27,10 +27,10 @@ export async function startTodo(): Promise<Running> {
   const runtime = new Miniflare({
     host: "127.0.0.1", port: 0, resourcePersistencePath: resolve(directory, "state"), telemetry: { enabled: false }, log: new Log(LogLevel.WARN),
     workers: [
-      { config: { name: "poneglyph-shared-todo", manifest: await manifest("app"), compatibilityDate: "2026-10-13",
+      { config: { name: "fatedb-shared-todo", manifest: await manifest("app"), compatibilityDate: "2026-10-13",
         env: {
-          PONEGLYPH: { type: "worker" as const, worker: instance.name, props: { clientId: "todo" } },
-          TODO_HUBS: { type: "durable-object" as const, worker: "poneglyph-shared-todo", exportName: "TodoHubDO" },
+          FATEDB: { type: "worker" as const, worker: instance.name, props: { clientId: "todo" } },
+          TODO_HUBS: { type: "durable-object" as const, worker: "fatedb-shared-todo", exportName: "TodoHubDO" },
           TODO_SHARED_PASSPHRASE: { type: "text" as const, value: PASSPHRASE },
         },
         exports: { TodoHubDO: { type: "durable-object" as const, storage: "sqlite" as const } } } },

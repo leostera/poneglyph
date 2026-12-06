@@ -6,7 +6,7 @@ import { startQuickstart } from "./runtime.ts";
 test("the app reads its own write, a retry answers with it, and the index then has it", { timeout: 60_000 }, async () => {
   await using app = await startQuickstart({ quickstart: { "release-assistant": ["read", "write"] } });
   const report = await smoke({ url: app.url, indexTimeoutMs: 20_000 });
-  assert.match(report.txId, /^poneglyph:tx:[0-9A-Za-z]{22}$/);
+  assert.match(report.txId, /^fatedb:tx:[0-9A-Za-z]{22}$/);
   assert.equal(report.replayed, false);
   assert.ok(report.watermark > 0, "the index read is at a watermark past the write");
 });

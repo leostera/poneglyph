@@ -10,7 +10,7 @@ jobs:
     name: Bun workspace checks
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout poneglyph
+      - name: Checkout fatedb
         uses: actions/checkout@v4
 
       - name: Install Bun
@@ -43,7 +43,7 @@ jobs:
     name: spock specs
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout poneglyph
+      - name: Checkout fatedb
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain

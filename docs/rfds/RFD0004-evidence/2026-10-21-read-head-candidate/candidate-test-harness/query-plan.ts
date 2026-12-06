@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type {FactInput} from "@leostera/poneglyph";
+import type {FactInput} from "fatedb";
 import type {Case} from "./small.js";
 import type {Query} from "./model.js";
 

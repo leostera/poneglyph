@@ -35,10 +35,10 @@
     }
   },
   "sources": {
-    "packages/poneglyph-worker/src/index.ts": "5001c63c247a6fc535c3b6af137f9086a1b023d7daaa0020c79af33eaf4f9e3a",
-    "packages/poneglyph-worker/test/cache-test-service.ts": "239604f499686a2894585bfb847df663c9bc238486954db212029d7d66c15efa",
-    "packages/poneglyph-worker/test/driver.ts": "dc02a8f98ea9f4ff29dc23600d8130139377aac22d8a0c0c35acc21b1ccfcf45",
-    "packages/poneglyph-worker/test/rpc.test.ts": "2c58a6fc2b02b80c121eea0d97a06308b1c994127123daa95f4b635ea69ccbf0",
+    "packages/fatedb-worker/src/index.ts": "5001c63c247a6fc535c3b6af137f9086a1b023d7daaa0020c79af33eaf4f9e3a",
+    "packages/fatedb-worker/test/cache-test-service.ts": "239604f499686a2894585bfb847df663c9bc238486954db212029d7d66c15efa",
+    "packages/fatedb-worker/test/driver.ts": "dc02a8f98ea9f4ff29dc23600d8130139377aac22d8a0c0c35acc21b1ccfcf45",
+    "packages/fatedb-worker/test/rpc.test.ts": "2c58a6fc2b02b80c121eea0d97a06308b1c994127123daa95f4b635ea69ccbf0",
     "specs/WritePublicationCore.tla": "fa3f07170a44e152928dd738179004f23247eb05afc0a8ee45696643df99379c",
     "specs/WritePublicationCoreMC.tla": "8b81fa34c38bf6a7b3067b6584305924b76ce19a669641abedd1339513b34a85",
     "specs/WritePublicationCoreProofs.tla": "9d0a4399f5d3b01d636cf3bcf36f2d11b905d08989a7a57dce46490613d0d629",

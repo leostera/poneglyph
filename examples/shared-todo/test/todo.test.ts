@@ -11,7 +11,7 @@ test("two pages share the list: a move reaches both, its mover reads it at once,
   assert.equal(report["wrongPassphrase"], 401);
   assert.equal(report["unauthenticatedWebSocket"], 401);
   assert.equal(report["pagesInvalidated"], 2);
-  assert.match(String(report["move"]), /^poneglyph:tx:[0-9A-Za-z]{22}$/);
+  assert.match(String(report["move"]), /^fatedb:tx:[0-9A-Za-z]{22}$/);
 });
 
 test("the API refuses cross-origin writes and sockets and bad consistencies, and serves no graph routes", { timeout: 60_000 }, async () => {
@@ -28,7 +28,7 @@ test("the API refuses cross-origin writes and sockets and bad consistencies, and
     method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ query: "schema:name(E, N)" }),
   });
   assert.equal(graphRoute.status, 404, "the instance has no HTTP routes, and the app serves none for it");
-  const badConsistency = await fetch(new URL("/api/todo/snapshot", app.url), { headers: { cookie, "poneglyph-consistency": "eventually" } });
+  const badConsistency = await fetch(new URL("/api/todo/snapshot", app.url), { headers: { cookie, "fatedb-consistency": "eventually" } });
   assert.equal(badConsistency.status, 400);
 
   const socket = new WebSocketClient(new URL("/api/todo/ws", app.url).toString().replace(/^http/, "ws"), { headers: { cookie, Origin: "https://attacker.example" } });
@@ -45,7 +45,7 @@ function emitter(): Socket & EventEmitter {
 
 test("an invalidation decodes from UTF-8 and its waiter removes every listener it added", async () => {
   const socket = emitter(), pending = nextMessage(socket);
-  const event = { type: "invalidate", graphId: "shared-todo", txId: "poneglyph:tx:test-move" };
+  const event = { type: "invalidate", graphId: "shared-todo", txId: "fatedb:tx:test-move" };
   socket.emit("message", Buffer.from(JSON.stringify(event)));
   assert.deepEqual(await pending, event);
   for (const name of ["message", "error", "close"]) assert.equal(socket.listenerCount(name), 0);
@@ -70,6 +70,6 @@ test("the smoke takes only an explicit https origin, or http on this machine, bo
   }
   assert.deepEqual(accessHeaders({}), {});
   assert.throws(() => accessHeaders({ CF_ACCESS_CLIENT_SECRET: "secret" }), TypeError);
-  assert.throws(() => passphraseOf({}), /PONEGLYPH_TODO_PASSPHRASE/);
-  assert.equal(passphraseOf({ PONEGLYPH_TODO_PASSPHRASE: "shared" }), "shared");
+  assert.throws(() => passphraseOf({}), /FATEDB_TODO_PASSPHRASE/);
+  assert.equal(passphraseOf({ FATEDB_TODO_PASSPHRASE: "shared" }), "shared");
 });

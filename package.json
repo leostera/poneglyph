@@ -1,5 +1,5 @@
 {
-  "name": "poneglyph-workspace",
+  "name": "fatedb-workspace",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -19,7 +19,7 @@
   ],
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261011.1",
-    "@leostera/poneglyph": "workspace:*",
+    "fatedb": "workspace:*",
     "@types/node": "25.6.0",
     "esbuild": "0.28.2",
     "fast-check": "^4.11.0",
@@ -32,11 +32,11 @@
   },
   "scripts": {
     "dev": "bun run --cwd examples/quickstart dev",
-    "build:package": "bun run --cwd packages/poneglyph build:package",
-    "build": "bun run build:package && bun run --cwd packages/poneglyph build && bun run build:examples && bun run build:sites",
-    "build:sites": "bun run --filter '@poneglyph/site-*' --sequential build",
-    "build:examples": "bun run --filter '@poneglyph/example-*' --sequential build",
-    "typecheck": "bun run --cwd packages/poneglyph workers:types && bun run build:package && bun run --cwd packages/poneglyph typecheck && bun run --cwd packages/poneglyph-bench typecheck && bun run --cwd packages/write-path-bench typecheck && bun run --filter '@poneglyph/example-*' --sequential typecheck && bun run --filter '@poneglyph/site-*' --sequential typecheck",
+    "build:package": "bun run --cwd packages/fatedb build:package",
+    "build": "bun run build:package && bun run --cwd packages/fatedb build && bun run build:examples && bun run build:sites",
+    "build:sites": "bun run --filter '@fatedb/site-*' --sequential build",
+    "build:examples": "bun run --filter '@fatedb/example-*' --sequential build",
+    "typecheck": "bun run --cwd packages/fatedb workers:types && bun run build:package && bun run --cwd packages/fatedb typecheck && bun run --cwd packages/fatedb-bench typecheck && bun run --cwd packages/write-path-bench typecheck && bun run --filter '@fatedb/example-*' --sequential typecheck && bun run --filter '@fatedb/site-*' --sequential typecheck",
     "test:battery": "bun run typecheck && bun run build:examples && vitest run --config vitest.config.ts",
     "test": "bun run test:battery",
     "check": "bun run test:battery",

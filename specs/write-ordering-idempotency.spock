@@ -1,5 +1,5 @@
 // Causal write ordering and single-partition clientRequestToken idempotency
-// (packages/poneglyph/src/storage/partition.ts `append` and `keys.ts`).
+// (packages/fatedb/src/storage/partition.ts `append` and `keys.ts`).
 //
 // Replaces the remaining rules of the retired `partitioned-writes.ts` spec:
 //   - `dependentWritesAfter`: every write's key comes strictly after the caller's earlier writes

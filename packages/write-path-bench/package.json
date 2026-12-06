@@ -1,5 +1,5 @@
 {
-  "name": "@poneglyph/write-path-bench",
+  "name": "@fatedb/write-path-bench",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@leostera/poneglyph": "workspace:*",
+    "fatedb": "workspace:*",
     "@types/node": "25.6.0",
     "saxes": "6.0.0",
     "tsx": "4.23.15",

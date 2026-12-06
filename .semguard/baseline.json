@@ -14,27 +14,27 @@
     {
       "rule": "typescript/no-console",
       "bindings": {
-        "Call": "packages/poneglyph/src/storage/root.ts#GraphRootDO.considerGrowth~e79",
-        "Console": "packages/poneglyph/src/storage/root.ts#GraphRootDO.considerGrowth~e82",
-        "Member": "packages/poneglyph/src/storage/root.ts#GraphRootDO.considerGrowth~e80",
+        "Call": "packages/fatedb/src/storage/root.ts#GraphRootDO.considerGrowth~e79",
+        "Console": "packages/fatedb/src/storage/root.ts#GraphRootDO.considerGrowth~e82",
+        "Member": "packages/fatedb/src/storage/root.ts#GraphRootDO.considerGrowth~e80",
         "Method": "info"
       }
     },
     {
       "rule": "typescript/no-console",
       "bindings": {
-        "Call": "packages/poneglyph/src/storage/root.ts#GraphRootDO.considerSplit~e60",
-        "Console": "packages/poneglyph/src/storage/root.ts#GraphRootDO.considerSplit~e63",
-        "Member": "packages/poneglyph/src/storage/root.ts#GraphRootDO.considerSplit~e61",
+        "Call": "packages/fatedb/src/storage/root.ts#GraphRootDO.considerSplit~e60",
+        "Console": "packages/fatedb/src/storage/root.ts#GraphRootDO.considerSplit~e63",
+        "Member": "packages/fatedb/src/storage/root.ts#GraphRootDO.considerSplit~e61",
         "Method": "info"
       }
     },
     {
       "rule": "typescript/no-console",
       "bindings": {
-        "Call": "packages/poneglyph/src/storage/shard.ts#IndexShardDO.split~e93",
-        "Console": "packages/poneglyph/src/storage/shard.ts#IndexShardDO.split~e96",
-        "Member": "packages/poneglyph/src/storage/shard.ts#IndexShardDO.split~e94",
+        "Call": "packages/fatedb/src/storage/shard.ts#IndexShardDO.split~e93",
+        "Console": "packages/fatedb/src/storage/shard.ts#IndexShardDO.split~e96",
+        "Member": "packages/fatedb/src/storage/shard.ts#IndexShardDO.split~e94",
         "Method": "info"
       }
     },
@@ -53,32 +53,32 @@
     {
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
-        "Text": "https://github.com/leostera/poneglyph"
+        "Text": "https://github.com/leostera/fatedb"
       },
       "count": 2
     },
     {
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
-        "Text": "https://github.com/leostera/poneglyph/blob/main/docs/walkthrough.md"
+        "Text": "https://github.com/leostera/fatedb/blob/main/docs/walkthrough.md"
       }
     },
     {
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
-        "Text": "https://github.com/leostera/poneglyph/tree/main/docs/rfds"
+        "Text": "https://github.com/leostera/fatedb/tree/main/docs/rfds"
       }
     },
     {
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
-        "Text": "https://github.com/leostera/poneglyph/tree/main/examples/client-quickstart"
+        "Text": "https://github.com/leostera/fatedb/tree/main/examples/client-quickstart"
       }
     },
     {
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
-        "Text": "https://github.com/leostera/poneglyph/tree/main/packages/poneglyph"
+        "Text": "https://github.com/leostera/fatedb/tree/main/packages/fatedb"
       }
     },
     {
@@ -91,19 +91,19 @@
     {
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
-        "Text": "https://onepiece.poneglyph.dev"
+        "Text": "https://onepiece.fatedb.dev"
       }
     },
     {
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
-        "Text": "https://onepiece.poneglyph.dev/mcp"
+        "Text": "https://onepiece.fatedb.dev/mcp"
       }
     },
     {
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
-        "Text": "https://poneglyph.internal"
+        "Text": "https://fatedb.internal"
       }
     },
     {

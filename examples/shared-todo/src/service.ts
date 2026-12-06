@@ -1,11 +1,11 @@
-import type { WriteFailure } from "@leostera/poneglyph";
-import type PoneglyphService from "@leostera/poneglyph/server";
+import type { WriteFailure } from "fatedb";
+import type FateDBService from "fatedb/server";
 import type { AuthEnv } from "./auth.ts";
 import type { TodoHubDO, TodoInvalidation } from "./hub.ts";
 import { isRecord, jsonResponse, readJsonBody } from "./http.ts";
 
 export type TodoEnv = AuthEnv & {
-  PONEGLYPH: Service<PoneglyphService>;
+  FATEDB: Service<FateDBService>;
   TODO_HUBS: DurableObjectNamespace<TodoHubDO>;
 };
 
@@ -19,8 +19,8 @@ const TODO_SOURCE = "agent:shared-todo";
  * consistency (the other header): once the graph's watermark has passed the write, so every page
  * converges on the same snapshot.
  */
-export const READ_TOKEN_HEADER = "poneglyph-read-token";
-export const CONSISTENCY_HEADER = "poneglyph-consistency";
+export const READ_TOKEN_HEADER = "fatedb-read-token";
+export const CONSISTENCY_HEADER = "fatedb-consistency";
 
 type ReadContext = Readonly<{ readToken?: string; consistency?: "own-writes" | "snapshot" }>;
 type Fact = Readonly<{ source: string; entity: string; field: string; value: Readonly<{ type: "text" | "reference"; value: string }>; retraction: boolean }>;
@@ -49,7 +49,7 @@ function readContext(request: Request): ReadContext | undefined {
 }
 
 async function readSnapshot(env: TodoEnv, context: ReadContext): Promise<Response> {
-  const read = await env.PONEGLYPH.query({ graphId: TODO_GRAPH_ID, query: "todo:task-list(Task, List), schema:name(Task, Title)", ...context });
+  const read = await env.FATEDB.query({ graphId: TODO_GRAPH_ID, query: "todo:task-list(Task, List), schema:name(Task, Title)", ...context });
   if (!read.ok) return failureResponse(read.error);
   const answer = read.value;
   const tasks: Readonly<{ id: string; title: string; list: string }>[] = [];
@@ -77,7 +77,7 @@ async function createTask(request: Request, env: TodoEnv, context: ReadContext):
   }
   const taskId = crypto.randomUUID();
   const task = `todo:task:${taskId}`;
-  using graph = await env.PONEGLYPH.getGraph({ graphId: TODO_GRAPH_ID });
+  using graph = await env.FATEDB.getGraph({ graphId: TODO_GRAPH_ID });
   const written = await graph.transact([
     fact(task, "schema:name", { type: "text", value: title.trim() }),
     fact(task, "todo:task-list", { type: "reference", value: list }),
@@ -94,7 +94,7 @@ async function moveTask(request: Request, env: TodoEnv, context: ReadContext, ta
   if (!isRecord(input) || !isTodoList(input["toList"])) return jsonResponse({ error: "expected a supported toList" }, 400);
   const toList = input["toList"];
   const task = `todo:task:${taskId}`;
-  using graph = await env.PONEGLYPH.getGraph({ graphId: TODO_GRAPH_ID });
+  using graph = await env.FATEDB.getGraph({ graphId: TODO_GRAPH_ID });
   // Read with the caller's token, so a task it just made is there; write with the read's, so the
   // retraction is ordered after the assertion the read saw.
   const current = await graph.query(`todo:task-list("${task}", List)`, {

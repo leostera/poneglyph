@@ -3,7 +3,7 @@
   "legacySourceCommit": "32232625b0a8cdaeda62240c967b2685c8d3f305",
   "complete": true,
   "localOnly": true,
-  "stateDirectory": "/var/folders/qy/3zl3lsrj0s9fwtjgjs6dx6vr0000gn/T/poneglyph-head-rollback-RG619u",
+  "stateDirectory": "/var/folders/qy/3zl3lsrj0s9fwtjgjs6dx6vr0000gn/T/fatedb-head-rollback-RG619u",
   "schemaFenceSignals": 2,
   "steps": [
     {

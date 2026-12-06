@@ -1,5 +1,5 @@
 // LWW segment compaction and concurrent snapshot reads
-// (packages/poneglyph/src/storage/shard.ts `compact` & `compactionRun`, `source.ts`).
+// (packages/fatedb/src/storage/shard.ts `compact` & `compactionRun`, `source.ts`).
 //
 // One fact tuple has 3 segments in a bucket:
 //   seg0 (epoch 1): Assert at ts=1

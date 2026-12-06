@@ -1,11 +1,11 @@
-% The browser console (`packages/poneglyph-console/src/`) never imports Workers storage, server internals, or `cloudflare:workers`.
+% The browser console (`packages/fatedb-console/src/`) never imports Workers storage, server internals, or `cloudflare:workers`.
 %
 % Keep the console decoupled from Durable Object implementations and talking only over HTTP APIs.
 
-forbidden_console_target(Target) :- ts:import(_, _, Target, _, _), startsWith(Target, "packages/poneglyph/src/storage/").
-forbidden_console_target(Target) :- ts:import(_, _, Target, _, _), startsWith(Target, "packages/poneglyph/src/server/").
+forbidden_console_target(Target) :- ts:import(_, _, Target, _, _), startsWith(Target, "packages/fatedb/src/storage/").
+forbidden_console_target(Target) :- ts:import(_, _, Target, _, _), startsWith(Target, "packages/fatedb/src/server/").
 forbidden_console_target(Target) :- ts:import(_, _, Target, _, _), Target = "cloudflare:workers".
 
 ts:import(File, _, Target, _, Line),
-startsWith(File, "packages/poneglyph-console/src/"),
+startsWith(File, "packages/fatedb-console/src/"),
 forbidden_console_target(Target)

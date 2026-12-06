@@ -6,28 +6,28 @@ Accepted and implemented for the earlier Rust local backend split; that implemen
 
 ## Context
 
-Poneglyph is now split between semantic runtime contracts and concrete local
-storage primitives. The root `poneglyph` crate should remain usable for semantic
+FateDB is now split between semantic runtime contracts and concrete local
+storage primitives. The root `fatedb` crate should remain usable for semantic
 modeling, in-memory tests, custom backends, and runtime orchestration. Local disk
-implementations belong in `poneglyph-local` so future backend crates, such as a
+implementations belong in `fatedb-local` so future backend crates, such as a
 Cloudflare Workers backend, can implement the same contracts with different
 storage/search primitives.
 
 ## Decision
 
-- `poneglyph` owns graph semantics, domain types, service contracts, in-memory
+- `fatedb` owns graph semantics, domain types, service contracts, in-memory
   stores, replayable projection traits, query/schema/entity services, and runtime
   assembly contracts.
-- `poneglyph-local` owns local durable implementations:
+- `fatedb-local` owns local durable implementations:
   - LSM append-only fact store as the default local fact backend.
   - SQLite append-only fact store as an explicit/reference compatibility backend.
   - SQLite entity projection store.
   - Tantivy search projection/index.
   - `LocalWorkspace` runtime opening, adapter access, and repair methods.
-- `poneglyph-api` remains an optional gRPC/daemon boundary over a `poneglyph`
+- `fatedb-api` remains an optional gRPC/daemon boundary over a `fatedb`
   runtime supplied by an embedder.
-- Runtime storage is injected through `poneglyph::RuntimeStorageFactory`.
-- Search is injected through the `poneglyph::SearchProjection` trait; `poneglyph-local`
+- Runtime storage is injected through `fatedb::RuntimeStorageFactory`.
+- Search is injected through the `fatedb::SearchProjection` trait; `fatedb-local`
   implements it with Tantivy, while core supplies an in-memory implementation for
   tests and custom assembly.
 
@@ -42,13 +42,13 @@ storage/search primitives.
 ## Consequences
 
 - Embedders wanting the standard local backend should use
-  `poneglyph_local::LocalWorkspace::at(path).open()` or
+  `fatedb_local::LocalWorkspace::at(path).open()` or
   `LocalWorkspace::from_workspace(workspace).open_with_config(config)`. Legacy
   loose `open_*` helpers remain temporarily for compatibility but are deprecated.
 - Embedders wanting custom primitives can provide their own `Store`,
   `EntityStore`, `SearchProjection`, and `RuntimeStorageFactory` implementations.
-- A future `poneglyph-cloudflare` crate can map the same contracts onto D1/R2/KV
+- A future `fatedb-cloudflare` crate can map the same contracts onto D1/R2/KV
   or other Worker-compatible storage/search primitives.
-- Some storage-specific error variants remain in `poneglyph::Error` for the
+- Some storage-specific error variants remain in `fatedb::Error` for the
   current transition and should be generalized before adding non-local backend
   crates.

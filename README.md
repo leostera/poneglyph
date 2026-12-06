@@ -1,7 +1,7 @@
 <p align="center">
   <h1>
-    <img src="assets/poneglyph.svg#svgView(viewBox(240,240,560,560))" alt="Poneglyph" width="64" height="64">
-    Poneglyph
+    <img src="assets/fatedb.svg#svgView(viewBox(240,240,560,560))" alt="FateDB" width="64" height="64">
+    FateDB
   </h1>
 </p>
 
@@ -9,7 +9,7 @@
 
 Store connected facts with provenance, query relationships across entities with Datalog, and give both your Workers and AI agents fast, consistent access to shared knowledge—running entirely in your own Cloudflare account.
 
-## Why Poneglyph
+## Why FateDB
 
 Applications and agents rarely need isolated blobs—they need to know *who owns a task, which service it blocks, what changed, and where that fact came from*.
 
@@ -22,10 +22,10 @@ Applications and agents rarely need isolated blobs—they need to know *who owns
 
 ## Get started in 60 seconds
 
-Create and deploy your Poneglyph instance:
+Create and deploy your FateDB instance:
 
 ```sh
-bunx @leostera/poneglyph create my-db
+bunx fatedb create my-db
 cd my-db
 bun install
 bun run deploy
@@ -36,20 +36,20 @@ Bind it to any Worker in your account:
 ```ts
 // cloudflare.config.ts
 env: {
-  PONEGLYPH: bindings.worker({ worker: "my-db", props: { clientId: "my-app" } }),
+  FATEDB: bindings.worker({ worker: "my-db", props: { clientId: "my-app" } }),
 },
 ```
 
 Write facts and query relationships immediately:
 
 ```ts
-import type PoneglyphService from "@leostera/poneglyph/server";
+import type FateDBService from "fatedb/server";
 
-type Env = { PONEGLYPH: Service<PoneglyphService> };
+type Env = { FATEDB: Service<FateDBService> };
 
 export default {
   async fetch(_request: Request, env: Env): Promise<Response> {
-    using graph = await env.PONEGLYPH.getGraph({ graphId: "release-assistant" });
+    using graph = await env.FATEDB.getGraph({ graphId: "release-assistant" });
 
     // Atomic multi-entity write with an idempotency token for safe retries.
     const written = await graph.transact([
@@ -112,13 +112,13 @@ Add a `console` block to your instance's `cloudflare.config.ts` behind Cloudflar
 
 ## Examples and documentation
 
-- **Package & full API reference:** [`@leostera/poneglyph`](packages/poneglyph/README.md) — values, schemas, grants, local dev with `devInstance`, HTTP client, and portable Datalog parsers.
+- **Package & full API reference:** [`fatedb`](packages/fatedb/README.md) — values, schemas, grants, local dev with `devInstance`, HTTP client, and portable Datalog parsers.
 - **Quickstart app:** [`examples/quickstart`](examples/quickstart/) — minimal Worker writing and querying a graph over RPC.
 - **Shared TODO app:** [`examples/shared-todo`](examples/shared-todo/) — multi-user app with atomic moves, read tokens across requests, and live updates.
 - **Design docs:** [`docs/rfds/`](docs/rfds/) — architecture and protocol decisions.
 
 ## Status and license
 
-`@leostera/poneglyph@0.9.0` is available on npm and experimental: minor releases before `1.0` may include breaking changes.
+`fatedb@0.10.0` is available on npm and experimental: minor releases before `1.0` may include breaking changes.
 
 MIT — see [LICENSE](LICENSE).

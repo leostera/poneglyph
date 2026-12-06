@@ -1,5 +1,5 @@
 // An index shard's flush, and a transaction storage refuses (RFD0008, "Index shards and R2";
-// packages/poneglyph/src/storage/shard.ts, IndexShardDO.flush). A flush hands off the facts above
+// packages/fatedb/src/storage/shard.ts, IndexShardDO.flush). A flush hands off the facts above
 // the shard's watermark from the partitions, writes them to R2 as segments, and commits the
 // segments and the new watermark in one SQLite transaction. Storage may refuse the transaction,
 // which rolls back, and the object stays up and flushes again. The shard reports its watermark and

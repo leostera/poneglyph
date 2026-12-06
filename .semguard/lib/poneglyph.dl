@@ -1,5 +1,0 @@
-% Shared Poneglyph reachability relations for project rules.
-
-% Runtime-only transitive reachability (ignores compile-time `import type` edges).
-reaches_runtime(Root, Root) :- ts:file(Root).
-reaches_runtime(Root, To) :- reaches_runtime(Root, From), ts:import_kind(From, _, To, value).
