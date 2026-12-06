@@ -1,0 +1,432 @@
+\documentclass[10.5pt]{article}
+
+\usepackage[margin=1.08in,top=1.0in,bottom=1.05in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{mathpazo}
+\usepackage[scaled=0.88]{inconsolata}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage[colorlinks=true,linkcolor=fatedeep,citecolor=fatedeep,urlcolor=fatedeep]{hyperref}
+\emergencystretch=1.5em
+
+\definecolor{fate}{HTML}{7C5CFF}
+\definecolor{fatedeep}{HTML}{4B31B8}
+\definecolor{fatebg}{HTML}{F7F6FC}
+\definecolor{codegray}{HTML}{5F5B70}
+\definecolor{rulegray}{HTML}{DDD8EE}
+\definecolor{mintdeep}{HTML}{1B7A5A}
+
+\pagestyle{fancy}
+\setlength{\headheight}{19pt}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\textsc{FateDB: A Serverless Edge Graph Database with Mechanized Verification}}
+\fancyhead[R]{\footnotesize\textsc{L. Ostera}}
+\fancyfoot[C]{\footnotesize\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{rulegray}\leaders\hrule height \headrulewidth\hfill}}
+
+\titleformat{\section}{\Large\bfseries\color{black}}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\large\bfseries\color{fatedeep}}{\thesubsection}{0.6em}{}
+\titlespacing*{\section}{0pt}{16pt plus 3pt minus 2pt}{6pt plus 1pt}
+\titlespacing*{\subsection}{0pt}{11pt plus 2pt minus 1pt}{4pt plus 1pt}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[section]
+\theoremstyle{plain}
+\newtheorem{proposition}[definition]{Proposition}
+\theoremstyle{plain}
+\newtheorem{theorem}[definition]{Theorem}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}[section]
+
+\lstdefinelanguage{Datalog}{
+  morekeywords={startsWith,endsWith,contains,before,after,eq,lt,lte,gt,gte},
+  sensitive=true,
+  morecomment=[l]{//},
+  morestring=[b]"
+}
+\lstset{
+  basicstyle=\ttfamily\small,
+  keywordstyle=\bfseries\color{fatedeep},
+  commentstyle=\color{codegray},
+  stringstyle=\color{mintdeep},
+  backgroundcolor=\color{fatebg},
+  frame=single,
+  rulecolor=\color{rulegray},
+  framerule=0.4pt,
+  xleftmargin=6pt,
+  xrightmargin=6pt,
+  aboveskip=7pt,
+  belowskip=7pt,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  breaklines=true
+}
+
+\newcommand{\fdb}{\textsc{FateDB}}
+\newcommand{\spock}{\textsc{Spock}}
+\newcommand{\semguard}{\textsc{SemGuard}}
+\newcommand{\code}[1]{\texttt{\small #1}}
+
+\begin{document}
+
+\begin{center}
+  {\LARGE\bfseries FateDB: A Serverless Edge Graph Database\\[4pt]
+  with Mechanized Protocol and Algorithmic Verification}\\[12pt]
+  {\large Leandro Ostera}\\[4pt]
+  {\small\texttt{leandro@ostera.io} \quad$\cdot$\quad \url{https://fatedb.leostera.dev}}\\[4pt]
+  {\small Technical Report \quad$\cdot$\quad Version 0.10 \quad$\cdot$\quad 2026}
+\end{center}
+
+\vspace{4pt}
+\begin{abstract}
+\noindent
+Modern applications and autonomous agents increasingly represent application state, knowledge graphs, and world models as evolving graphs of typed facts, yet operating a dedicated graph database imposes always-on cluster costs, rigid upfront migrations, and cross-region read latency.
+We present \fdb{}, a serverless graph database deployed as a single Cloudflare Worker backed by SQLite Durable Objects, R2 object storage, and the edge Cache API.
+\fdb{} stores immutable, last-write-wins (LWW) fact tuples stamped with Hybrid Logical Clock (HLC) epochs, decouples horizontally scalable write partitions from dual EAV/AVE R2 index segments, provides causal read-your-writes and snapshot consistency via lightweight \code{ReadToken}s, supports conjunctive Datalog queries and reactive projections, and ships with an integrated Access-protected Console and code-first Model Context Protocol (MCP) sandbox.
+
+To establish high confidence in both distributed coordination and pure data-structure invariants, we pair \fdb{} with a four-layer mechanized verification stack:
+(1) 73 \spock{} specifications (181 models, 78 fixed models proved inductively with Z3) covering crash recovery, partition growth, shard splits, manifest publication, cache coherence, and projections;
+(2) closed-loop \code{vitest-spock} trace conformance tests across all 73 specifications;
+(3) five zero-\code{sorry}, zero-dependency Lean~4 modules verified by \code{leanchecker} proving unbounded HLC/token, LWW compaction, header-only schema observation, truncated segment-bound, and physical join-equivalence theorems; and
+(4) 162 \semguard{} Datalog architectural rules plus property-based tests.
+An adversarial bug-hunting campaign driven by these specifications and proofs uncovered and fixed 29 real production bugs across storage, Datalog matching, client SDK, MCP, and telemetry authorization---including a silent query block-skipping defect in truncated segment upper bounds exposed directly by formal monotonicity analysis.
+In live Cloudflare production benchmarks over a 1.57M-fact graph, \fdb{} serves flat 6--7\,ms median query latency from 250 to 8,000\,queries/s (0 errors, 0 wrong answers across 2.57M checks), scales writes to 99,052\,writes/s across 200 partitions, starts in 1\,ms, and scales to \$0 at idle.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+Graph workloads appear across product databases, collaborative apps, entity resolution pipelines, knowledge graphs, and agent memory systems.
+Conventional graph databases assume long-lived stateful servers with large resident RAM caches.
+For serverless and agentic workloads---characterized by bursty concurrency, thousands of small or idle graphs alongside a few large hot graphs, and latency-sensitive global edge reads---always-on clusters force an uncomfortable tradeoff between idle cost, operational burden, and consistency.
+
+\fdb{} explores a different point in the design space: a self-hosted, single-command-deployable graph database built natively on Cloudflare Workers, SQLite Durable Objects (DOs), R2 object storage, and the Workers Cache API (\code{caches.default}).
+A deployed \fdb{} instance starts in 1\,ms, costs \$0 when idle, and scales horizontally without manual sharding: write throughput grows automatically by adding partition eras via Jump Consistent Hashing, while read and index capacity grows by splitting index shards along a binary tree of field-bucket prefixes.
+
+Decoupling writes (Durable Object SQLite WALs), indexing (asynchronous shard flushes into immutable R2 segments), caching (per-isolate LRU and data-center-local Workers Cache API), and downstream projections introduces classic distributed-systems hazards: stale caches regressing read tokens, crash-reused immutable R2 keys, partial compaction resurrecting retracted facts, alarm races stranding background loops, and growth-era boundary leaks.
+Rather than relying solely on unit tests, we engineered \fdb{} alongside a layered formal verification suite combining Z3-proved \spock{} state machines, closed-loop runtime trace conformance, and kernel-checked Lean~4 proofs.
+
+\paragraph{Contributions.}
+This report makes four contributions:
+\begin{enumerate}[leftmargin=1.6em,itemsep=2pt]
+  \item \textbf{Architecture (Sections~\ref{sec:model}--\ref{sec:query}):} An end-to-end serverless graph database combining HLC-stamped LWW facts, dynamically growing write partitions, dual-order (EAV/AVE) immutable R2 segments with Bloom filters and truncated block bounds, causal \code{ReadToken}s, conjunctive Datalog evaluation, header-only schema observation, and durable projections.
+  \item \textbf{Four-Layer Mechanized Verification (Section~\ref{sec:verification}):} 73 \spock{} specs (78 fixed models proved inductively in Z3), 100\% closed-loop \code{vitest-spock} coverage, five zero-\code{sorry} Lean~4 algorithmic proof modules checked by \code{leanchecker}, and 162 \semguard{} rules.
+  \item \textbf{Empirical Bug Taxonomy (Section~\ref{sec:bugs}):} A concrete account of 29 real bugs found and fixed during adversarial verification, demonstrating how formal monotonicity and concurrency invariants catch silent data-loss and authorization bugs missed by unit tests.
+  \item \textbf{Production Evaluation (Section~\ref{sec:eval}):} Live Cloudflare measurements covering cold start, 250--8,000\,q/s read scaling, mixed read/write workloads, and 99k\,writes/s horizontal write scaling, together with an honest accounting of current scope and limitations (Section~\ref{sec:limits}).
+\end{enumerate}
+
+\section{Data Model, Typed Values, and Schemas}
+\label{sec:model}
+
+\fdb{} stores a graph as an append-only log of typed fact assertions and retractions.
+
+\begin{definition}[Fact Tuple and Commit Key]
+A \emph{fact tuple} is a 4-tuple $t = (s, e, f, v)$ consisting of a provenance source URI $s$, an entity URI $e$, a field URI $f$, and a typed value $v$.
+Each transaction writes a list of signed drafts $(t_i, r_i)$ where $r_i \in \{\mathsf{false}, \mathsf{true}\}$ indicates assertion or retraction, stamped with a unique, totally ordered commit key
+\[
+  k = (\mathrm{ts}, p, o, i) \in \mathbb{N}^4,
+\]
+where $\mathrm{ts}$ is an HLC timestamp, $p$ is the committing partition id, $o$ is the partition-local transaction offset, and $i$ is the fact's index within the transaction.
+A tuple $t$ is \emph{active} at key bound $K$ iff its write with the maximum commit key $\le K$ has $r = \mathsf{false}$.
+Retracting an inactive tuple is a valid no-op.
+\end{definition}
+
+\paragraph{Canonical Typed Values.}
+Values carry one of 11 explicit tags: \code{null}, \code{text}, \code{number} (arbitrary-precision integers stored as canonical digit strings without \code{-0}), \code{decimal} (arbitrary-precision decimals expanded without exponents or trailing fractional zeros, e.g., \code{1.50} and \code{15e-1} canonicalize to \code{1.5}), \code{boolean}, \code{date} (calendar \code{YYYY-MM-DD}), \code{date\_time} (UTC millisecond RFC~3339 instants), \code{bytes}, \code{reference} (entity URI), \code{list}, and \code{map}.
+Map identity is order-independent: both storage LWW identity (\code{canonicalValue}) and Datalog matching (\code{matchText}) recursively sort map keys lexicographically so $\{a{:}1, b{:}2\}$ and $\{b{:}2, a{:}1\}$ denote the same tuple and unify identically in joins.
+
+\paragraph{Observed vs.\ Declared Schemas.}
+\fdb{} requires zero upfront DDL.
+Every graph automatically exposes its \emph{observed schema}---the sorted list of fields with at least one active fact and the active value tags held by each field---computed in milliseconds from segment headers (Section~\ref{sec:query}).
+Applications and agents may optionally declare rich RDFS/OWL-inspired metadata as ordinary facts in the \code{schema:*} vocabulary (\code{schema:entity:type}, \code{schema:class:subclass\_of}, \code{schema:field:domain}, \code{schema:field:range}, \code{functional}, \code{inverseFunctional}, etc.).
+Declared schemas document the graph and power Console fit diagnostics without ever refusing a write.
+
+\section{System Architecture}
+\label{sec:arch}
+
+A \fdb{} deployment is a single Cloudflare Worker exporting five SQLite Durable Object classes and sharing one R2 bucket (\code{INDEX}) plus the Workers Cache API (Figure~\ref{fig:arch}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  box/.style={draw=fatedeep!70, fill=fatebg, rounded corners=3pt, minimum height=9mm, inner sep=5pt, align=center},
+  do/.style={draw=fatedeep, thick, fill=white, rounded corners=3pt, minimum height=10mm, inner sep=5.5pt, align=center},
+  store/.style={draw=mintdeep, thick, fill=mintdeep!7, rounded corners=3pt, minimum height=10mm, inner sep=6pt, align=center},
+  arr/.style={-{Latex[length=2.2mm]}, thick, color=codegray},
+  darr/.style={-{Latex[length=2.2mm]}, dashed, color=fatedeep},
+  lbl/.style={font=\scriptsize, fill=white, inner sep=2pt}
+]
+  % Row 1: Edge Worker
+  \node[box, minimum width=62mm] (edge) at (0, 4.3) {Stateless Edge Worker\\(\code{HTTP / RPC / Console / MCP})};
+
+  % Row 2: Planar data-flow order (Partition -> Shard -> Root)
+  \node[do, minimum width=34mm] (part) at (-5.2, 2.0) {\code{PartitionDO} ($0\dots P{-}1$)\\SQLite WAL + Tokens};
+  \node[do, minimum width=36mm] (shard) at (0, 2.0) {\code{IndexShardDO}\\EAV/AVE + LWW Compact};
+  \node[do, minimum width=30mm] (root) at (5.1, 2.0) {\code{GraphRootDO}\\Layout + Manifests};
+
+  % Row 3: Cache | R2 | Projections + Telemetry
+  \node[box, minimum width=34mm] (cache) at (-5.2, -0.6) {Isolate LRU +\\Workers Cache API};
+  \node[store, minimum width=52mm] (r2) at (0, -0.6) {Cloudflare R2 (\code{INDEX})\\Immutable Segments + Manifest + Log};
+  \node[do, minimum width=35mm] (proj) at (5.1, -0.6) {\code{ProjectionDO} \&\\ \code{TelemetryDO} (\code{durability})};
+
+  % Top -> Middle (zero crossings)
+  \draw[arr] (edge.south west) -- node[lbl, pos=0.5]{write / tail} (part.north);
+  \draw[arr] (edge.south east) -- node[lbl, pos=0.5]{layout} (root.north);
+
+  % Middle horizontal data flow (zero crossings)
+  \draw[arr] (part.east) -- node[lbl, pos=0.5]{handoff} (shard.west);
+  \draw[arr] (shard.east) -- node[lbl, pos=0.5]{report} (root.west);
+
+  % Middle -> Bottom (zero crossings)
+  \draw[arr] (part.south east) -- node[lbl, pos=0.48]{log chunks} (r2.north west);
+  \draw[arr] (shard.south) -- node[lbl, pos=0.5]{immutable PUT} (r2.north);
+  \draw[arr] (root.south west) -- node[lbl, pos=0.48]{manifest} (r2.north east);
+  \draw[darr] (root.south) -- node[lbl, pos=0.5]{wake} (proj.north);
+
+  % Outer read path & bottom horizontal reads (zero crossings, wide clearance around PartitionDO)
+  \draw[darr] (edge.west) .. controls (-8.1, 4.0) and (-8.1, 0.1) .. node[lbl, pos=0.24, above]{ranged GET} (cache.west);
+  \draw[darr] (cache.east) -- (r2.west);
+  \draw[darr] (proj.west) -- (r2.east);
+\end{tikzpicture}
+\caption{FateDB serverless architecture (planar view). Writes commit to SQLite WALs in \code{PartitionDO}; \code{IndexShardDO} pulls handoffs and writes dual-order immutable segments to R2; \code{GraphRootDO} publishes monotonic manifests and wakes projections; stateless edge Workers read from R2 via the per-isolate LRU and Workers Cache API merged with bounded session tails.}
+\label{fig:arch}
+\end{figure}
+
+\paragraph{Write Plane (\code{PartitionDO}).}
+Each partition DO maintains an append-only SQLite log (\code{tx\_log}) and an idempotency table (\code{client\_tokens}).
+Under sustained write load ($\ge 10$\,writes/s), adaptive group commit lingers up to \code{COMMIT\_LINGER\_MS} (default 10\,ms) to batch concurrent transactions into one atomic \code{transactionSync}, while low-traffic writes commit immediately with zero linger.
+Before trimming SQLite rows whose epochs are covered by the published manifest and older than \code{TOKEN\_WINDOW\_MS} (default 5\,min), the partition archives coalesced JSON chunks to R2 (\code{graphs/<g>/log/<p>/<seq>.json}), writing the R2 object \emph{before} advancing the \code{archived} cursor and deleting SQLite rows.
+
+\paragraph{Control Plane (\code{GraphRootDO}).}
+One root DO per graph manages layout versions (partition eras and the binary tree of index shard leaves), aggregates shard watermark reports, and publishes \code{manifest.json} to R2 at most once per \code{MANIFEST\_GAP\_MS} (1\,s).
+The graph's published watermark is the minimum watermark across all active leaf shards:
+\[
+  W_{\mathrm{graph}} = \min_{\ell \in \mathrm{leaves}(\mathrm{layout})} W_\ell.
+\]
+To prevent monotonic regressions after DO restarts, \code{GraphRootDO} reconciles \code{publish.published} against R2's existing manifest before writing, and \code{create()} uses a conditional \code{onlyIf: \{ etagDoesNotMatch: "*" \}} bootstrap write.
+
+\paragraph{Index Plane (\code{IndexShardDO}) and Dual-Order R2 Segments.}
+Fields hash via FNV-1a into $B = 64$ buckets.
+Each \code{IndexShardDO} owns a binary prefix leaf $(\mathrm{depth}, \mathrm{prefix})$ covering buckets $b \equiv \mathrm{prefix} \pmod{2^{\mathrm{depth}}}$.
+On each flush, a shard pulls closed-epoch transactions from all partitions via \code{handoff()}, groups facts by bucket, writes immutable Format-3 segment objects to R2, persists updated bucket metadata in SQLite, and reports to \code{GraphRootDO}.
+Every segment stores two sorted sections cut into 256-entry JSON blocks:
+\begin{itemize}[leftmargin=1.6em,itemsep=1pt]
+  \item \textbf{EAV} sorted by \code{(field, entity, canonicalValue, source, key)} for entity lookups and whole-field scans;
+  \item \textbf{AVE} sorted by \code{(field, dvKey, entity, source, key)} for value lookups, where \code{dvKey} escapes NUL (\code{\textbackslash u0000}) and \code{\textbackslash u0001} to preserve strict lexicographic order.
+\end{itemize}
+A JSON header at byte offset 0 stores per-section Bloom filters (10 bits/key, 7 hashes), per-block truncated \code{[lo, hi]} bounds, and per-(field, valueTag) \code{(asserted, retracted)} counts.
+Because segments are write-once (keys carry a durably pre-persisted monotonic \code{seq}), Workers cache segment headers and blocks indefinitely in a 16\,MB per-isolate \code{ByteLru} and in the data-center-local Workers Cache API (\code{caches.default}, \code{max-age=604800, immutable}).
+Background tiered LWW compaction merges L0 segments into L1, keeping tombstones on partial merges and stripping them only on full-bucket merges at or below $W_{\mathrm{graph}}$; retired segments are deleted from R2 only after a manifest grace period.
+
+\paragraph{Elastic Growth and Splitting.}
+When write calls per partition exceed \code{GROW\_ABOVE\_CALLS}, \code{GraphRootDO} installs a new partition era through Partition~0, which selects the era's starting epoch $\mathrm{since} = \mathrm{closedEpoch} + 1$.
+Any shard still reading an older layout version has its Partition~0 handoff capped at $\mathrm{since} - 1$ until it discovers and polls the new partitions.
+Tokens map to home partitions via Jump Consistent Hashing~\cite{lamping2014jump}; during the token window after growth, a new home partition fences and claims tokens from \code{earlierHomes()} before committing.
+When a shard grows hot, it splits into two child leaves $(\mathrm{depth}+1, \mathrm{prefix})$ and $(\mathrm{depth}+1, \mathrm{prefix}+2^{\mathrm{depth}})$, isolating packed L0 segments before handing the moved half to the child via idempotent \code{adopt()}.
+
+\paragraph{Projections, Telemetry, Console, and MCP.}
+\code{ProjectionDO} streams committed changes per configured projection into Worker RPC or R2 entity-document sinks, with bounded retries, dead-letter queues, point-in-time backfills, and monotonic R2 watermark/tombstone checks.
+Both \code{ProjectionDO} and \code{TelemetryDO} delegate alarm scheduling and SQLite schema migrations to \code{durability} (\code{DurabilityScheduler} + \code{DurabilityAlarms}), eliminating manual single-alarm multiplexing races.
+An optional Cloudflare Access-protected hostname serves the built-in Console SPA (enforcing same-origin CSRF checks on state-changing routes) and a stateless code-first MCP endpoint (\code{/mcp}) executing agent-supplied JavaScript inside a network-isolated Dynamic Worker against a read-only \code{fatedb} API scoped by per-client \code{GRAPH\_GRANTS}.
+
+\section{Consistency and Causal Semantics}
+\label{sec:consistency}
+
+\fdb{} stamps writes using a 50\,ms Hybrid Logical Clock packed into a safe JavaScript integer ($\mathrm{ts} = \mathrm{epoch} \cdot 2^{16} + \mathrm{counter}$):
+\begin{multline}
+\label{eq:stampts}
+  \mathrm{stampTs}(\mathrm{lastTs}, \mathrm{nowMs}, \mathrm{after}, \mathrm{closedEpoch}) =\\
+  \max\bigl(\mathrm{lastTs},\; \lfloor\mathrm{nowMs}/50\rfloor\cdot 2^{16},\; \mathrm{after}+1,\; (\mathrm{closedEpoch}+1)\cdot 2^{16}\bigr).
+\end{multline}
+Every write and read response returns a signed-structure \code{ReadToken} $(s, \mathrm{after}, w, P)$ naming the caller's session $s$, highest observed timestamp $\mathrm{after}$, latest observed watermark $w$, and the set $P$ of partitions that may still hold session $s$'s writes above $w$.
+
+\paragraph{Read Modes.}
+\fdb{} supports two consistency modes plus opt-in stale-while-revalidate (SWR):
+\begin{itemize}[leftmargin=1.6em,itemsep=1pt]
+  \item \textbf{\code{own-writes} (default):} Reads the manifest at watermark $w \ge \mathrm{token}.w$ and merges session $s$'s unindexed writes above $w$ fetched from partitions in $P$. If a partition trimmed a write before the reader's manifest reached it, the reader reloads a fresh manifest and retries cleanly.
+  \item \textbf{\code{snapshot}:} Waits (bounded) until $W_{\mathrm{graph}} \ge \mathrm{epoch}(\mathrm{token.after})$, then evaluates purely against immutable R2 segments with zero partition tail RPCs.
+  \item \textbf{\code{maxStalenessMs}:} Allows serving a cached manifest up to \code{maxStalenessMs} old while refreshing in \code{waitUntil}, \emph{strictly} bypassing cache whenever the cached watermark falls below $\mathrm{token}.w$.
+\end{itemize}
+\code{queryMany} evaluates up to 32 Datalog queries against one shared \code{(watermark, tail, SegmentFlight)} view, guaranteeing cross-query snapshot consistency and deduplicating concurrent R2 header and block fetches.
+
+\section{Query Execution and Header-Only Schema Observation}
+\label{sec:query}
+
+\fdb{} evaluates conjunctive Datalog queries consisting of binary fact atoms \code{field(Entity, Value)} and builtin comparisons (\code{=}, \code{<}, \code{<=}, \code{>}, \code{>=}, \code{before}, \code{after}, \code{contains}, \code{startsWith}, \code{endsWith}).
+Atoms bind typed \code{FactValue}s while matching by canonical \code{DatalogValue} (integers and decimals compare numerically by exact digits; references and strings unify by text; maps unify by sorted canonical JSON).
+
+\paragraph{Physical Join Operators and Budgets.}
+Besides left-to-right batched nested-loop joins, the evaluator applies three physical optimizations:
+(1) adaptive \code{fieldIndex} hash probing once per-entity lookups exceed \code{LOOKUP\_ENTRIES} (3 entries/lookup);
+(2) single-pass \code{scanEntityJoin} for 2-clause \code{filter(E, c), output(E, V)} queries; and
+(3) grouped \code{evaluateFinalJoinBatched} (\code{scanValues}) for 3-clause value-bound final joins.
+\code{SegmentFactSource} enforces \code{MAX\_QUERY\_TUPLES} across concurrent in-flight scans via pre-read budget reservations (\code{this.reading}) released in \code{finally}.
+
+\paragraph{Header-Only Schema Observation.}
+Scanning every segment to discover a graph's active fields and value types would cost $O(\text{facts})$ R2 reads.
+Instead, each segment header records per-(field, tag) counts $(a_i, r_i)$ of tuples whose last write in layer $i$ asserts or retracts them.
+Given layers ordered oldest-to-newest, \code{tagsOf} classifies a tag as \emph{surely active} if $\exists i.\; a_i > \sum_{j>i} r_j$, \emph{surely inactive} if $\forall i.\; a_i = 0$, and \emph{open} otherwise.
+Only \code{open} tags trigger an exact \code{activeFacts()} scan.
+
+\section{Four-Layer Mechanized Verification}
+\label{sec:verification}
+
+\fdb{}'s correctness relies on four complementary verification layers wired into CI:
+
+\begin{table}[t]
+\centering
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}llXX@{}}
+\toprule
+\textbf{Layer} & \textbf{Tooling} & \textbf{Scope} & \textbf{Coverage} \\
+\midrule
+Protocol model checking & \spock{} + Z3 & Distributed DO/R2/Cache protocols & 73 specs, 181 models, 78 Z3 proofs \\
+Trace conformance & \code{vitest-spock} & Runtime execution vs.\ fixed models & 73/73 specs covered \\
+Theorem proving & Lean~4.36 + \code{leanchecker} & Unbounded pure algorithms & 5 modules, 0 \code{sorry}, 0 deps \\
+Static + dynamic guards & \semguard{} + Vitest + PBT & Repo/codebase invariants & 162 rules (0 viol.), Worker + Node \\
+\bottomrule
+\end{tabularx}
+\caption{FateDB's four-layer verification stack.}
+\label{tab:verif}
+\end{table}
+
+\subsection{Layer 1 \& 2: Spock Inductive Proofs and Closed-Loop Trace Conformance}
+
+Every concurrency-sensitive subsystem---partition group commit, archive coalescing, trim alarms, token fencing across growth eras, shard handoff/flush/split/compaction GC, root manifest monotonicity and SWR cache coherence, client read sessions, projection delivery/DLQ/backfill/chunk straddling, telemetry flushing, Access JWKS rotation, and MCP sandboxing---is modeled in \spock{} (\code{specs/*.spock}).
+A \semguard{} rule (\code{spock-has-bug-model.dl}) and repository invariant test enforce that every specification contains both:
+(a) at least one \code{model fixed*} proved inductively across all reachable states by Z3 (\code{bun run specs:prove}), and
+(b) at least one buggy variant annotated with \code{expect = invariant(...)} or \code{expect = property(...)} that \spock{} confirms fails on a concrete counterexample trace.
+Closed-loop \code{vitest-spock} tests assert \code{toConformTo(...)} against all 73 specifications in both Node and Cloudflare Workers (\code{@cloudflare/vitest-pool-workers}) runtimes.
+
+\subsection{Layer 3: Five Machine-Checked Lean 4 Algorithmic Proofs}
+
+Finite-state protocol checking cannot directly prove properties over arbitrary-length UTF-16 strings, unbounded natural-number HLC timestamps, or arbitrary relational tables.
+We therefore mechanized five self-contained Lean~4.36 modules in \code{formal/} with zero \code{sorry}, zero custom axioms, and zero external dependencies, re-checked by the standalone kernel verifier \code{lake env leanchecker FateDB}:
+
+\begin{enumerate}[leftmargin=1.6em,itemsep=2pt]
+  \item \textbf{\code{FateDB/SchemaObservation.lean}:} Proves by pigeonhole over deduplicated per-layer assertion lists that \code{tagsOf} has zero false positives (\code{tagsOf\_active\_sound}), zero false negatives (\code{tagsOf\_inactive\_sound}), and exact equivalence to ground-truth active tags when \code{open} falls back to \code{activeFacts()} (\code{tagsOf\_with\_fallback\_exact}).
+  \item \textbf{\code{FateDB/SegmentBounds.lean}:} Models UTF-16 strings as \code{List Nat} bounded by \code{MAX\_CHAR = 65535}. Proves \code{loBound\_le}, \code{loBound\_mono}, \code{hiBound\_ge}, \textbf{\code{hiBound\_mono}} (monotonicity of the fixed \code{charCodeAt(N) == 0xFFFF} upper bound), \code{escapeValue\_no\_nul}, \code{escapeValue\_strict\_mono}, \code{escapeValue\_injective}, and \code{blockMayHold\_sound}.
+  \item \textbf{\code{FateDB/LwwCompaction.lean}:} Proves \code{lwwMerge} forms a commutative, associative, idempotent monoid on distinct keys; \code{lastWrite} is an append homomorphism; partial compaction retaining tombstones preserves \code{isActive} (\code{partial\_compaction\_preserves\_active}); full-bucket tombstone stripping is exact (\code{full\_compaction\_dropTombstone\_exact}); and provides a mechanized counterexample proving partial tombstone stripping resurrects retracted facts (\code{partial\_drop\_resurrects}).
+  \item \textbf{\code{FateDB/HlcReadToken.lean}:} Proves over unbounded \code{Nat} that \code{stampTs} enforces \code{dependentWritesAfter} (\code{after < stampTs}) and \code{closedEpochsStayClosed} (\code{closedEpoch < epochOf (stampTs ...)}), and that \code{mergeReadTokens} forms a join-semilattice preserving concurrent multi-partition visibility.
+  \item \textbf{\code{FateDB/JoinEquivalence.lean}:} Proves exact equivalence between FateDB's three physical join operators (\code{fieldIndexProbe}, \code{scanEntityJoin}, and batched \code{finalJoinBatched}) and canonical nested-loop relational Datalog evaluation.
+\end{enumerate}
+
+\section{Adversarial Bug-Hunting Campaign: 29 Real Bugs Found and Fixed}
+\label{sec:bugs}
+
+During an iterative five-wave adversarial audit of \code{packages/fatedb/src/}, every suspected interleaving, crash boundary, or mathematical invariant was formalized as a \spock{} spec or Lean theorem, verified with a failing bug model and live regression test, and fixed in production TypeScript.
+Table~\ref{tab:bugs} summarizes the 29 real bugs discovered and resolved.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+\textbf{Subsystem} & \textbf{Count} & \textbf{Representative Real Bugs Caught \& Fixed} \\
+\midrule
+\code{storage/segment.ts} & 2 & Non-monotonic \code{hiBound} (\code{slice(120).includes("\textbackslash uffff")}) caused \code{blocksFor()} binary search to silently drop matching blocks; empty segment encoded \code{Infinity}/\code{-Infinity} epochs failing JSON round-trip. \\
+\code{storage/shard.ts} & 4 & Unpersisted \code{seq} before R2 PUT in \code{flush}, \code{compactOnce}, and \code{isolateMovedBuckets} allowed crash-reused immutable keys; concurrent \code{start()} wake dropped during running \code{alarm()}; growth layout wake slept when old partitions had 0 txs. \\
+\code{storage/root.ts} & 4 & \code{alarm()} published stale pre-await \code{layout}; \code{create()} raced \code{alarm()} and clobbered \code{watermark > 0} with 0; \code{report(\{split:true\})} skipped scheduling manifest on layout change; \code{notifyPartitions()} advanced \code{notified} despite rejected partition RPCs. \\
+\code{storage/projection.ts} & 4 & Archived chunk straddling \code{targetWatermark} skipped future-epoch txs; \code{replayFromStart()} left stale \code{'backfill'} batches pending; frozen-clock same-ms backfill race; zombie pre-replay deliveries \& failure clobbering \code{status="stopped"}. \\
+\code{storage/manifest.ts} \& \code{source.ts} & 2 & Slow R2 manifest read regressed Workers Cache API (\code{caches.default}); rejected segment header/block promises stayed poisoned in \code{SegmentFlight} / \code{indexes}. \\
+\code{datalog/value.ts} \& \code{admin.ts} & 2 & \code{matchText}/\code{toSerdeValue} preserved raw map key order (failing Datalog joins on equal maps); \code{describeTerm} \code{inverseFunctional} used raw \code{JSON.stringify} instead of \code{canonicalValue}. \\
+\code{server/telemetry*} \& \code{access.ts} & 5 & Wildcard \code{"*"} telemetry ignored explicit per-graph denials (\code{"secret": []}); concurrent \code{flushTelemetry} \code{if}-check allowed overlapping \code{ingest()} RPCs; alarm flag stuck on transient failure; running-alarm race (eliminated via \code{durability}); slow JWKS fetch overwrote rotated keys. \\
+\code{client.ts} \& \code{server/mcp.ts} & 6 & \code{ReadSession.carry} pinned dead high watermark after graph recreation; \code{queryMany} omitted \code{answers.length === queries.length} check; MCP timeout leaked late rejection; \code{CodemodeApi} coerced \code{undefined} graphId to \code{"undefined"}; non-JSON sandbox return threw \code{SyntaxError}; oversized UTF-8 logs bypassed \code{MAX\_RESULT\_BYTES}. \\
+\bottomrule
+\end{tabularx}
+\caption{Summary of the 29 production bugs discovered and fixed across Waves~1--5.}
+\label{tab:bugs}
+\end{table}
+
+\paragraph{Case Study: Silent Block Loss in \code{hiBound} (Bug \#21).}
+Previously, \code{storage/segment.ts} truncated block upper bounds via
+\code{key.slice(120).includes("\textbackslash uffff") ? key : key.slice(0, 120) + "\textbackslash uffff"}.
+While this always satisfies $\mathrm{hiBound}(k) \ge k$, it violates \emph{monotonicity}: for $k_0 = \text{\code{"a"}}^{120}\text{\code{"a"}}$ and $k_1 = \text{\code{"a"}}^{120}\text{\code{"d\textbackslash uffff"}}$, we have $k_0 < k_1$ yet $\mathrm{hiBound}(k_0) = \text{\code{"a"}}^{120}\text{\code{"\textbackslash uffff"}} > \text{\code{"a"}}^{120}\text{\code{"d\textbackslash uffff"}} = \mathrm{hiBound}(k_1)$.
+When a subsequent block holds $k_2 = \text{\code{"a"}}^{120}\text{\code{"e"}}$, \code{blocksFor()} binary-searches on non-monotonic \code{hi} bounds, terminates its scan at block~1 because $\mathrm{hi}_1 < \mathrm{prefix}$, and silently drops block~2.
+Replacing the condition with \code{key.charCodeAt(120) === 0xffff} restores both the upper-bound property and strict monotonicity across all UTF-16 strings, as mechanized in \code{FateDB/SegmentBounds.lean} (\code{hiBound\_mono}).
+
+\section{Production Evaluation}
+\label{sec:eval}
+
+We evaluate \fdb{} on live Cloudflare production infrastructure (Workers, SQLite Durable Objects, R2, and Cache API) using reproducible benchmark corpora archived in \code{benchmarks/results/}.
+
+\paragraph{Deployment and Idle Economics.}
+Deploying \fdb{} v0.10.0 on a real instance (\code{onepiece.leostera.dev}) builds in \textbf{106\,ms}, uploads in \textbf{5.78\,s}, binds triggers in \textbf{3.59\,s}, exhibits \textbf{1\,ms} Worker startup time, and incurs \textbf{\$0} compute cost at idle because Durable Objects hibernate and R2 charges only for stored bytes and active operations.
+
+\paragraph{Read Throughput, Latency, and Correctness.}
+On the \code{onepiece} corpus (\code{2026-11-30T121009Z-onepiece.json}: \textbf{1,566,181} active facts, \textbf{1,612} distinct verified Datalog queries spanning entity lookups, value lookups, multi-hop joins, and range filters), \fdb{} achieves flat median latency from 250 to 8,000\,queries/s with \textbf{0 errors} and \textbf{0 wrong answers} across \textbf{2.57 million} checked responses (Table~\ref{tab:bench}).
+Under a mixed workload of 2,000\,queries/s concurrent with 2,000\,writes/s, reads maintain 8\,ms p50 while writes hold 97\,ms p99.
+
+\paragraph{Horizontal Write Scaling.}
+Partition write benchmarks (\code{2026-11-30T041418Z-graph.json} and\\\code{2026-11-30T041627Z-graph-p200.json}) scale linearly with partition count, reaching \textbf{99,052\,writes/s} across 200 partitions, with \textbf{30--34\,ms} median commit latency and \textbf{91\,ms} p99 at 8,000\,writes/s.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Workload (Live Cloudflare Production)} & \textbf{Throughput} & \textbf{p50} & \textbf{p95} & \textbf{p99} \\
+\midrule
+Reads, 1.57M facts (1,612 queries, 2.57M checks, 0 wrong) & 250--8,000\,q/s & 6--7\,ms & 51--81\,ms & 121--169\,ms \\
+Mixed read + write (2k\,q/s + 2k\,w/s) & 4,000\,ops/s & 8\,ms (R) & --- & 97\,ms (W) \\
+Write latency at steady load & 8,000\,w/s & 30--34\,ms & --- & 91\,ms \\
+Peak horizontal writes (200 partitions) & 99,052\,w/s & --- & --- & --- \\
+\bottomrule
+\end{tabular}
+\caption{Measured Cloudflare production performance of FateDB (archived JSON runs).}
+\label{tab:bench}
+\end{table}
+
+\section{Scope, Limitations, and Future Work}
+\label{sec:limits}
+
+We highlight four intentional current boundaries of \fdb{}:
+\begin{enumerate}[leftmargin=1.6em,itemsep=2pt]
+  \item \textbf{Datalog Subset:} \fdb{} currently executes conjunctive binary queries with comparisons and string predicates; recursive rules, negation, disjunction (\code{OR}), aggregates, \code{ORDER BY}, and prepared \code{\$params} are deferred to a forthcoming query-language RFD.
+  \item \textbf{Single-Graph Control Plane:} One \code{GraphRootDO} coordinates each graph's layout and manifest publication (bounded at $\le 512$ partitions and $\le 64$ index shards per graph), keeping per-graph metadata strongly serialized without cross-region consensus overhead.
+  \item \textbf{Projection Delivery Semantics:} Projections guarantee \emph{at-least-once} delivery (requiring idempotent sinks keyed by \code{deliveryId} or monotonic watermark comparison, as implemented in the built-in R2 sink).
+  \item \textbf{Specification-to-Code Gap:} While 73 \spock{} specs are proved inductively in Z3, 5 pure algorithms are proved in Lean~4, and \code{vitest-spock} checks runtime traces against every spec, TypeScript execution is not mechanically extracted from Lean or \spock{}; continuous trace conformance and PBT bridge the two.
+\end{enumerate}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+\fdb{} demonstrates that a serverless graph database built on Workers, SQLite Durable Objects, R2, and edge caching can simultaneously deliver 1\,ms cold start, \$0 idle cost, flat 6--7\,ms read p50 up to 8,000\,q/s, and nearly 100k\,writes/s without sacrificing causal consistency or engineering rigor.
+Combining Z3-proved \spock{} protocol specifications, closed-loop trace conformance, and zero-\code{sorry} Lean~4 algorithmic proofs paid immediate practical dividends, exposing 29 real concurrency, crash, authorization, and data-structure bugs before production exposure.
+
+\begin{thebibliography}{9}
+\bibitem{lamping2014jump}
+J.~Lamping and E.~Veach.
+\newblock A fast, minimal memory, consistent hash algorithm.
+\newblock \emph{arXiv:1406.2294}, 2014.
+
+\bibitem{kulkarni2014hlc}
+S.~S.~Kulkarni, M.~Demirbas, D.~Madappa, B.~Avva, and M.~Leone.
+\newblock Logical physical clocks.
+\newblock In \emph{OPODIS}, 2014.
+
+\bibitem{spock}
+L.~Ostera.
+\newblock Spock: Lightweight temporal model checking and Z3 inductive proofs for distributed protocols.
+\newblock \url{https://github.com/leostera/spock}, 2026.
+
+\bibitem{durability}
+A.~Venceslau.
+\newblock Durability: Alarm scheduling and schema migrations for Cloudflare Durable Objects.
+\newblock \url{https://github.com/avenceslau/durability}, 2026.
+\end{thebibliography}
+
+\end{document}
