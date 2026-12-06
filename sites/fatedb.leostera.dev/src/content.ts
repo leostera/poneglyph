@@ -19,9 +19,18 @@ export const GRAPH_CODE = {
 
 // Assert connected, typed facts with provenance — no migrations
 await graph.transact([
-  { entity: "film:spirited-away", field: "media:title",    value: { type: "text", value: "Spirited Away" }, source: "ingest:tmdb" },
-  { entity: "film:spirited-away", field: "media:director", value: { type: "reference", value: "person:miyazaki" }, source: "ingest:tmdb" },
-  { entity: "person:miyazaki",    field: "person:name",    value: { type: "text", value: "Hayao Miyazaki" }, source: "ingest:tmdb" },
+  {
+    entity: "film:spirited-away", field: "media:title",
+    value: { type: "text", value: "Spirited Away" }, source: "ingest:tmdb",
+  },
+  {
+    entity: "film:spirited-away", field: "media:director",
+    value: { type: "reference", value: "person:miyazaki" }, source: "ingest:tmdb",
+  },
+  {
+    entity: "person:miyazaki", field: "person:name",
+    value: { type: "text", value: "Hayao Miyazaki" }, source: "ingest:tmdb",
+  },
 ]);
 
 // Join across hops declaratively in Datalog
@@ -213,9 +222,18 @@ export const USE_CASES: readonly UseCase[] = [
     titleBar: "agent-memory.datalog",
     code: `// Record what an agent learned with explicit provenance
 await graph.transact([
-  { entity: "user:leostera", field: "pref:deploy-target", value: { type: "text", value: "cloudflare-workers" }, source: "agent:session-42" },
-  { entity: "repo:fatedb",   field: "repo:owner",         value: { type: "reference", value: "user:leostera" }, source: "agent:session-42" },
-  { entity: "repo:fatedb",   field: "repo:gate",          value: { type: "text", value: "semguard check" },     source: "agent:session-42" },
+  {
+    entity: "user:leostera", field: "pref:deploy-target",
+    value: { type: "text", value: "cloudflare-workers" }, source: "agent:session-42",
+  },
+  {
+    entity: "repo:fatedb", field: "repo:owner",
+    value: { type: "reference", value: "user:leostera" }, source: "agent:session-42",
+  },
+  {
+    entity: "repo:fatedb", field: "repo:gate",
+    value: { type: "text", value: "semguard check" }, source: "agent:session-42",
+  },
 ]);
 
 // Recall every constraint relevant to a repo in one Datalog query
