@@ -1,0 +1,91 @@
+// Partition idempotency-token retention across both index-watermark and token-window guards
+// (packages/fatedb/src/storage/partition.ts: trim).
+//
+// A committed row with `clientRequestToken = T` at epoch 5 may only be trimmed from SQLite once:
+//   (a) the index has published `indexed >= 5`, AND
+//   (b) `now - committed_at >= TOKEN_WINDOW_MS`:
+//   - `REQUIRE_BOTH_GUARDS = false`: trimming as soon as `indexed >= 5` (before the token window
+//     expires) allows a retry within `TOKEN_WINDOW_MS` to commit a duplicate transaction!
+//   - `REQUIRE_BOTH_GUARDS = true`: rows and tokens survive until both `indexed` and
+//     `window_expired` hold.
+
+const REQUIRE_BOTH_GUARDS: Bool;
+
+struct State {
+    indexed: Bool,
+    window_expired: Bool,
+    row_trimmed: Bool,
+    duplicate_commit: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            indexed: false,
+            window_expired: false,
+            row_trimmed: false,
+            duplicate_commit: false,
+        }
+    }
+
+    action index_publishes(self) -> State {
+        require !self.indexed;
+        Self { ..self, indexed: true }
+    }
+
+    action window_expires(self) -> State {
+        require !self.window_expired;
+        Self { ..self, window_expired: true }
+    }
+
+    action partition_trims(self) -> State {
+        require !self.row_trimmed && self.indexed;
+        require !REQUIRE_BOTH_GUARDS || self.window_expired;
+        Self { ..self, row_trimmed: true }
+    }
+
+    action client_retries_within_window(self) -> State {
+        require !self.window_expired;
+        Self {
+            ..self,
+            duplicate_commit: self.duplicate_commit || self.row_trimmed,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.index_publishes(),
+            self.window_expires(),
+            self.partition_trims(),
+            self.client_retries_within_window(),
+            self.stutter(),
+        }
+    }
+
+    fn no_duplicate_within_token_window(self) -> Bool {
+        !self.duplicate_commit
+    }
+
+    fn shape(self) -> Bool {
+        REQUIRE_BOTH_GUARDS ==> (self.row_trimmed ==> (self.indexed && self.window_expired))
+    }
+}
+
+model fixed {
+    const REQUIRE_BOTH_GUARDS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_duplicate_within_token_window];
+    inductive = [State::no_duplicate_within_token_window, State::shape];
+    deadlock = false;
+}
+
+model trimming_before_window_duplicates_retry {
+    ..fixed;
+    const REQUIRE_BOTH_GUARDS = false;
+    expect = invariant(State::no_duplicate_within_token_window);
+}

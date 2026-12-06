@@ -1,0 +1,66 @@
+// Client ReadSession isolation when caller passes an explicit foreign `options.readToken`
+// (packages/fatedb/src/client.ts: ReadSession.carry).
+//
+// A client session sits at `session_id = 1, watermark = 5`. A caller runs one query with an
+// explicit foreign token (`session_id = 2, watermark = 2`):
+//   - `ISOLATE_EXPLICIT_TOKEN = false`: overwriting the client's session with the foreign token
+//     corrupts the client's session id and drops its own watermark!
+//   - `ISOLATE_EXPLICIT_TOKEN = true`: `options.readToken !== undefined` leaves `this.token`
+//     completely untouched.
+
+const ISOLATE_EXPLICIT_TOKEN: Bool;
+
+struct State {
+    own_session: Int,
+    own_wm: Int,
+    foreign_call_done: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            own_session: 1,
+            own_wm: 5,
+            foreign_call_done: false,
+        }
+    }
+
+    action query_with_foreign_token(self) -> State {
+        require !self.foreign_call_done;
+        Self {
+            own_session: if ISOLATE_EXPLICIT_TOKEN { self.own_session } else { 2 },
+            own_wm: if ISOLATE_EXPLICIT_TOKEN { self.own_wm } else { 2 },
+            foreign_call_done: true,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.query_with_foreign_token(),
+            self.stutter(),
+        }
+    }
+
+    fn own_session_preserved(self) -> Bool {
+        self.own_session == 1 && self.own_wm == 5
+    }
+}
+
+model fixed {
+    const ISOLATE_EXPLICIT_TOKEN = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::own_session_preserved];
+    inductive = [State::own_session_preserved];
+    deadlock = false;
+}
+
+model foreign_token_corrupts_own_session {
+    ..fixed;
+    const ISOLATE_EXPLICIT_TOKEN = false;
+    expect = invariant(State::own_session_preserved);
+}

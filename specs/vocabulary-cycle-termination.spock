@@ -1,0 +1,86 @@
+// Schema vocabulary subclass/subfield traversal termination on cyclic graphs
+// (packages/fatedb/src/domain/vocabulary.ts: below & above).
+//
+// A graph declares a cycle: Class A `subclassOf` B and Class B `subclassOf` A:
+//   - `DEDUP_VISITED = false`: traversing without a visited check loops indefinitely (exceeds
+//     finite bound `visited_steps > 2`)!
+//   - `DEDUP_VISITED = true`: `!found.includes(term.id)` terminates after visiting `{A, B}`.
+
+const DEDUP_VISITED: Bool;
+
+struct State {
+    visited_a: Bool,
+    visited_b: Bool,
+    steps: Int,
+    looped: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            visited_a: true,
+            visited_b: false,
+            steps: 1,
+            looped: false,
+        }
+    }
+
+    action step_a_to_b(self) -> State {
+        require self.visited_a && (!DEDUP_VISITED || !self.visited_b) && self.steps < 4;
+        let next_steps = self.steps + 1;
+        Self {
+            ..self,
+            visited_b: true,
+            steps: next_steps,
+            looped: self.looped || next_steps > 2,
+        }
+    }
+
+    action step_b_to_a(self) -> State {
+        require self.visited_b && (!DEDUP_VISITED || !self.visited_a) && self.steps < 4;
+        let next_steps = self.steps + 1;
+        Self {
+            ..self,
+            visited_a: true,
+            steps: next_steps,
+            looped: self.looped || next_steps > 2,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.step_a_to_b(),
+            self.step_b_to_a(),
+            self.stutter(),
+        }
+    }
+
+    fn cycle_terminates_without_revisit(self) -> Bool {
+        !self.looped && self.steps <= 2
+    }
+
+    fn shape(self) -> Bool {
+        self.visited_a
+            && self.steps >= 1 && self.steps <= 4
+            && (DEDUP_VISITED ==> (self.steps == 1 + (if self.visited_b { 1 } else { 0 })))
+    }
+}
+
+model fixed {
+    const DEDUP_VISITED = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::cycle_terminates_without_revisit];
+    inductive = [State::cycle_terminates_without_revisit, State::shape];
+    deadlock = false;
+}
+
+model unguarded_cycle_loops {
+    ..fixed;
+    const DEDUP_VISITED = false;
+    expect = invariant(State::cycle_terminates_without_revisit);
+}

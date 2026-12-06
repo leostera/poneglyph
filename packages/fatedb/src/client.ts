@@ -322,7 +322,7 @@ class HttpGraphClient implements GraphClient {
   private async queryManyOverHttp(request: QueryManyRequest, signal: AbortSignal | undefined): Promise<Result<QueryManyAnswer, ReadFailure>> {
     const answer = await this.transport.post(graphPath(this.id, "query-many"), request, "read", signal);
     if (!answer.ok) return err(forRead(answer.error));
-    const result = parseQueryManyAnswer(answer.value);
+    const result = parseQueryManyAnswer(answer.value, request.queries.length);
     if (!result.ok) return err(unavailable("read", `FateDB answered with an invalid queryMany answer: ${result.error}`));
     return result;
   }
@@ -330,6 +330,9 @@ class HttpGraphClient implements GraphClient {
   private async queryManyInProcess(run: InProcessQueryMany, request: QueryManyRequest): Promise<Result<QueryManyAnswer, ReadFailure>> {
     const answer = await run(this.id, request);
     if (!answer.ok) return answer;
+    if (answer.value.answers.length !== request.queries.length) {
+      return err(unavailable("read", `FateDB answered with an invalid queryMany answer: expected ${request.queries.length} answers, got ${answer.value.answers.length}`));
+    }
     const metrics = parseQueryMetrics(answer.value.metrics);
     if (!metrics.ok) return err(unavailable("read", `FateDB answered with an invalid queryMany answer: its metrics (${metrics.error.path})`));
     const readToken = parseReadToken(answer.value.readToken);
@@ -482,7 +485,7 @@ function parseQueryAnswer(input: Record<string, unknown>): Result<QueryAnswer, s
   return ok({ rows: bindings, watermark, consistency: consistency.value, readToken: encodeReadToken(parsedToken.value), metrics: metrics.value });
 }
 
-function parseQueryManyAnswer(input: Record<string, unknown>): Result<QueryManyAnswer, string> {
+function parseQueryManyAnswer(input: Record<string, unknown>, expectedCount: number): Result<QueryManyAnswer, string> {
   const watermark = input["watermark"];
   if (typeof watermark !== "number" || !Number.isSafeInteger(watermark) || watermark < 0) return err("its watermark");
   const consistency = parseConsistency(input["consistency"]);
@@ -490,7 +493,7 @@ function parseQueryManyAnswer(input: Record<string, unknown>): Result<QueryManyA
   const parsedToken = parseReadToken(input["readToken"]);
   if (!parsedToken.ok) return err("its read token");
   const rawAnswers = input["answers"];
-  if (!Array.isArray(rawAnswers)) return err("its answers");
+  if (!Array.isArray(rawAnswers) || rawAnswers.length !== expectedCount) return err("its answers");
   const metrics = parseQueryMetrics(input["metrics"]);
   if (!metrics.ok) return err(`its metrics (${metrics.error.path})`);
   const items: QueryManyItem[] = [];

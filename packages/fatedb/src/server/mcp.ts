@@ -129,9 +129,11 @@ function toolResult(outcome: RunResult) {
   const body = outcome.ok ? { result: outcome.result, logs: outcome.logs } : { error: outcome.error, logs: outcome.logs };
   const text = JSON.stringify(body, null, 1);
   if (new TextEncoder().encode(text).byteLength > MAX_RESULT_BYTES) {
+    // Bound logs in the oversized-result error payload too so multi-byte UTF-8 logs never bypass MAX_RESULT_BYTES.
+    const cappedLogs = outcome.logs.slice(0, 20).map((line) => line.slice(0, 1_000));
     return {
       isError: true,
-      content: [{ type: "text" as const, text: JSON.stringify({ error: `the result is over ${MAX_RESULT_BYTES} bytes: return less, such as a count or the first rows`, logs: outcome.logs }) }],
+      content: [{ type: "text" as const, text: JSON.stringify({ error: `the result is over ${MAX_RESULT_BYTES} bytes: return less, such as a count or the first rows`, logs: cappedLogs }) }],
     };
   }
   return {
@@ -144,7 +146,7 @@ function toolResult(outcome: RunResult) {
 /** The agent's code as a function body: without Markdown fences, and an async arrow function called. */
 export function normalizeCode(code: string): string {
   let body = code.trim();
-  const fenced = /^```[a-zA-Z]*\n([\s\S]*?)\n?```$/.exec(body);
+  const fenced = /^```[^\n\r]*\r?\n([\s\S]*?)\r?\n?```$/.exec(body);
   if (fenced?.[1] !== undefined) body = fenced[1].trim();
   if (/^async\s*(\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/.test(body)) return `return await (${body})();`;
   return body;
@@ -187,7 +189,8 @@ export default class Run extends WorkerEntrypoint {
       const result = await (async () => {
 ${code}
       })();
-      return { ok: true, result: result === undefined ? null : JSON.parse(JSON.stringify(result, encode)), logs };
+      const serialized = result === undefined ? undefined : JSON.stringify(result, encode);
+      return { ok: true, result: serialized === undefined ? null : JSON.parse(serialized), logs };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error), logs };
     }

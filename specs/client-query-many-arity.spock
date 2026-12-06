@@ -1,0 +1,63 @@
+// Client queryMany positional arity invariant
+// (packages/fatedb/src/client.ts: queryManyOverHttp & queryManyInProcess).
+//
+// A caller submits 2 queries to `queryMany([q1, q2])`. The server returns a truncated response
+// with only 1 answer:
+//   - `CHECK_ANSWER_ARITY = false`: `client.queryMany` returns `ok` with `answers.length == 1`,
+//     silently misaligning or dropping `q2`'s result!
+//   - `CHECK_ANSWER_ARITY = true`: `client.queryMany` rejects any answer whose `answers.length`
+//     does not match `queries.length` with `unavailable`.
+
+const CHECK_ANSWER_ARITY: Bool;
+
+struct State {
+    checked: Bool,
+    accepted_truncated: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            checked: false,
+            accepted_truncated: false,
+        }
+    }
+
+    action receive_short_batch(self) -> State {
+        require !self.checked;
+        Self {
+            checked: true,
+            accepted_truncated: !CHECK_ANSWER_ARITY,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.receive_short_batch(),
+            self.stutter(),
+        }
+    }
+
+    fn arity_always_matches(self) -> Bool {
+        !self.accepted_truncated
+    }
+}
+
+model fixed {
+    const CHECK_ANSWER_ARITY = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::arity_always_matches];
+    inductive = [State::arity_always_matches];
+    deadlock = false;
+}
+
+model missing_arity_check_accepts_truncated_batch {
+    ..fixed;
+    const CHECK_ANSWER_ARITY = false;
+    expect = invariant(State::arity_always_matches);
+}

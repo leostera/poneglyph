@@ -1,0 +1,73 @@
+// Hybrid Logical Clock `stampTs` closed-epoch & causal-dependency safety
+// (packages/fatedb/src/storage/keys.ts: stampTs).
+//
+// A partition has closed epoch `closed_epoch = 5` (first ts of epoch 6 = 60 in scaled units),
+// while the caller has `after = 45` and wall clock lags at epoch 4 (ts = 40):
+//   - `RESPECT_CLOSED_EPOCH = false`: stamping at `max(wall=40, after+1=46) = 46` places a new
+//     write inside ALREADY-CLOSED epoch 4, permanently hiding it from shards that moved past 5!
+//   - `RESPECT_CLOSED_EPOCH = true`: `stampTs` enforces `ts >= firstTsOf(closedEpoch + 1) = 60`
+//     AND `ts > after`, keeping closed epochs closed forever.
+
+const RESPECT_CLOSED_EPOCH: Bool;
+
+struct State {
+    closed_epoch_end_ts: Int,
+    caller_after: Int,
+    stamped_ts: Int,
+    wrote: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            closed_epoch_end_ts: 59,
+            caller_after: 45,
+            stamped_ts: 0,
+            wrote: false,
+        }
+    }
+
+    action stamp_write(self) -> State {
+        require !self.wrote;
+        let ts = if RESPECT_CLOSED_EPOCH { 60 } else { 46 };
+        Self {
+            ..self,
+            stamped_ts: ts,
+            wrote: true,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.stamp_write(),
+            self.stutter(),
+        }
+    }
+
+    fn closed_epoch_never_reopened(self) -> Bool {
+        self.wrote ==> (self.stamped_ts > self.closed_epoch_end_ts && self.stamped_ts > self.caller_after)
+    }
+
+    fn shape(self) -> Bool {
+        self.closed_epoch_end_ts == 59 && self.caller_after == 45
+    }
+}
+
+model fixed {
+    const RESPECT_CLOSED_EPOCH = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::closed_epoch_never_reopened];
+    inductive = [State::closed_epoch_never_reopened, State::shape];
+    deadlock = false;
+}
+
+model lagging_clock_reopens_closed_epoch {
+    ..fixed;
+    const RESPECT_CLOSED_EPOCH = false;
+    expect = invariant(State::closed_epoch_never_reopened);
+}

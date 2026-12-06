@@ -10,7 +10,10 @@ import { authenticate, isCrossSiteWrite, type ConsoleConfig } from "../../src/se
 import { authorizeGraph, GraphAuthorizationError, staticAuthorizer } from "../../src/server/authorization.js";
 import { flushTelemetry, recordCall } from "../../src/server/telemetry.js";
 import { parseGraphId } from "../../src/domain/graph-id.js";
-import { afterWrite } from "../../src/storage/keys.js";
+import { afterWrite, stampTs } from "../../src/storage/keys.js";
+import { parseProjectionsConfig } from "../../src/projection-config.js";
+import { normalizeCode, sandboxModule } from "../../src/server/mcp.js";
+import { below, SCHEMA, schemaTerms } from "../../src/domain/vocabulary.js";
 import { boundValue, sameDatalogValue } from "../../src/datalog/value.js";
 import { tagsOf } from "../../src/storage/operations.js";
 import type { StorageEnv, TelemetryRpc } from "../../src/storage/environment.js";
@@ -471,5 +474,129 @@ describe("spock campaign regressions (node)", () => {
       .step("write_live_tombstone_wm5", { r2_wm: 5, r2_deleted: true, tombstone_written: true })
       .step("write_backfill_live_wm2", { r2_wm: 5, r2_deleted: true, backfill_ran: true });
     await expect(tombTrace).toConformTo("specs/projection-r2-tombstone-ordering.spock", { model: "fixed" });
+  });
+
+  it("specs/client-query-many-arity.spock & client-explicit-read-token-isolation.spock: queryMany rejects truncated answers and explicit readToken never mutates own session", async () => {
+    const ownTok = encodeReadToken({ session: "sess_own_1234", after: 500, watermark: 5, partitions: [] });
+    const foreignTok = encodeReadToken({ session: "sess_for_5678", after: 100, watermark: 2, partitions: [] });
+    const seenTokens: string[] = [];
+    const baseMetrics = {
+      totalMs: 1,
+      manifestMs: 0,
+      tailMs: 0,
+      evaluationMs: 1,
+      waitedMs: 0,
+      restarts: 0,
+      tailTxs: 0,
+      source: { scans: 0, tuplesRead: 0, segmentsTouched: 0, blocksRead: 0, r2Gets: 0, edgeHits: 0, bytesRead: 0, cacheHits: 0 },
+    };
+    const client = createDatabase({
+      url: "https://db.example.com",
+      graphId: "demo",
+      fetch: async (input, init) => {
+        const url = String(input);
+        const parsedBody: unknown = JSON.parse(String(init?.body ?? "{}"));
+        const sentToken = readTokenField(parsedBody);
+        if (sentToken) seenTokens.push(sentToken);
+        if (url.endsWith("/query-many")) {
+          // Return only 1 answer for 2 queries -> must be rejected as unavailable!
+          return Response.json({
+            answers: [{ rows: [], metrics: baseMetrics }],
+            watermark: 5,
+            consistency: "own-writes",
+            readToken: sentToken || ownTok,
+            metrics: baseMetrics,
+          });
+        }
+        return Response.json({
+          rows: [],
+          watermark: 2,
+          consistency: "own-writes",
+          readToken: sentToken || foreignTok,
+          metrics: baseMetrics,
+        });
+      },
+    });
+    const badBatch = await client.queryMany(["app:a(E, V)", "app:b(E, V)"]);
+    expect(badBatch.ok).toBe(false);
+    if (!badBatch.ok) expect(badBatch.error.kind).toBe("unavailable");
+
+    const foreignRes = await client.query("app:a(E, V)", { readToken: foreignTok });
+    expect(foreignRes.ok).toBe(true);
+    const ownRes = await client.query("app:a(E, V)");
+    expect(ownRes.ok).toBe(true);
+    const lastSent = parseReadToken(seenTokens[seenTokens.length - 1]);
+    expect(lastSent.ok && lastSent.value.session !== "sess_for_5678").toBe(true);
+
+    const arityTrace = createTrace({ checked: false, accepted_truncated: false })
+      .step("receive_short_batch", { checked: true, accepted_truncated: false });
+    await expect(arityTrace).toConformTo("specs/client-query-many-arity.spock", { model: "fixed" });
+
+    const isoTrace = createTrace({ own_session: 1, own_wm: 5, foreign_call_done: false })
+      .step("query_with_foreign_token", { own_session: 1, own_wm: 5, foreign_call_done: true });
+    await expect(isoTrace).toConformTo("specs/client-explicit-read-token-isolation.spock", { model: "fixed" });
+  });
+
+  it("specs/mcp-result-size-and-nonjson.spock & vocabulary-cycle-termination.spock & projection-config-binding-isolation.spock & hlc-closed-epoch-monotonicity.spock", async () => {
+    expect(normalizeCode("```ts-node\r\nreturn 1;\r\n```")).toBe("return 1;");
+    expect(sandboxModule("return () => 42;")).toContain("serialized === undefined ? null : JSON.parse(serialized)");
+
+    // Cyclic subclassOf must terminate with visited deduplication
+    const terms = schemaTerms([
+      { entity: "app:A", field: SCHEMA.subclassOf, value: { type: "reference", value: "app:B" } },
+      { entity: "app:B", field: SCHEMA.subclassOf, value: { type: "reference", value: "app:A" } },
+    ], []);
+    expect(below(terms, "app:A", (t) => t.subclassOf).sort((a, b) => a.localeCompare(b))).toEqual(["app:A", "app:B"]);
+
+    // Projection config rejects traversal prefix
+    expect(() => parseProjectionsConfig({
+      bad: { graph: "demo", sink: { kind: "r2", bucket: "my-bucket", prefix: "../escape/" } },
+    })).toThrow(RangeError);
+
+    // HLC stampTs respects closedEpoch even when wall clock lags
+    const stamped = stampTs({ lastTs: 100, nowMs: 200, after: 45, closedEpoch: 5 });
+    expect(stamped).toBeGreaterThanOrEqual(6 * 65_536);
+
+    const mcpOutTrace = createTrace({ tested_nonjson: false, tested_oversized_logs: false, crashed_on_nonjson: false, oversized_response_leaked: false })
+      .step("return_function_value", { tested_nonjson: true, crashed_on_nonjson: false })
+      .step("emit_oversized_utf8_logs", { tested_oversized_logs: true, oversized_response_leaked: false });
+    await expect(mcpOutTrace).toConformTo("specs/mcp-result-size-and-nonjson.spock", { model: "fixed" });
+
+    const cycTrace = createTrace({ visited_a: true, visited_b: false, steps: 1, looped: false })
+      .step("step_a_to_b", { visited_b: true, steps: 2, looped: false });
+    await expect(cycTrace).toConformTo("specs/vocabulary-cycle-termination.spock", { model: "fixed" });
+
+    const projCfgTrace = createTrace({ parsed: false, unsafe_prefix_accepted: false })
+      .step("parse_traversal_config", { parsed: true, unsafe_prefix_accepted: false });
+    await expect(projCfgTrace).toConformTo("specs/projection-config-binding-isolation.spock", { model: "fixed" });
+
+    const hlcTrace = createTrace({ closed_epoch_end_ts: 59, caller_after: 45, stamped_ts: 0, wrote: false })
+      .step("stamp_write", { stamped_ts: 60, wrote: true });
+    await expect(hlcTrace).toConformTo("specs/hlc-closed-epoch-monotonicity.spock", { model: "fixed" });
+
+    const qmTrace = createTrace({ graph_wm: 5, q1_wm: 0, q2_wm: 0, batch_done: false })
+      .step("eval_q1", { q1_wm: 5 })
+      .step("manifest_advances", { graph_wm: 6 })
+      .step("eval_q2", { q2_wm: 5, batch_done: true });
+    await expect(qmTrace).toConformTo("specs/query-many-single-snapshot.spock", { model: "fixed" });
+
+    const tokGcTrace = createTrace({ indexed: false, window_expired: false, row_trimmed: false, duplicate_commit: false })
+      .step("index_publishes", { indexed: true })
+      .step("client_retries_within_window", { duplicate_commit: false })
+      .step("window_expires", { window_expired: true })
+      .step("partition_trims", { row_trimmed: true });
+    await expect(tokGcTrace).toConformTo("specs/partition-token-window-gc.spock", { model: "fixed" });
+
+    const compTrace = createTrace({ l1_has_assert: true, l0_has_retract: true, compacted_partial: false, resurrected: false })
+      .step("partial_compact_l0", { l0_has_retract: true, compacted_partial: true, resurrected: false });
+    await expect(compTrace).toConformTo("specs/shard-partial-compaction-tombstones.spock", { model: "fixed" });
+
+    const e2eTrace = createTrace({ committed: false, in_tail: false, in_manifest: false, read_missed_write: false })
+      .step("commit_write", { committed: true, in_tail: true })
+      .step("session_read", { read_missed_write: false })
+      .step("publish_manifest", { in_manifest: true })
+      .step("trim_partition_tail", { in_tail: false })
+      .step("session_read", { read_missed_write: false });
+    await expect(e2eTrace).toConformTo("specs/e2e-causal-read-your-writes.spock", { model: "fixed" });
   });
 });

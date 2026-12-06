@@ -1,0 +1,78 @@
+// MCP toolResult byte-size cap on oversized logs & non-JSON return safety
+// (packages/fatedb/src/server/mcp.ts: toolResult & sandboxModule).
+//
+// Two MCP response-boundary invariants:
+//   1. When a sandbox returns a non-JSON-serializable value (e.g. a function or Symbol where
+//      `JSON.stringify` yields `undefined`), `sandboxModule` must return `{ ok: true, result: null }`
+//      instead of throwing `SyntaxError` on `JSON.parse(undefined)`.
+//   2. When a response exceeds `MAX_RESULT_BYTES` (2 MB), including multi-byte UTF-8 logs,
+//      `toolResult` must cap `logs` in the error response so the response stays under budget.
+
+const GUARD_MCP_OUTPUT: Bool;
+
+struct State {
+    tested_nonjson: Bool,
+    tested_oversized_logs: Bool,
+    crashed_on_nonjson: Bool,
+    oversized_response_leaked: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            tested_nonjson: false,
+            tested_oversized_logs: false,
+            crashed_on_nonjson: false,
+            oversized_response_leaked: false,
+        }
+    }
+
+    action return_function_value(self) -> State {
+        require !self.tested_nonjson;
+        Self {
+            ..self,
+            tested_nonjson: true,
+            crashed_on_nonjson: !GUARD_MCP_OUTPUT,
+        }
+    }
+
+    action emit_oversized_utf8_logs(self) -> State {
+        require !self.tested_oversized_logs;
+        Self {
+            ..self,
+            tested_oversized_logs: true,
+            oversized_response_leaked: !GUARD_MCP_OUTPUT,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.return_function_value(),
+            self.emit_oversized_utf8_logs(),
+            self.stutter(),
+        }
+    }
+
+    fn mcp_output_bounded_and_safe(self) -> Bool {
+        !self.crashed_on_nonjson && !self.oversized_response_leaked
+    }
+}
+
+model fixed {
+    const GUARD_MCP_OUTPUT = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::mcp_output_bounded_and_safe];
+    inductive = [State::mcp_output_bounded_and_safe];
+    deadlock = false;
+}
+
+model unguarded_mcp_output_crashes_and_overflows {
+    ..fixed;
+    const GUARD_MCP_OUTPUT = false;
+    expect = invariant(State::mcp_output_bounded_and_safe);
+}

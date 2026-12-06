@@ -1,0 +1,93 @@
+// Single-snapshot consistency across all sub-queries of `queryMany`
+// (packages/fatedb/src/storage/operations.ts: queryMany).
+//
+// While `queryMany([q1, q2])` runs, a concurrent manifest publication advances the graph from
+// watermark 5 to watermark 6:
+//   - `SHARE_ONE_VIEW = false`: re-reading the manifest per sub-query lets `q1` see watermark 5
+//     while `q2` sees watermark 6, breaking cross-query snapshot consistency!
+//   - `SHARE_ONE_VIEW = true`: `queryMany` calls `readView()` once and shares one `(watermark,
+//     tail, SegmentFlight)` across every sub-query in the batch.
+
+const SHARE_ONE_VIEW: Bool;
+
+struct State {
+    graph_wm: Int,
+    q1_wm: Int,
+    q2_wm: Int,
+    batch_done: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            graph_wm: 5,
+            q1_wm: 0,
+            q2_wm: 0,
+            batch_done: false,
+        }
+    }
+
+    action eval_q1(self) -> State {
+        require self.q1_wm == 0;
+        Self {
+            ..self,
+            q1_wm: self.graph_wm,
+        }
+    }
+
+    action manifest_advances(self) -> State {
+        require self.graph_wm == 5;
+        Self {
+            ..self,
+            graph_wm: 6,
+        }
+    }
+
+    action eval_q2(self) -> State {
+        require self.q1_wm > 0 && !self.batch_done;
+        Self {
+            ..self,
+            q2_wm: if SHARE_ONE_VIEW { self.q1_wm } else { self.graph_wm },
+            batch_done: true,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.eval_q1(),
+            self.manifest_advances(),
+            self.eval_q2(),
+            self.stutter(),
+        }
+    }
+
+    fn all_subqueries_share_one_watermark(self) -> Bool {
+        self.batch_done ==> (self.q1_wm == self.q2_wm)
+    }
+
+    fn shape(self) -> Bool {
+        (self.graph_wm == 5 || self.graph_wm == 6)
+            && (self.q1_wm == 0 || self.q1_wm == 5 || self.q1_wm == 6)
+            && (self.q2_wm == 0 || self.q2_wm == 5 || self.q2_wm == 6)
+            && (self.batch_done ==> self.q1_wm > 0)
+    }
+}
+
+model fixed {
+    const SHARE_ONE_VIEW = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::all_subqueries_share_one_watermark];
+    inductive = [State::all_subqueries_share_one_watermark, State::shape];
+    deadlock = false;
+}
+
+model per_query_manifest_causes_skewed_batch {
+    ..fixed;
+    const SHARE_ONE_VIEW = false;
+    expect = invariant(State::all_subqueries_share_one_watermark);
+}

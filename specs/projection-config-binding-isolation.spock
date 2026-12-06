@@ -1,0 +1,62 @@
+// Projection config R2 prefix path-traversal guard & binding deduplication
+// (packages/fatedb/src/projection-config.ts: parseProjectionsConfig).
+//
+// A projection R2 sink config supplies `prefix: "../escape/"` or `prefix: "/root/"`:
+//   - `REJECT_TRAVERSAL_PREFIX = false`: accepting path-traversal prefixes lets a projection
+//     write outside its configured bucket namespace!
+//   - `REJECT_TRAVERSAL_PREFIX = true`: `parseSink` rejects any prefix starting with `/` or
+//     containing `..`.
+
+const REJECT_TRAVERSAL_PREFIX: Bool;
+
+struct State {
+    parsed: Bool,
+    unsafe_prefix_accepted: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            parsed: false,
+            unsafe_prefix_accepted: false,
+        }
+    }
+
+    action parse_traversal_config(self) -> State {
+        require !self.parsed;
+        Self {
+            parsed: true,
+            unsafe_prefix_accepted: !REJECT_TRAVERSAL_PREFIX,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.parse_traversal_config(),
+            self.stutter(),
+        }
+    }
+
+    fn traversal_prefix_rejected(self) -> Bool {
+        !self.unsafe_prefix_accepted
+    }
+}
+
+model fixed {
+    const REJECT_TRAVERSAL_PREFIX = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::traversal_prefix_rejected];
+    inductive = [State::traversal_prefix_rejected];
+    deadlock = false;
+}
+
+model traversal_prefix_accepted {
+    ..fixed;
+    const REJECT_TRAVERSAL_PREFIX = false;
+    expect = invariant(State::traversal_prefix_rejected);
+}

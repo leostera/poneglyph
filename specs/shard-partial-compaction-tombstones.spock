@@ -1,0 +1,73 @@
+// Shard partial vs full compaction tombstone retention invariant
+// (packages/fatedb/src/storage/shard.ts: compactOnce).
+//
+// Bucket B holds L1 (asserted `f` at ts 10), L0_a (retracted `f` at ts 20), and L0_b (empty):
+//   - `KEEP_TOMBSTONES_ON_PARTIAL = false`: compacting only `[L0_a, L0_b]` while dropping
+//     tombstones erases the ts-20 retraction, resurrecting L1's ts-10 assertion!
+//   - `KEEP_TOMBSTONES_ON_PARTIAL = true`: tombstones are stripped ONLY during a full-bucket
+//     compaction (`compactingAll && maxEpoch <= graphWatermark`), never during partial compaction.
+
+const KEEP_TOMBSTONES_ON_PARTIAL: Bool;
+
+struct State {
+    l1_has_assert: Bool,
+    l0_has_retract: Bool,
+    compacted_partial: Bool,
+    resurrected: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            l1_has_assert: true,
+            l0_has_retract: true,
+            compacted_partial: false,
+            resurrected: false,
+        }
+    }
+
+    action partial_compact_l0(self) -> State {
+        require !self.compacted_partial;
+        let next_retract = KEEP_TOMBSTONES_ON_PARTIAL;
+        Self {
+            ..self,
+            l0_has_retract: next_retract,
+            compacted_partial: true,
+            resurrected: self.l1_has_assert && !next_retract,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.partial_compact_l0(),
+            self.stutter(),
+        }
+    }
+
+    fn retracted_fact_never_resurrected(self) -> Bool {
+        !self.resurrected
+    }
+
+    fn shape(self) -> Bool {
+        self.l1_has_assert
+    }
+}
+
+model fixed {
+    const KEEP_TOMBSTONES_ON_PARTIAL = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::retracted_fact_never_resurrected];
+    inductive = [State::retracted_fact_never_resurrected, State::shape];
+    deadlock = false;
+}
+
+model partial_compaction_drops_tombstone {
+    ..fixed;
+    const KEEP_TOMBSTONES_ON_PARTIAL = false;
+    expect = invariant(State::retracted_fact_never_resurrected);
+}

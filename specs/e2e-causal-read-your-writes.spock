@@ -1,0 +1,101 @@
+// End-to-end causal read-your-writes refinement across partition tail, shard indexing, and trim
+// (packages/fatedb/src/storage/{partition,shard,root,operations}.ts).
+//
+// A session writes `w` to Partition 0 at epoch 2. Before `w` is published in the manifest, reads
+// observe `w` via Partition 0's session tail; once Partition 0 trims `w`, the manifest watermark is
+// strictly `>= 2` so `w` is guaranteed visible in the index segments:
+//   - `TRIM_ONLY_AFTER_PUBLISH = false`: trimming Partition 0 before the manifest reaches epoch 2
+//     leaves a window where neither the index nor the tail holds `w`!
+//   - `TRIM_ONLY_AFTER_PUBLISH = true`: at every instant after commit, `w` is visible via either
+//     `in_tail` or `in_manifest`, so read-your-writes holds unconditionally.
+
+const TRIM_ONLY_AFTER_PUBLISH: Bool;
+
+struct State {
+    committed: Bool,
+    in_tail: Bool,
+    in_manifest: Bool,
+    read_missed_write: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            committed: false,
+            in_tail: false,
+            in_manifest: false,
+            read_missed_write: false,
+        }
+    }
+
+    action commit_write(self) -> State {
+        require !self.committed;
+        Self {
+            ..self,
+            committed: true,
+            in_tail: true,
+        }
+    }
+
+    action publish_manifest(self) -> State {
+        require self.committed && !self.in_manifest;
+        Self {
+            ..self,
+            in_manifest: true,
+        }
+    }
+
+    action trim_partition_tail(self) -> State {
+        require self.in_tail;
+        require !TRIM_ONLY_AFTER_PUBLISH || self.in_manifest;
+        Self {
+            ..self,
+            in_tail: false,
+        }
+    }
+
+    action session_read(self) -> State {
+        require self.committed;
+        Self {
+            ..self,
+            read_missed_write: self.read_missed_write || (!self.in_tail && !self.in_manifest),
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.commit_write(),
+            self.publish_manifest(),
+            self.trim_partition_tail(),
+            self.session_read(),
+            self.stutter(),
+        }
+    }
+
+    fn write_always_visible_to_session(self) -> Bool {
+        !self.read_missed_write && (self.committed ==> (self.in_tail || self.in_manifest))
+    }
+
+    fn shape(self) -> Bool {
+        (self.in_tail ==> self.committed) && (self.in_manifest ==> self.committed)
+    }
+}
+
+model fixed {
+    const TRIM_ONLY_AFTER_PUBLISH = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::write_always_visible_to_session];
+    inductive = [State::write_always_visible_to_session, State::shape];
+    deadlock = false;
+}
+
+model early_trim_hides_committed_write {
+    ..fixed;
+    const TRIM_ONLY_AFTER_PUBLISH = false;
+    expect = invariant(State::write_always_visible_to_session);
+}
