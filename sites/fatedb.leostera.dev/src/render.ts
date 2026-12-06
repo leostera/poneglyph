@@ -311,7 +311,7 @@ export function renderBody(): string {
     <section class="chapter" aria-labelledby="ch-infra">
       <div class="chapter-head">
         <p class="eyebrow"><span class="eyebrow-num">01</span> Cloudflare-native &amp; agent-scale</p>
-        <h2 id="ch-infra">Runs on Cloudflare. Scales to billions of facts. Ships with MCP &amp; a control plane.</h2>
+        <h2 id="ch-infra">Built for Agentic Scale on Cloudflare</h2>
         <p class="chapter-lead">
           One command deploys storage, private Worker-to-Worker RPC, a web control plane, and an /mcp server
           straight into your own Cloudflare account — with zero idle bill.

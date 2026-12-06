@@ -40,7 +40,7 @@ describe("fatedb.leostera.dev", () => {
     }
 
     const chapters = [
-      "Runs on Cloudflare. Scales to billions of facts. Ships with MCP &amp; a control plane.",
+      "Built for Agentic Scale on Cloudflare",
       "Start with facts, not migrations. Query across hops in Datalog.",
       "React to every graph change. Build real-time data systems.",
       "Built for both your team and your agents.",
