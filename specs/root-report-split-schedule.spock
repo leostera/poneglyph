@@ -1,0 +1,86 @@
+// GraphRootDO.report() scheduling manifest publish when considerSplit() updates this.current
+// (packages/fatedb/src/storage/root.ts).
+//
+// When a shard sends an unchanged report with `split: true`, `considerSplit()` mutates
+// `this.current` to a new layout version with 2 shards:
+//   - `PUBLISH_ON_LAYOUT_CHANGE = false`: `needsPublish` ignores the layout version change caused
+//     by `considerSplit()`, leaving `alarm_scheduled == false` so the new split layout is never
+//     reflected in the published manifest until some future write happens!
+//   - `PUBLISH_ON_LAYOUT_CHANGE = true`: `report()` checks `latestLayout.version !== versionBefore`
+//     and schedules a manifest publish immediately.
+
+const PUBLISH_ON_LAYOUT_CHANGE: Bool;
+
+struct State {
+    layout_version: Int,
+    manifest_version: Int,
+    alarm_scheduled: Bool,
+    split_requested: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            layout_version: 1,
+            manifest_version: 1,
+            alarm_scheduled: false,
+            split_requested: false,
+        }
+    }
+
+    action unchanged_report_with_split(self) -> State {
+        require !self.split_requested && self.layout_version == 1;
+        Self {
+            ..self,
+            layout_version: 2,
+            split_requested: true,
+            alarm_scheduled: if PUBLISH_ON_LAYOUT_CHANGE { true } else { false },
+        }
+    }
+
+    action alarm_publishes(self) -> State {
+        require self.alarm_scheduled;
+        Self {
+            ..self,
+            manifest_version: self.layout_version,
+            alarm_scheduled: false,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.unchanged_report_with_split(),
+            self.alarm_publishes(),
+            self.stutter(),
+        }
+    }
+
+    fn split_layout_is_published_or_scheduled(self) -> Bool {
+        self.layout_version > self.manifest_version ==> self.alarm_scheduled
+    }
+
+    fn shape(self) -> Bool {
+        (self.layout_version == 1 || self.layout_version == 2)
+            && (self.manifest_version == 1 || self.manifest_version == 2)
+            && self.manifest_version <= self.layout_version
+    }
+}
+
+model fixed {
+    const PUBLISH_ON_LAYOUT_CHANGE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::split_layout_is_published_or_scheduled];
+    inductive = [State::split_layout_is_published_or_scheduled, State::shape];
+    deadlock = false;
+}
+
+model split_report_never_schedules_manifest {
+    ..fixed;
+    const PUBLISH_ON_LAYOUT_CHANGE = false;
+    expect = invariant(State::split_layout_is_published_or_scheduled);
+}

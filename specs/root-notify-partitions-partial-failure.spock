@@ -1,0 +1,95 @@
+// GraphRootDO.notifyPartitions() partial-failure watermark tracking
+// (packages/fatedb/src/storage/root.ts).
+//
+// `notifyPartitions` sends `watermark({ watermark: w })` to every partition via `Promise.allSettled`:
+//   - `ADVANCE_NOTIFIED_ONLY_IF_ALL_OK = false`: advancing `publish.notified = w` even when
+//     Partition 1's RPC rejected causes subsequent manifests/ticks to think Partition 1 already
+//     received `w`, stranding Partition 1's trim!
+//   - `ADVANCE_NOTIFIED_ONLY_IF_ALL_OK = true`: `publish.notified` advances to `w` only when every
+//     partition RPC succeeded, so the next notify round retries Partition 1.
+
+const ADVANCE_NOTIFIED_ONLY_IF_ALL_OK: Bool;
+
+struct State {
+    published_wm: Int,
+    notified_wm: Int,
+    p0_indexed: Int,
+    p1_indexed: Int,
+    p1_healthy: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            published_wm: 5,
+            notified_wm: 0,
+            p0_indexed: 0,
+            p1_indexed: 0,
+            p1_healthy: false,
+        }
+    }
+
+    action notify_round(self) -> State {
+        require self.published_wm > self.notified_wm;
+        let next_p0 = self.published_wm;
+        let next_p1 = if self.p1_healthy { self.published_wm } else { self.p1_indexed };
+        let all_ok = self.p1_healthy;
+        let next_notified = if !ADVANCE_NOTIFIED_ONLY_IF_ALL_OK || all_ok {
+            self.published_wm
+        } else {
+            self.notified_wm
+        };
+        Self {
+            ..self,
+            p0_indexed: next_p0,
+            p1_indexed: next_p1,
+            notified_wm: next_notified,
+        }
+    }
+
+    action p1_recovers(self) -> State {
+        require !self.p1_healthy;
+        Self {
+            ..self,
+            p1_healthy: true,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.notify_round(),
+            self.p1_recovers(),
+            self.stutter(),
+        }
+    }
+
+    fn notified_implies_all_partitions_informed(self) -> Bool {
+        self.notified_wm <= self.p0_indexed && self.notified_wm <= self.p1_indexed
+    }
+
+    fn shape(self) -> Bool {
+        self.published_wm == 5
+            && (self.notified_wm == 0 || self.notified_wm == 5)
+            && (self.p0_indexed == 0 || self.p0_indexed == 5)
+            && (self.p1_indexed == 0 || self.p1_indexed == 5)
+    }
+}
+
+model fixed {
+    const ADVANCE_NOTIFIED_ONLY_IF_ALL_OK = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::notified_implies_all_partitions_informed];
+    inductive = [State::notified_implies_all_partitions_informed, State::shape];
+    deadlock = false;
+}
+
+model partial_failure_marks_all_notified {
+    ..fixed;
+    const ADVANCE_NOTIFIED_ONLY_IF_ALL_OK = false;
+    expect = invariant(State::notified_implies_all_partitions_informed);
+}

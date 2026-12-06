@@ -218,7 +218,9 @@ export async function flushTelemetry(env: StorageEnv): Promise<void> {
     bufferedEvents = 0;
     return;
   }
-  if (flushInFlight !== null) {
+  // Serialize concurrent callers with a while-loop so multiple waiters cannot overlap RPCs
+  // once the prior flush settles (specs/telemetry-flush-reentrancy.spock).
+  while (flushInFlight !== null) {
     await flushInFlight;
   }
   const batch = drainBatch();

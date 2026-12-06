@@ -1,0 +1,89 @@
+// MCP CodemodeApi input validation & sandbox timeout rejection handling
+// (packages/fatedb/src/server/index.ts: #run & CodemodeApi).
+//
+// Two sandbox/agent boundary hazards:
+//   1. If `entry.run()` times out and later rejects without a `.catch()` attached, workerd surfaces
+//      an unhandled promise rejection.
+//   2. If `CodemodeApi.schema(undefined)` / `status(undefined)` / `entity(undefined, ...)` coerces
+//      non-string `graphId` via `String(graphId)`, it queries a bogus `"undefined"` graph instead
+//      of rejecting with 400.
+
+const GUARD_SANDBOX_AND_GRAPH_ID: Bool;
+
+struct State {
+    timed_out: Bool,
+    run_rejected_late: Bool,
+    unhandled_rejection: Bool,
+    non_string_graph_called: Bool,
+    coerced_to_bogus_graph: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            timed_out: false,
+            run_rejected_late: false,
+            unhandled_rejection: false,
+            non_string_graph_called: false,
+            coerced_to_bogus_graph: false,
+        }
+    }
+
+    action sandbox_times_out(self) -> State {
+        require !self.timed_out;
+        Self {
+            ..self,
+            timed_out: true,
+        }
+    }
+
+    action late_sandbox_rejects(self) -> State {
+        require self.timed_out && !self.run_rejected_late;
+        Self {
+            ..self,
+            run_rejected_late: true,
+            unhandled_rejection: !GUARD_SANDBOX_AND_GRAPH_ID,
+        }
+    }
+
+    action agent_passes_undefined_graph_id(self) -> State {
+        require !self.non_string_graph_called;
+        Self {
+            ..self,
+            non_string_graph_called: true,
+            coerced_to_bogus_graph: !GUARD_SANDBOX_AND_GRAPH_ID,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.sandbox_times_out(),
+            self.late_sandbox_rejects(),
+            self.agent_passes_undefined_graph_id(),
+            self.stutter(),
+        }
+    }
+
+    fn sandbox_boundary_safe(self) -> Bool {
+        !self.unhandled_rejection && !self.coerced_to_bogus_graph
+    }
+}
+
+model fixed {
+    const GUARD_SANDBOX_AND_GRAPH_ID = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::sandbox_boundary_safe];
+    inductive = [State::sandbox_boundary_safe];
+    deadlock = false;
+}
+
+model unguarded_sandbox_and_coercion {
+    ..fixed;
+    const GUARD_SANDBOX_AND_GRAPH_ID = false;
+    expect = invariant(State::sandbox_boundary_safe);
+}

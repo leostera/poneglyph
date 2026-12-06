@@ -1,0 +1,87 @@
+// Partition 0 growth era cap during shard handoff
+// (packages/fatedb/src/storage/partition.ts: capFor).
+//
+// Partition 0 installed Era 2 starting at `since = 5` (adding Partition 1). A shard still on Era 1
+// calls `p0.handoff(...)` while Partition 1 already accepted write `w1` in epoch 5:
+//   - `CAP_AT_ERA_SINCE_MINUS_ONE = false`: Partition 0 reports `covered = 6`, allowing the Era 1
+//     shard to advance the graph watermark to 6 without ever polling Partition 1, permanently
+//     hiding `w1` from snapshot reads!
+//   - `CAP_AT_ERA_SINCE_MINUS_ONE = true`: Partition 0 caps `covered <= since - 1 = 4` for any
+//     shard whose layout predates Era 2, ensuring watermark never passes 4 until the shard polls
+//     Partition 1.
+
+const CAP_AT_ERA_SINCE_MINUS_ONE: Bool;
+
+struct State {
+    era2_since: Int,
+    shard_knows_era2: Bool,
+    p1_has_w1_at_ep5: Bool,
+    shard_indexed_p1: Bool,
+    graph_wm: Int,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            era2_since: 5,
+            shard_knows_era2: false,
+            p1_has_w1_at_ep5: true,
+            shard_indexed_p1: false,
+            graph_wm: 4,
+        }
+    }
+
+    action shard_era1_handoff_p0(self) -> State {
+        require !self.shard_knows_era2;
+        let reported_covered = if CAP_AT_ERA_SINCE_MINUS_ONE { self.era2_since - 1 } else { 6 };
+        Self {
+            ..self,
+            shard_knows_era2: true,
+            graph_wm: if reported_covered > self.graph_wm { reported_covered } else { self.graph_wm },
+        }
+    }
+
+    action shard_era2_handoff_both(self) -> State {
+        require self.shard_knows_era2 && !self.shard_indexed_p1;
+        Self {
+            ..self,
+            shard_indexed_p1: true,
+            graph_wm: 6,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.shard_era1_handoff_p0(),
+            self.shard_era2_handoff_both(),
+            self.stutter(),
+        }
+    }
+
+    fn watermark_never_passes_unpolled_era2(self) -> Bool {
+        self.graph_wm >= self.era2_since ==> self.shard_indexed_p1
+    }
+
+    fn shape(self) -> Bool {
+        self.era2_since == 5 && self.graph_wm >= 4 && self.graph_wm <= 6
+    }
+}
+
+model fixed {
+    const CAP_AT_ERA_SINCE_MINUS_ONE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::watermark_never_passes_unpolled_era2];
+    inductive = [State::watermark_never_passes_unpolled_era2, State::shape];
+    deadlock = false;
+}
+
+model uncapped_handoff_skips_new_partition {
+    ..fixed;
+    const CAP_AT_ERA_SINCE_MINUS_ONE = false;
+    expect = invariant(State::watermark_never_passes_unpolled_era2);
+}

@@ -1,0 +1,92 @@
+// IndexShardDO.split() child adoption when the moved half has 0 segments
+// (packages/fatedb/src/storage/shard.ts & storage/root.ts).
+//
+// A shard splits into left (kept) and right (moved) halves. Even when the moved half currently
+// owns 0 segments (all facts happened to hash into the left half's buckets):
+//   - `ADOPT_EMPTY_CHILD = false`: skipping `adopt()` leaves the child shard unreported in
+//     `GraphRootDO.shards`, blocking `graphWatermark` from ever advancing past `published`!
+//   - `ADOPT_EMPTY_CHILD = true`: `split()` always calls `adopt()` on the child (which immediately
+//     calls `report()`), so the child joins `GraphRootDO.shards` and watermark continues advancing.
+
+const ADOPT_EMPTY_CHILD: Bool;
+
+struct State {
+    split_done: Bool,
+    child_reported: Bool,
+    left_wm: Int,
+    child_wm: Int,
+    graph_wm: Int,
+    watermark_stalled: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            split_done: false,
+            child_reported: false,
+            left_wm: 1,
+            child_wm: 0,
+            graph_wm: 1,
+            watermark_stalled: false,
+        }
+    }
+
+    action perform_split_empty_right(self) -> State {
+        require !self.split_done;
+        Self {
+            ..self,
+            split_done: true,
+            child_reported: ADOPT_EMPTY_CHILD,
+            child_wm: if ADOPT_EMPTY_CHILD { 1 } else { 0 },
+        }
+    }
+
+    action both_flush_to_wm2(self) -> State {
+        require self.split_done && self.left_wm == 1;
+        let next_child_wm = if self.child_reported { 2 } else { 0 };
+        let next_graph_wm = if self.child_reported { 2 } else { self.graph_wm };
+        Self {
+            ..self,
+            left_wm: 2,
+            child_wm: next_child_wm,
+            graph_wm: next_graph_wm,
+            watermark_stalled: next_graph_wm < 2,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.perform_split_empty_right(),
+            self.both_flush_to_wm2(),
+            self.stutter(),
+        }
+    }
+
+    fn empty_child_never_stalls_watermark(self) -> Bool {
+        !self.watermark_stalled
+    }
+
+    fn shape(self) -> Bool {
+        self.left_wm >= 1 && self.left_wm <= 2
+            && (ADOPT_EMPTY_CHILD ==> (self.split_done ==> self.child_reported))
+    }
+}
+
+model fixed {
+    const ADOPT_EMPTY_CHILD = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::empty_child_never_stalls_watermark];
+    inductive = [State::empty_child_never_stalls_watermark, State::shape];
+    deadlock = false;
+}
+
+model skipping_empty_child_stalls_watermark {
+    ..fixed;
+    const ADOPT_EMPTY_CHILD = false;
+    expect = invariant(State::empty_child_never_stalls_watermark);
+}

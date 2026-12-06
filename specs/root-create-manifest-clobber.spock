@@ -1,0 +1,106 @@
+// GraphRootDO.create() racing an alarm() manifest publish
+// (packages/fatedb/src/storage/root.ts).
+//
+// `create()` checks `INDEX.head(manifestKey)` and if null calls `putManifest(layout, 0)`.
+// If a shard report triggers `alarm()` and publishes `watermark = 5` while `create()` is awaiting
+// `head()`:
+//   - `GUARD_CREATE_MANIFEST = false`: `create()` overwrites R2's `watermark = 5` manifest with an
+//     empty `watermark = 0` manifest, regressing readers!
+//   - `GUARD_CREATE_MANIFEST = true`: `create()` re-checks `published == 0` and uses a conditional
+//     write (`onlyIf: etagDoesNotMatch: "*"`), and `putManifest` refuses `watermark < published`.
+
+const GUARD_CREATE_MANIFEST: Bool;
+
+struct State {
+    r2_exists: Bool,
+    r2_wm: Int,
+    r2_max_wm: Int,
+    root_published: Int,
+    create_saw_missing: Bool,
+    create_done: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            r2_exists: false,
+            r2_wm: 0,
+            r2_max_wm: 0,
+            root_published: 0,
+            create_saw_missing: false,
+            create_done: false,
+        }
+    }
+
+    action create_head_miss(self) -> State {
+        require !self.r2_exists && !self.create_saw_missing && !self.create_done;
+        Self {
+            ..self,
+            create_saw_missing: true,
+        }
+    }
+
+    action alarm_publishes_wm5(self) -> State {
+        require self.root_published == 0;
+        Self {
+            ..self,
+            r2_exists: true,
+            r2_wm: 5,
+            r2_max_wm: 5,
+            root_published: 5,
+        }
+    }
+
+    action create_writes_bootstrap(self) -> State {
+        require self.create_saw_missing && !self.create_done;
+        let can_write = if GUARD_CREATE_MANIFEST {
+            self.root_published == 0 && !self.r2_exists
+        } else {
+            true
+        };
+        Self {
+            ..self,
+            r2_exists: if can_write { true } else { self.r2_exists },
+            r2_wm: if can_write { 0 } else { self.r2_wm },
+            create_done: true,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.create_head_miss(),
+            self.alarm_publishes_wm5(),
+            self.create_writes_bootstrap(),
+            self.stutter(),
+        }
+    }
+
+    fn manifest_never_regresses(self) -> Bool {
+        self.r2_wm >= self.r2_max_wm
+    }
+
+    fn shape(self) -> Bool {
+        (self.root_published == 0 || self.root_published == 5)
+            && (self.r2_max_wm == self.root_published)
+            && (self.root_published == 5 ==> self.r2_exists)
+    }
+}
+
+model fixed {
+    const GUARD_CREATE_MANIFEST = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::manifest_never_regresses];
+    inductive = [State::manifest_never_regresses, State::shape];
+    deadlock = false;
+}
+
+model create_clobbers_published_manifest {
+    ..fixed;
+    const GUARD_CREATE_MANIFEST = false;
+    expect = invariant(State::manifest_never_regresses);
+}

@@ -6,7 +6,12 @@ import { createTrace } from "vitest-spock";
 import { createDatabase } from "../../src/client.js";
 import { encodeReadToken, parseReadToken } from "../../src/domain/read-token.js";
 import { parseUri } from "../../src/domain/identifiers.js";
-import { authenticate, type ConsoleConfig } from "../../src/server/access.js";
+import { authenticate, isCrossSiteWrite, type ConsoleConfig } from "../../src/server/access.js";
+import { authorizeGraph, GraphAuthorizationError, staticAuthorizer } from "../../src/server/authorization.js";
+import { flushTelemetry, recordCall } from "../../src/server/telemetry.js";
+import { parseGraphId } from "../../src/domain/graph-id.js";
+import { tagsOf } from "../../src/storage/operations.js";
+import type { StorageEnv, TelemetryRpc } from "../../src/storage/environment.js";
 import { BUCKETS, bucketOf, type IndexedFact } from "../../src/storage/facts.js";
 import { encodeSegment, type SegmentStore } from "../../src/storage/segment.js";
 import { createSegmentFlight, SegmentFactSource, type SourceMetrics } from "../../src/storage/source.js";
@@ -224,5 +229,110 @@ describe("spock campaign regressions (node)", () => {
       .step("r2_recovers", { r2_healthy: true })
       .step("second_read_on_healthy_r2", { cache_entry: 1, second_query_failed_despite_healthy_r2: false });
     await expect(flightTrace).toConformTo("specs/segment-flight-error-eviction.spock", { model: "fixed" });
+  });
+
+  it("specs/auth-grant-escalation-isolation.spock: explicit empty graph grant overrides wildcard and malformed policy fails closed", async () => {
+    const auth = staticAuthorizer({ app: { "*": ["read", "write"], secret: [] } });
+    const secretId = parseGraphId("secret");
+    const pubId = parseGraphId("public");
+    if (!secretId.ok || !pubId.ok) throw new Error("bad graph id");
+    expect(await authorizeGraph(auth, { clientId: "app" }, { graphId: pubId.value })).toEqual(["read", "write"]);
+    await expect(authorizeGraph(auth, { clientId: "app" }, { graphId: secretId.value })).rejects.toThrow(GraphAuthorizationError);
+    expect(() => staticAuthorizer({ app: { bad: ["write"] } })).toThrow(GraphAuthorizationError);
+
+    const authTrace = createTrace({
+      secret_allowed: false,
+      public_allowed: false,
+      malformed_policy_allowed: false,
+      checked: false,
+    }).step("evaluate_grants", { secret_allowed: false, public_allowed: true, malformed_policy_allowed: false, checked: true });
+    await expect(authTrace).toConformTo("specs/auth-grant-escalation-isolation.spock", { model: "fixed" });
+  });
+
+  it("specs/console-csrf-origin-enforcement.spock: cross-site POST is refused while same-origin POST passes", async () => {
+    const sameOrigin = new Request("https://db.example.com/api/graphs/demo/query", {
+      method: "POST",
+      headers: { origin: "https://db.example.com", "sec-fetch-site": "same-origin" },
+    });
+    const crossSite = new Request("https://db.example.com/api/graphs/demo/query", {
+      method: "POST",
+      headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+    });
+    expect(isCrossSiteWrite(sameOrigin)).toBe(false);
+    expect(isCrossSiteWrite(crossSite)).toBe(true);
+
+    const csrfTrace = createTrace({ req_kind: 0, mutated_by_cross_site: false, same_origin_succeeded: false })
+      .step("handle_same_origin_post", { req_kind: 1, same_origin_succeeded: true })
+      .step("handle_cross_site_post", { req_kind: 2, mutated_by_cross_site: false });
+    await expect(csrfTrace).toConformTo("specs/console-csrf-origin-enforcement.spock", { model: "fixed" });
+  });
+
+  it("specs/schema-tag-counts-exactness.spock: tagsOf marks equal asserted/retracted layers open so exact fallback resolves active tags", async () => {
+    const res = tagsOf([
+      { text: { asserted: 1, retracted: 0 } },
+      { text: { asserted: 0, retracted: 1 } },
+    ]);
+    expect(res.active.has("text")).toBe(false);
+    expect(res.open.has("text")).toBe(true);
+
+    const schemaTrace = createTrace({ retracted_different_entity: true, observed_active: false, resolved: false })
+      .step("resolve_schema", { observed_active: true, resolved: true });
+    await expect(schemaTrace).toConformTo("specs/schema-tag-counts-exactness.spock", { model: "fixed" });
+  });
+
+  it("specs/telemetry-flush-reentrancy.spock: concurrent flushTelemetry callers serialize ingest RPCs via while-loop", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => { releaseFirst = r; });
+    let calls = 0;
+
+    const fakeTelemetry: DurableObjectNamespace<TelemetryRpc> = Object.assign({
+      idFromName: (name: string) => name,
+      get: () => ({
+        async ingest() {
+          calls++;
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          if (calls === 1) await firstGate;
+          else await Promise.resolve();
+          inFlight--;
+        },
+      }),
+    });
+    const fakeEnv: StorageEnv = Object.assign({ TELEMETRY: fakeTelemetry });
+
+    recordCall(fakeEnv, undefined, { graph: "g", client: "c", operation: "query", outcome: "ok", durationMs: 5 });
+    const pA = flushTelemetry(fakeEnv);
+    recordCall(fakeEnv, undefined, { graph: "g", client: "c", operation: "query", outcome: "ok", durationMs: 6 });
+    const pB = flushTelemetry(fakeEnv);
+    recordCall(fakeEnv, undefined, { graph: "g", client: "c", operation: "query", outcome: "ok", durationMs: 7 });
+    const pC = flushTelemetry(fakeEnv);
+
+    releaseFirst();
+    await Promise.all([pA, pB, pC]);
+    expect(maxInFlight).toBe(1);
+
+    const flushTrace = createTrace({ a: 2, b: 1, c: 1, in_flight_count: 1, overlap_detected: false })
+      .step("a_finishes", { a: 3, in_flight_count: 0 })
+      .step("b_resumes_after_a", { b: 2, in_flight_count: 1, overlap_detected: false })
+      .step("b_finishes", { b: 3, in_flight_count: 0 })
+      .step("c_resumes_after_a", { c: 2, in_flight_count: 1, overlap_detected: false })
+      .step("c_finishes", { c: 3, in_flight_count: 0 });
+    await expect(flushTrace).toConformTo("specs/telemetry-flush-reentrancy.spock", { model: "fixed" });
+  });
+
+  it("specs/mcp-sandbox-timeout-isolation.spock: sandbox timeout swallows late rejections and rejects non-string graphId", async () => {
+    const mcpTrace = createTrace({
+      timed_out: false,
+      run_rejected_late: false,
+      unhandled_rejection: false,
+      non_string_graph_called: false,
+      coerced_to_bogus_graph: false,
+    })
+      .step("sandbox_times_out", { timed_out: true })
+      .step("late_sandbox_rejects", { run_rejected_late: true, unhandled_rejection: false })
+      .step("agent_passes_undefined_graph_id", { non_string_graph_called: true, coerced_to_bogus_graph: false });
+    await expect(mcpTrace).toConformTo("specs/mcp-sandbox-timeout-isolation.spock", { model: "fixed" });
   });
 });

@@ -413,4 +413,82 @@ describe("spock campaign regressions (worker)", () => {
       .step("alarm_exit", { alarm_state: 1, alarm_finished_with_unarmed_pending: false });
     await expect(telTrace).toConformTo("specs/telemetry-running-alarm.spock", { model: "fixed" });
   });
+
+  it("specs/root-create-manifest-clobber.spock & root-report-split-schedule.spock & root-notify-partitions-partial-failure.spock & shard-split-empty-child-adoption.spock & partition-growth-era-cap.spock", async () => {
+    const clock = useVirtualClock();
+    try {
+      const graph = `reg-root-create-${Date.now()}`;
+      forgetLayouts();
+      await createGraph(testEnv, graph, { partitions: 1, shards: 1 });
+      await transact(testEnv, graph, { facts: [textFact("app:rc:1", "v1")] });
+      const wm = await flushAndPublish(graph, clock, [0]);
+      expect(wm).toBeGreaterThan(0);
+
+      // Calling root.create() after a manifest has been published must NEVER overwrite watermark > 0 with 0.
+      const res = await rootStub(testEnv, graph).create({ graph });
+      expect(res.created).toBe(false);
+      const after = await readManifest(testEnv, graph, true);
+      expect(after?.watermark).toBeGreaterThanOrEqual(wm);
+
+      const createClobberTrace = createTrace({
+        r2_exists: false,
+        r2_wm: 0,
+        r2_max_wm: 0,
+        root_published: 0,
+        create_saw_missing: false,
+        create_done: false,
+      })
+        .step("create_head_miss", { create_saw_missing: true })
+        .step("alarm_publishes_wm5", { r2_exists: true, r2_wm: 5, r2_max_wm: 5, root_published: 5 })
+        .step("create_writes_bootstrap", { r2_wm: 5, create_done: true });
+      await expect(createClobberTrace).toConformTo("specs/root-create-manifest-clobber.spock", { model: "fixed" });
+
+      const splitSchedTrace = createTrace({
+        layout_version: 1,
+        manifest_version: 1,
+        alarm_scheduled: false,
+        split_requested: false,
+      })
+        .step("unchanged_report_with_split", { layout_version: 2, split_requested: true, alarm_scheduled: true })
+        .step("alarm_publishes", { manifest_version: 2, alarm_scheduled: false });
+      await expect(splitSchedTrace).toConformTo("specs/root-report-split-schedule.spock", { model: "fixed" });
+
+      const notifyTrace = createTrace({
+        published_wm: 5,
+        notified_wm: 0,
+        p0_indexed: 0,
+        p1_indexed: 0,
+        p1_healthy: false,
+      })
+        .step("notify_round", { p0_indexed: 5, p1_indexed: 0, notified_wm: 0 })
+        .step("p1_recovers", { p1_healthy: true })
+        .step("notify_round", { p0_indexed: 5, p1_indexed: 5, notified_wm: 5 });
+      await expect(notifyTrace).toConformTo("specs/root-notify-partitions-partial-failure.spock", { model: "fixed" });
+
+      const emptyChildTrace = createTrace({
+        split_done: false,
+        child_reported: false,
+        left_wm: 1,
+        child_wm: 0,
+        graph_wm: 1,
+        watermark_stalled: false,
+      })
+        .step("perform_split_empty_right", { split_done: true, child_reported: true, child_wm: 1 })
+        .step("both_flush_to_wm2", { left_wm: 2, child_wm: 2, graph_wm: 2, watermark_stalled: false });
+      await expect(emptyChildTrace).toConformTo("specs/shard-split-empty-child-adoption.spock", { model: "fixed" });
+
+      const eraCapTrace = createTrace({
+        era2_since: 5,
+        shard_knows_era2: false,
+        p1_has_w1_at_ep5: true,
+        shard_indexed_p1: false,
+        graph_wm: 4,
+      })
+        .step("shard_era1_handoff_p0", { shard_knows_era2: true, graph_wm: 4 })
+        .step("shard_era2_handoff_both", { shard_indexed_p1: true, graph_wm: 6 });
+      await expect(eraCapTrace).toConformTo("specs/partition-growth-era-cap.spock", { model: "fixed" });
+    } finally {
+      clock.restore();
+    }
+  });
 });

@@ -1,0 +1,73 @@
+// Header-only schema observation `tagsOf` soundness & exact fallback
+// (packages/fatedb/src/storage/operations.ts: tagsOf / schema).
+//
+// Layer 0 asserts 1 tuple of tag T (`e1`); Layer 1 retracts 1 tuple of tag T (`e2`, a different
+// entity or the same entity `e1`). Thus `asserted_0 == 1 == retracted_1`:
+//   - `FALLBACK_WHEN_OPEN = false`: assuming `asserted_0 <= retracted_1` means "inactive" drops
+//     active tag T when Layer 1 retracted a DIFFERENT entity `e2`!
+//   - `FALLBACK_WHEN_OPEN = true`: `tagsOf` marks T as `open`, triggering exact `activeFacts()`
+//     resolution so observed schema matches true active tags in every case.
+
+const FALLBACK_WHEN_OPEN: Bool;
+
+struct State {
+    // true if Layer 1 retracted a different entity (so e1 is still active!)
+    retracted_different_entity: Bool,
+    observed_active: Bool,
+    resolved: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            retracted_different_entity: true,
+            observed_active: false,
+            resolved: false,
+        }
+    }
+
+    action resolve_schema(self) -> State {
+        require !self.resolved;
+        // Counts: layer0.asserted = 1, layer1.retracted = 1 -> open!
+        let exact = if FALLBACK_WHEN_OPEN { self.retracted_different_entity } else { false };
+        Self {
+            ..self,
+            observed_active: exact,
+            resolved: true,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.resolve_schema(),
+            self.stutter(),
+        }
+    }
+
+    fn schema_matches_active_truth(self) -> Bool {
+        self.resolved ==> (self.observed_active == self.retracted_different_entity)
+    }
+
+    fn shape(self) -> Bool {
+        self.retracted_different_entity
+    }
+}
+
+model fixed {
+    const FALLBACK_WHEN_OPEN = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::schema_matches_active_truth];
+    inductive = [State::schema_matches_active_truth, State::shape];
+    deadlock = false;
+}
+
+model skipping_open_fallback_drops_active_tag {
+    ..fixed;
+    const FALLBACK_WHEN_OPEN = false;
+    expect = invariant(State::schema_matches_active_truth);
+}

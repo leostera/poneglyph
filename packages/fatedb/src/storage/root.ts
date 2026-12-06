@@ -223,7 +223,11 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
   async create(input: Readonly<{ graph: string; partitions?: number; shards?: number }>): Promise<Readonly<{ layout: Layout; created: boolean }>> {
     const created = this.current === null;
     const layout = await this.layout(input);
-    if ((await this.env.INDEX.head(manifestKey(input.graph))) === null) await this.putManifest(layout, 0);
+    // Only bootstrap an empty manifest when nothing has been published yet, using a conditional
+    // R2 PUT so a concurrent alarm() manifest publish is never overwritten (specs/root-create-manifest-clobber.spock).
+    if (this.publish.published === 0 && (await this.env.INDEX.head(manifestKey(input.graph))) === null && this.publish.published === 0) {
+      await this.putManifest(this.requireLayout(), 0, true);
+    }
     return { layout, created };
   }
 
@@ -231,6 +235,7 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     this.remember(input.graph);
     const layout = this.current;
     if (layout === null) throw new Error(`root of ${input.graph} was reported to before it had a layout`);
+    const versionBefore = layout.version;
     const prior = this.shards.get(input.leaf.prefix);
     const seq = input.seq ?? 0;
     // A late report: from before a split, or older than the last.
@@ -249,10 +254,13 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     this.counters.reports++;
     if (input.load !== undefined) this.considerGrowth(input.load);
     if (input.split === true) this.considerSplit(input.leaf);
+    const latestLayout = this.requireLayout();
+    const layoutChanged = latestLayout.version !== versionBefore;
     const needsPublish = !unchanged
+      || layoutChanged
       || this.publish.manifests === 0
       || (this.publish.manifestedSeq.get(input.leaf.prefix) ?? 0) < seq
-      || this.graphWatermark(layout) > this.publish.published;
+      || this.graphWatermark(latestLayout) > this.publish.published;
     if (needsPublish) {
       if (this.publish.running !== null) this.publish.running.reported = true;
       else if (!this.publish.scheduled) await this.schedule(Math.max(Date.now(), this.publish.lastManifestAt + MANIFEST_GAP_MS));
@@ -463,7 +471,8 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     return buckets;
   }
 
-  private async putManifest(layout: Layout, watermark: number): Promise<void> {
+  private async putManifest(layout: Layout, watermark: number, onlyIfAbsent = false): Promise<void> {
+    if (watermark < this.publish.published) return;
     const included = new Map<number, number>();
     for (const leaf of layout.shards) {
       const state = this.shards.get(leaf.prefix);
@@ -474,7 +483,11 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
       graph, partitions: partitionCount(layout), shards: layout.shards.length, watermark,
       buckets: this.manifestBuckets(layout), updatedAt: Date.now(),
     };
-    await this.env.INDEX.put(manifestKey(graph), JSON.stringify(manifest), { httpMetadata: { contentType: "application/json" } });
+    const putResult = await this.env.INDEX.put(manifestKey(graph), JSON.stringify(manifest), {
+      httpMetadata: { contentType: "application/json" },
+      ...(onlyIfAbsent ? { onlyIf: { etagDoesNotMatch: "*" } } : {}),
+    });
+    if (putResult === null) return;
     for (const [prefix, seq] of included) {
       this.publish.manifestedSeq.set(prefix, Math.max(this.publish.manifestedSeq.get(prefix) ?? 0, seq));
     }
@@ -597,10 +610,15 @@ export class GraphRootDO extends DurableObject<StorageEnv> implements RootRpc {
     this.publish.lastNotifyAt = Date.now();
     const t0 = Date.now();
     this.ctx.waitUntil((async () => {
+      let allOk = true;
       for (let from = 0; from < n; from += NOTIFY_BATCH) {
-        await Promise.allSettled(Array.from({ length: Math.min(NOTIFY_BATCH, n - from) }, (_, i) => partitionStub(this.env, graph, from + i).watermark({ watermark: w })));
+        const results = await Promise.allSettled(
+          Array.from({ length: Math.min(NOTIFY_BATCH, n - from) }, (_, i) => partitionStub(this.env, graph, from + i).watermark({ watermark: w })),
+        );
+        if (results.some((r) => r.status === "rejected")) allOk = false;
       }
-      this.publish.notified = Math.max(this.publish.notified, w);
+      // Only advance `notified` when every partition received `w` so failed notifications retry (specs/root-notify-partitions-partial-failure.spock).
+      if (allOk) this.publish.notified = Math.max(this.publish.notified, w);
       this.counters.notifyRounds++;
       this.counters.lastNotifyMs = Date.now() - t0;
     })().finally(() => (this.publish.notifying = false)));

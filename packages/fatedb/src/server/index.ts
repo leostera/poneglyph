@@ -374,8 +374,11 @@ export default class FateDBService extends WorkerEntrypoint<ServiceEnv> {
       const timeout = new Promise<RunResult>((resolve) => {
         timer = setTimeout(() => resolve({ ok: false, error: `the code ran for more than ${RUN_TIMEOUT_MS / 1000} s`, logs: [] }), RUN_TIMEOUT_MS);
       });
+      const runPromise = entry.run();
+      // Swallow any late rejection if timeout wins Promise.race (specs/mcp-sandbox-timeout-isolation.spock).
+      void runPromise.catch(() => undefined);
       try {
-        return finish(await Promise.race([entry.run(), timeout]));
+        return finish(await Promise.race([runPromise, timeout]));
       } finally {
         clearTimeout(timer);
       }
@@ -447,34 +450,37 @@ export class CodemodeApi extends WorkerEntrypoint<ServiceEnv> {
   }
   schema(graphId: unknown) {
     return forAgents(async () => {
+      if (typeof graphId !== "string") throw new GraphError(400, "graph id must be a string");
       const started = performance.now();
       const client = this.#client();
-      const graph = String(graphId);
       try {
-        const answer = await observedSchema(this.env, client, graph);
-        recordCall(this.env, this.ctx, { graph, client, operation: "getSchema", outcome: "ok", durationMs: performance.now() - started });
+        const answer = await observedSchema(this.env, client, graphId);
+        recordCall(this.env, this.ctx, { graph: graphId, client, operation: "getSchema", outcome: "ok", durationMs: performance.now() - started });
         return answer;
       } catch (error) {
-        recordCall(this.env, this.ctx, { graph, client, operation: "getSchema", outcome: outcomeOfError(error), durationMs: performance.now() - started });
+        recordCall(this.env, this.ctx, { graph: graphId, client, operation: "getSchema", outcome: outcomeOfError(error), durationMs: performance.now() - started });
         throw error;
       }
     });
   }
   status(graphId: unknown) {
-    return forAgents(() => graphDetail(this.env, this.#client(), String(graphId)));
+    return forAgents(async () => {
+      if (typeof graphId !== "string") throw new GraphError(400, "graph id must be a string");
+      return graphDetail(this.env, this.#client(), graphId);
+    });
   }
   entity(graphId: unknown, entity: unknown) {
     return forAgents(async () => {
+      if (typeof graphId !== "string") throw new GraphError(400, "graph id must be a string");
       const started = performance.now();
       const client = this.#client();
-      const graph = String(graphId);
       try {
         if (typeof entity !== "string") throw new GraphError(400, "entity(id) takes an entity id");
-        const described = await describeEntity(this.env, client, graph, entity);
-        recordCall(this.env, this.ctx, { graph, client, operation: "entity", outcome: "ok", durationMs: performance.now() - started });
+        const described = await describeEntity(this.env, client, graphId, entity);
+        recordCall(this.env, this.ctx, { graph: graphId, client, operation: "entity", outcome: "ok", durationMs: performance.now() - started });
         return { ...described, facts: described.facts.map((fact) => ({ field: fact.field, value: toValue(fact.value) })) };
       } catch (error) {
-        recordCall(this.env, this.ctx, { graph, client, operation: "entity", outcome: outcomeOfError(error), durationMs: performance.now() - started });
+        recordCall(this.env, this.ctx, { graph: graphId, client, operation: "entity", outcome: outcomeOfError(error), durationMs: performance.now() - started });
         throw error;
       }
     });

@@ -1,0 +1,124 @@
+// Isolate telemetry flusher concurrency serialization
+// (packages/fatedb/src/server/telemetry.ts: flushTelemetry).
+//
+// Two callers B and C await an in-flight flush A. When A finishes:
+//   - `WHILE_LOOP_IN_FLIGHT = false`: an `if (flushInFlight !== null) await flushInFlight;` lets
+//     both B and C enter `stub.ingest(...)` concurrently, sending overlapping RPCs and clobbering
+//     `flushInFlight`!
+//   - `WHILE_LOOP_IN_FLIGHT = true`: `while (flushInFlight !== null) await flushInFlight;`
+//     guarantees at most one `stub.ingest(...)` RPC is in flight per isolate at any instant.
+
+const WHILE_LOOP_IN_FLIGHT: Bool;
+
+struct State {
+    // 0 = idle, 1 = waiting, 2 = running_rpc, 3 = done
+    a: Int,
+    b: Int,
+    c: Int,
+    in_flight_count: Int,
+    overlap_detected: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            a: 2,
+            b: 1,
+            c: 1,
+            in_flight_count: 1,
+            overlap_detected: false,
+        }
+    }
+
+    action a_finishes(self) -> State {
+        require self.a == 2;
+        Self {
+            ..self,
+            a: 3,
+            in_flight_count: self.in_flight_count - 1,
+        }
+    }
+
+    action b_resumes_after_a(self) -> State {
+        require self.a == 3 && self.b == 1;
+        require !WHILE_LOOP_IN_FLIGHT || self.in_flight_count == 0;
+        let next_count = self.in_flight_count + 1;
+        Self {
+            ..self,
+            b: 2,
+            in_flight_count: next_count,
+            overlap_detected: self.overlap_detected || next_count > 1,
+        }
+    }
+
+    action c_resumes_after_a(self) -> State {
+        require self.a == 3 && self.c == 1;
+        require !WHILE_LOOP_IN_FLIGHT || self.in_flight_count == 0;
+        let next_count = self.in_flight_count + 1;
+        Self {
+            ..self,
+            c: 2,
+            in_flight_count: next_count,
+            overlap_detected: self.overlap_detected || next_count > 1,
+        }
+    }
+
+    action b_finishes(self) -> State {
+        require self.b == 2;
+        Self {
+            ..self,
+            b: 3,
+            in_flight_count: self.in_flight_count - 1,
+        }
+    }
+
+    action c_finishes(self) -> State {
+        require self.c == 2;
+        Self {
+            ..self,
+            c: 3,
+            in_flight_count: self.in_flight_count - 1,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.a_finishes(),
+            self.b_resumes_after_a(),
+            self.c_resumes_after_a(),
+            self.b_finishes(),
+            self.c_finishes(),
+            self.stutter(),
+        }
+    }
+
+    fn at_most_one_ingest_in_flight(self) -> Bool {
+        !self.overlap_detected && self.in_flight_count <= 1
+    }
+
+    fn shape(self) -> Bool {
+        self.a >= 2 && self.a <= 3
+            && self.b >= 1 && self.b <= 3
+            && self.c >= 1 && self.c <= 3
+            && self.in_flight_count == (if self.a == 2 { 1 } else { 0 }) + (if self.b == 2 { 1 } else { 0 }) + (if self.c == 2 { 1 } else { 0 })
+    }
+}
+
+model fixed {
+    const WHILE_LOOP_IN_FLIGHT = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::at_most_one_ingest_in_flight];
+    inductive = [State::at_most_one_ingest_in_flight, State::shape];
+    deadlock = false;
+}
+
+model if_check_allows_concurrent_flushes {
+    ..fixed;
+    const WHILE_LOOP_IN_FLIGHT = false;
+    expect = invariant(State::at_most_one_ingest_in_flight);
+}

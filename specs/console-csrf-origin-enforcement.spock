@@ -1,0 +1,79 @@
+// Console CSRF enforcement on state-changing requests behind Cloudflare Access
+// (packages/fatedb/src/server/access.ts: isCrossSiteWrite).
+//
+// Even when a browser carries a valid Access cookie, a cross-site page issuing a state-changing
+// POST/PUT/DELETE request sends a foreign `Origin` or `Sec-Fetch-Site: cross-site`:
+//   - `REFUSE_CROSS_SITE_WRITE = false`: cross-site POST mutates the console (e.g. creates a graph
+//     or replays a projection) using the viewer's ambient Access session!
+//   - `REFUSE_CROSS_SITE_WRITE = true`: any non-safe method with foreign Origin or non-same-origin
+//     Sec-Fetch-Site is refused with 403 before reaching console API handlers.
+
+const REFUSE_CROSS_SITE_WRITE: Bool;
+
+struct State {
+    // 0 = none, 1 = same_origin_post, 2 = cross_site_post
+    req_kind: Int,
+    mutated_by_cross_site: Bool,
+    same_origin_succeeded: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            req_kind: 0,
+            mutated_by_cross_site: false,
+            same_origin_succeeded: false,
+        }
+    }
+
+    action handle_same_origin_post(self) -> State {
+        Self {
+            ..self,
+            req_kind: 1,
+            same_origin_succeeded: true,
+        }
+    }
+
+    action handle_cross_site_post(self) -> State {
+        Self {
+            ..self,
+            req_kind: 2,
+            mutated_by_cross_site: self.mutated_by_cross_site || !REFUSE_CROSS_SITE_WRITE,
+        }
+    }
+
+    action stutter(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.handle_same_origin_post(),
+            self.handle_cross_site_post(),
+            self.stutter(),
+        }
+    }
+
+    fn no_cross_site_mutation(self) -> Bool {
+        !self.mutated_by_cross_site
+    }
+
+    fn shape(self) -> Bool {
+        self.req_kind >= 0 && self.req_kind <= 2
+    }
+}
+
+model fixed {
+    const REFUSE_CROSS_SITE_WRITE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_cross_site_mutation];
+    inductive = [State::no_cross_site_mutation, State::shape];
+    deadlock = false;
+}
+
+model csrf_post_mutates_console {
+    ..fixed;
+    const REFUSE_CROSS_SITE_WRITE = false;
+    expect = invariant(State::no_cross_site_mutation);
+}
