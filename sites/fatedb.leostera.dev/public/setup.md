@@ -17,9 +17,31 @@ Before asking the user anything, inspect the current repository so your question
 
 ---
 
-## Step 2 — Ask the user these setup questions in one concise batch
+## Step 2 — Ask to scan the app's data model (and check graph fit)
 
-Present what you detected (package manager + any existing Workers) and ask the user to confirm:
+Present what you detected in Step 1 (package manager + any existing Workers) and **ask the user first**:
+
+- *"Would you like me to scan your app's existing data model (SQL/D1 schemas, ORM models, Durable Object/KV state, and domain types) to see whether it's graph-shaped and propose a FateDB migration plan?"*
+
+### If the user says yes:
+1. Scan the repo's schemas, migrations, ORM models (Drizzle/Prisma/Kysely/SQLite), DO/KV storage layouts, and domain types.
+2. Assess honestly how graph-shaped the data model is:
+   - **Strong graph fit:** many-to-many join tables, recursive/hierarchical links, entity-attribute-value (EAV) or sparse JSONB columns, agent memory/context, knowledge catalogs, code/dependency graphs, provenance/audit trails, or permission graphs.
+   - **Partial fit:** recommend moving only the graph-shaped domain to FateDB while keeping strictly tabular/transactional ledgers or large binary blobs in D1/R2.
+   - **Not graph-shaped:** say so plainly, explain why, and ask if they want FateDB for a new graph-shaped feature instead.
+3. For the graph-shaped parts, present a concrete migration proposal before making changes:
+   - **Entity & field mapping:** map existing tables/IDs to canonical entity URIs (e.g. `app:user:<id>`), columns to typed fields (`text`, `number`, `decimal`, `boolean`, `date_time`), and foreign keys / join tables to `reference` facts (plus `source` provenance).
+   - **Schema strategy:** start schema-free (inferred live from facts) or seed upfront `schema:*` declarations (`schema:class`, `schema:field`, `schema:field:domain`, `schema:field:range`).
+   - **Query mapping:** show 1–2 of their real multi-join queries rewritten in concise Datalog.
+   - **Downstream views:** note any denormalized caches, search indexes, webhooks, or JSON exports that can become FateDB **projections**.
+   - **Cutover plan:** suggest a safe migration path matching their stage (clean cutover for greenfield/dev, or dual-write → one-time backfill script → verify parity → read cutover → retire old tables for production data).
+4. Ask the user to approve or adjust the mapping before proceeding to the setup questions below.
+
+---
+
+## Step 3 — Ask the setup questions in one concise batch
+
+Once the data-model check is settled (or skipped), ask the user to confirm:
 
 1. **Database instance name & directory**
    - What should the FateDB Worker be named? (e.g. `my-db`, `onepiece-db` — *note: once deployed with data, the Worker name owns the graph storage and shouldn't be renamed.*)
@@ -47,7 +69,7 @@ Wait for the user's answers before creating files or running deploy commands.
 
 ---
 
-## Step 3 — Scaffold the FateDB instance
+## Step 4 — Scaffold the FateDB instance
 
 Run the FateDB CLI in the chosen parent directory:
 
@@ -68,9 +90,9 @@ This scaffolds:
 
 ---
 
-## Step 4 — Configure `<db-name>/cloudflare.config.ts`
+## Step 5 — Configure `<db-name>/cloudflare.config.ts`
 
-Update `<db-name>/cloudflare.config.ts` with the grants, optional Console + `/mcp`, and optional projections agreed in Step 2:
+Update `<db-name>/cloudflare.config.ts` with the grants, optional Console + `/mcp`, and optional projections agreed in Step 3:
 
 ```ts
 import { defineConfig } from "cf/config";
@@ -111,9 +133,9 @@ Remove the `console` block if the user chose private Worker RPC only.
 
 ---
 
-## Step 5 — Wire existing Workers in this repo
+## Step 6 — Wire existing Workers in this repo
 
-For each Worker the user selected in Step 2:
+For each Worker the user selected in Step 3:
 
 1. **Add the Service Binding** in that Worker's `cloudflare.config.ts` (using `bindings` from `cf/config`):
 
@@ -178,7 +200,7 @@ const answer = await graph.query('app:title(Item, Title)');
 
 ---
 
-## Step 6 — Create the R2 bucket & deploy (only if the user approved deploying)
+## Step 7 — Create the R2 bucket & deploy (only if the user approved deploying)
 
 1. Create the index R2 bucket (defaults to `<db-name>-index` unless `bucket` was customized):
 
