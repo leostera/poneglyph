@@ -121,6 +121,7 @@ export default {
       if (path === "/bad-query") return answer(await graph.query("not Datalog"));
       if (path === "/integer") return answer(await graph.query('test:bytes("test:e", Value)', options));
       if (path === "/pointed-join") return answer(await graph.query('test:title("test:e", T), test:status("test:e2", S)', options));
+      if (path === "/query-many") return answer(await graph.queryMany(['test:title("test:e", T)', 'test:status("test:e2", S)'], options));
       if (path === "/schema") return answer(await graph.getSchema(options));
       if (path === "/identity") return json({ id: await graph.id });
       return answer(await graph.query("test:title(E, T)", options));

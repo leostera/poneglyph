@@ -120,4 +120,25 @@ describe("repository invariants", () => {
       expect(/^\s*expect\s*=\s*(invariant|property|deadlock|step_property)\b/m.test(text), `${file} must include a failing bug model`).toBe(true);
     }
   });
+
+  test("every public Worker RPC method on Graph and FateDBService is exercised by rpc tests", async () => {
+    const [serverSrc, driverSrc, rpcTestSrc] = await Promise.all([
+      readFile(resolve(REPO_ROOT, "packages/fatedb/src/server/index.ts"), "utf8"),
+      readFile(resolve(REPO_ROOT, "packages/fatedb/tests/node/support/driver.ts"), "utf8"),
+      readFile(resolve(REPO_ROOT, "packages/fatedb/tests/node/rpc.test.ts"), "utf8"),
+    ]);
+    const combinedTests = `${driverSrc}\n${rpcTestSrc}`;
+    const methods = new Set<string>();
+    for (const match of serverSrc.matchAll(/^\s{2}async\s+([a-zA-Z0-9_]+)\(/gm)) {
+      const name = match[1];
+      if (name && name !== "fetch") methods.add(name);
+    }
+    expect(methods.size).toBeGreaterThanOrEqual(5);
+    for (const method of methods) {
+      expect(
+        combinedTests.includes(`.${method}(`),
+        `Worker RPC method ${method}() in src/server/index.ts must be exercised by tests/node/rpc.test.ts or support/driver.ts`,
+      ).toBe(true);
+    }
+  });
 });

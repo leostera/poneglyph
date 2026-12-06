@@ -149,6 +149,11 @@ test("graph-scoped native RPC preserves writes and results, reads the caller's w
     assert.equal((await call("/second")).status, 200); // the same request token on another graph, with other facts
     const isolated = await call<Answer>("/query", { readToken: a.readToken });
     assert.deepEqual(isolated.body.rows, rows, "no cross-graph leak");
+    const many = await call<{ answers: Array<{ rows: unknown[] }> }>("/query-many", { readToken: a.readToken });
+    assert.equal(many.status, 200, JSON.stringify(many.body));
+    assert.equal(many.body.answers.length, 2, "queryMany returns one answer per query over RPC");
+    assert.ok((many.body.answers[0]?.rows.length ?? 0) >= 1, "first queryMany answer has matching rows");
+    assert.ok((many.body.answers[1]?.rows.length ?? 0) >= 1, "second queryMany answer has matching rows");
     const typed = await call("/typed");
     assert.equal(typed.status, 200, JSON.stringify(typed.body));
     assert.deepEqual(typed.body, {

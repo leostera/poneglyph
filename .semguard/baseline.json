@@ -30,15 +30,6 @@
       }
     },
     {
-      "rule": "typescript/no-console",
-      "bindings": {
-        "Call": "packages/fatedb/src/storage/shard.ts#IndexShardDO.split~e93",
-        "Console": "packages/fatedb/src/storage/shard.ts#IndexShardDO.split~e96",
-        "Member": "packages/fatedb/src/storage/shard.ts#IndexShardDO.split~e94",
-        "Method": "info"
-      }
-    },
-    {
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
         "Text": "http://console.localhost"
@@ -48,6 +39,12 @@
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
         "Text": "https://cloudflare.com/cdn-cgi/trace"
+      }
+    },
+    {
+      "rule": "typescript/no-hardcoded-urls",
+      "bindings": {
+        "Text": "https://fatedb.internal"
       }
     },
     {
@@ -98,12 +95,6 @@
       "rule": "typescript/no-hardcoded-urls",
       "bindings": {
         "Text": "https://onepiece.fatedb.dev/mcp"
-      }
-    },
-    {
-      "rule": "typescript/no-hardcoded-urls",
-      "bindings": {
-        "Text": "https://fatedb.internal"
       }
     },
     {
